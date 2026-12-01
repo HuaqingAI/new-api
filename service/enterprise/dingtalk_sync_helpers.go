@@ -4,14 +4,68 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"gorm.io/gorm"
 )
+
+// A missing department membership can also mean a transfer or a narrower sync
+// scope. Disable accounts only when DingTalk confirms the previously bound
+// employee no longer exists in this enterprise's address book.
+func (s *DingTalkSyncService) disableDepartedUsers(ctx context.Context, taskId int, config entmodel.DingTalkConfig, accessToken string, snapshot *dingTalkSyncSnapshot) {
+	if strings.TrimSpace(config.CorpId) == "" {
+		return
+	}
+	var bindings []entmodel.DingTalkIdentity
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND corp_id = ? AND external_user_id <> ?", config.TenantId, strings.TrimSpace(config.CorpId), "").Find(&bindings).Error; err != nil {
+		s.logSyncFailure(ctx, taskId, config.TenantId, constant.DingTalkSyncObjectUser, "", "departed_user_query_failed")
+		return
+	}
+	for _, binding := range bindings {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, seen := snapshot.seenUserIds[binding.UserId]; seen {
+			continue
+		}
+		var user model.User
+		if err := s.db.WithContext(ctx).Where("id = ?", binding.UserId).First(&user).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				s.logSyncFailure(ctx, taskId, config.TenantId, constant.DingTalkSyncObjectUser, binding.ExternalUserId, "departed_user_lookup_failed")
+			}
+			continue
+		}
+		if user.Role != common.RoleCommonUser {
+			continue
+		}
+		_, err := s.client.GetUserById(ctx, accessToken, binding.ExternalUserId)
+		if err == nil {
+			continue
+		}
+		var apiErr *DingTalkAPIError
+		if !errors.As(err, &apiErr) || apiErr.Network || apiErr.Stage != "user_get" || apiErr.HTTPStatus != http.StatusOK || apiErr.ErrCode != 60121 {
+			s.logSyncFailure(ctx, taskId, config.TenantId, constant.DingTalkSyncObjectUser, binding.ExternalUserId, "departed_user_verification_failed")
+			continue
+		}
+		disabled, err := model.DisableDepartedDingTalkUserWithDB(s.db.WithContext(ctx), binding)
+		if err != nil {
+			s.logSyncFailure(ctx, taskId, config.TenantId, constant.DingTalkSyncObjectUser, binding.ExternalUserId, "departed_user_disable_failed")
+			continue
+		}
+		if !disabled {
+			continue
+		}
+		s.incrementTaskCounter(ctx, taskId, "users_updated", 1)
+		s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: config.TenantId, ObjectType: constant.DingTalkSyncObjectUser, ObjectExternalId: binding.ExternalUserId, Action: constant.DingTalkSyncLogActionDisabled, Status: constant.DingTalkSyncLogStatusSuccess, Message: "departed_user_disabled"})
+	}
+}
 
 func (s *DingTalkSyncService) disableStaleRecords(ctx context.Context, taskId int, tenantId int, snapshot *dingTalkSyncSnapshot) {
 	var departments []entmodel.Department

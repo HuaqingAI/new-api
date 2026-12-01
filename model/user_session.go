@@ -724,21 +724,26 @@ func AdvanceUserSessionAuthVersion(userID int, sid string, expectedSessionVersio
 }
 
 func RevokeOtherUserSessions(userID int, currentSID, reason string) (int64, error) {
-	return revokeUserSessions(userID, currentSID, reason)
+	return revokeUserSessions(DB, userID, currentSID, reason)
 }
 
 func RevokeAllUserSessions(userID int, reason string) (int64, error) {
-	return revokeUserSessions(userID, "", reason)
+	return RevokeAllUserSessionsWithDB(DB, userID, reason)
 }
 
-func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
-	if userID <= 0 {
+// RevokeAllUserSessionsWithDB revokes sessions in the caller's database.
+func RevokeAllUserSessionsWithDB(db *gorm.DB, userID int, reason string) (int64, error) {
+	return revokeUserSessions(db, userID, "", reason)
+}
+
+func revokeUserSessions(db *gorm.DB, userID int, excludedSID, reason string) (int64, error) {
+	if db == nil || userID <= 0 {
 		return 0, ErrUserSessionInvalid
 	}
 	now := time.Now().Unix()
 	var totalAffected int64
 	for {
-		query := DB.Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now)
+		query := db.Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now)
 		if excludedSID != "" {
 			query = query.Where("sid <> ?", excludedSID)
 		}
@@ -761,7 +766,7 @@ func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
 		}
 		var affected int64
 		var revoked []UserSession
-		err := DB.Transaction(func(tx *gorm.DB) error {
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := lockForUpdate(tx).Where("sid IN ? AND status = ?", sids, UserSessionStatusActive).Find(&revoked).Error; err != nil {
 				return err
 			}

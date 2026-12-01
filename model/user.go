@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -788,6 +789,57 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 			_ = inviteUser(inviterId)
 		}
 	}
+}
+
+// DisableDepartedDingTalkUserWithDB disables an ordinary account only while its
+// verified DingTalk binding is unchanged. Retries finish cache and session revocation.
+func DisableDepartedDingTalkUserWithDB(db *gorm.DB, binding entmodel.DingTalkIdentity) (bool, error) {
+	if db == nil || binding.UserId <= 0 {
+		return false, errors.New("invalid user disable request")
+	}
+	var user User
+	eligible := false
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&user, binding.UserId).Error; err != nil {
+			return err
+		}
+		if user.Role != common.RoleCommonUser {
+			return nil
+		}
+		var currentBinding entmodel.DingTalkIdentity
+		if err := lockForUpdate(tx).Where(
+			"id = ? AND tenant_id = ? AND corp_id = ? AND external_user_id = ? AND user_id = ? AND identity_key = ?",
+			binding.Id, binding.TenantId, binding.CorpId, binding.ExternalUserId, binding.UserId, binding.IdentityKey,
+		).First(&currentBinding).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		eligible = true
+		if user.Status == common.UserStatusDisabled {
+			return nil
+		}
+		authVersion, err := IncrementUserAuthVersionWithTx(tx, user.Id)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update("status", common.UserStatusDisabled).Error; err != nil {
+			return err
+		}
+		user.Status = common.UserStatusDisabled
+		user.AuthVersion = authVersion
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if !eligible {
+		return false, nil
+	}
+	cacheErr := updateUserCache(user)
+	_, sessionErr := RevokeAllUserSessionsWithDB(db, user.Id, "dingtalk_employee_departed")
+	err := errors.Join(cacheErr, sessionErr)
+	return err == nil, err
 }
 
 func (user *User) Update(updatePassword bool) error {

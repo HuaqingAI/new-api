@@ -18,6 +18,7 @@ type DingTalkSyncClient interface {
 	GetAccessToken(ctx context.Context, appKey string, appSecret string) (string, error)
 	ListSubDepartments(ctx context.Context, accessToken string, departmentId int64) ([]DingTalkDepartmentInfo, error)
 	ListDepartmentUsers(ctx context.Context, accessToken string, departmentId int64) ([]DingTalkDepartmentUserInfo, error)
+	GetUserById(ctx context.Context, accessToken string, userId string) (DingTalkDepartmentUserInfo, error)
 }
 
 type DingTalkSyncService struct {
@@ -136,6 +137,7 @@ type dingTalkSyncSnapshot struct {
 	seenDepartmentExternalIds map[string]struct{}
 	seenMembershipKeys        map[string]struct{}
 	seenOwnerKeys             map[string]struct{}
+	seenUserIds               map[int]struct{}
 	complete                  bool
 }
 
@@ -210,6 +212,7 @@ func (s *DingTalkSyncService) RunTask(ctx context.Context, taskId int, config en
 		seenDepartmentExternalIds: map[string]struct{}{},
 		seenMembershipKeys:        map[string]struct{}{},
 		seenOwnerKeys:             map[string]struct{}{},
+		seenUserIds:               map[int]struct{}{},
 		complete:                  true,
 	}
 	accessToken, err := s.client.GetAccessToken(ctx, config.AppKey, config.AppSecret)
@@ -230,9 +233,12 @@ func (s *DingTalkSyncService) RunTask(ctx context.Context, taskId int, config en
 		s.syncDepartmentTree(ctx, taskId, config.TenantId, config.CorpId, accessToken, rootDepartmentId, nil, snapshot)
 	}
 	var taskState entmodel.DingTalkSyncTask
-	_ = s.db.WithContext(ctx).Where("id = ?", taskId).First(&taskState).Error
+	if err := s.db.WithContext(ctx).Where("id = ?", taskId).First(&taskState).Error; err != nil {
+		return err
+	}
 	if snapshot.complete && taskState.FailedCount == 0 && ctx.Err() == nil {
 		s.disableStaleRecords(ctx, taskId, config.TenantId, snapshot)
+		s.disableDepartedUsers(ctx, taskId, config, accessToken, snapshot)
 	}
 	return s.finishTask(ctx, taskId)
 }

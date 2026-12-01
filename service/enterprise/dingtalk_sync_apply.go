@@ -128,6 +128,7 @@ func (s *DingTalkSyncService) syncDepartmentUsers(ctx context.Context, taskId in
 		if !ok {
 			continue
 		}
+		snapshot.seenUserIds[user.Id] = struct{}{}
 		key := fmt.Sprintf("%d:%d:%s", user.Id, localDepartmentId, constant.EnterpriseExternalSourceDingTalk)
 		snapshot.seenMembershipKeys[key] = struct{}{}
 		s.upsertMembership(ctx, taskId, tenantId, localDepartmentId, user.Id, dingTalkUser.UserId)

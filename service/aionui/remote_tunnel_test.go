@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,8 +64,8 @@ func newRemoteTunnelFixture(t *testing.T, database *gorm.DB) *remoteTunnelFixtur
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	fixture := &remoteTunnelFixture{db: database, config: serviceaionui.RemoteTunnelConfig{Enabled: true,
-		Environment: "remote-test", Domain: "remote.huaqing.run", ServerAddr: "tunnel.remote.huaqing.run", ServerPort: 443,
-		Issuer: "https://hth-test.example.com/api/aionui/frp/oidc", Audience: "aionui-frp-test", KeyId: "test-key-20261201",
+		Environment: "remote", Domain: "remote.huaqing.run", ServerAddr: "tunnel.remote.huaqing.run", ServerPort: 443,
+		Issuer: "https://hth-test.example.com/api/aionui/frp/oidc", Audience: "hqbuddy-frp", KeyId: "test-key-20261201",
 		PrivateKey: key, InternalAddr: "127.0.0.1:3002", SecurityGeneration: 1}}
 	fixture.clock.Store(time.Now().UTC().Truncate(time.Second).Unix())
 	fixture.service, err = serviceaionui.NewRemoteTunnelService(database, fixture.config,
@@ -83,7 +84,7 @@ func (fixture *remoteTunnelFixture) actor(device string) serviceaionui.DesktopTo
 }
 
 func remoteTunnelRequest(key string) dtoaionui.RemoteTunnelRequest {
-	return dtoaionui.RemoteTunnelRequest{Environment: "remote-test", InstanceId: "desktop-instance-0001", IdempotencyKey: key}
+	return dtoaionui.RemoteTunnelRequest{Environment: "remote", InstanceId: "desktop-instance-0001", IdempotencyKey: key}
 }
 
 func remoteTunnelPlugin(t *testing.T, handler http.Handler, op string, content map[string]any) map[string]any {
@@ -280,7 +281,7 @@ func TestRemoteTunnelAPIContractAndPrivateRouteIsolation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "no-store", created.Header().Get("Cache-Control"))
 	assert.Equal(t, http.StatusNotFound, call(http.MethodPost, "/internal/aionui/frp", map[string]any{}, "").Code)
-	invalid := call(http.MethodPost, "/api/aionui/remote-tunnels/leases", map[string]any{"environment": "remote-test", "instanceId": "instance-0001", "idempotencyKey": "invalid-request-key", "userId": fixture.user.Id}, login.AccessToken)
+	invalid := call(http.MethodPost, "/api/aionui/remote-tunnels/leases", map[string]any{"environment": "remote", "instanceId": "instance-0001", "idempotencyKey": "invalid-request-key", "userId": fixture.user.Id}, login.AccessToken)
 	assert.Equal(t, http.StatusBadRequest, invalid.Code)
 	assert.Equal(t, http.StatusUnauthorized, call(http.MethodPost, "/api/aionui/remote-tunnels/admin/leases/"+envelope.Data.LeaseId+"/revoke", body, login.AccessToken).Code)
 	jwks := call(http.MethodGet, "/api/aionui/frp/oidc/jwks", nil, "")
@@ -333,6 +334,12 @@ func TestRemoteTunnelEarlierRenewalReplayAndRetention(t *testing.T) {
 
 func TestRemoteTunnelConfigurationAndAdminProofBinding(t *testing.T) {
 	fixture := newRemoteTunnelFixture(t, nil)
+	for _, key := range []string{"ENVIRONMENT", "DOMAIN", "SERVER_ADDR", "SERVER_PORT", "ISSUER", "AUDIENCE", "KEY_ID",
+		"INTERNAL_ADDR", "INTERNAL_TLS_CERT_FILE", "INTERNAL_TLS_KEY_FILE", "SECURITY_GENERATION", "SIGNING_KEY_FILE",
+		"VERIFICATION_KEYS_FILE", "ALLOWED_USER_IDS"} {
+		t.Setenv("HQBUDDY_REMOTE_TUNNEL_"+key, "")
+		t.Setenv("AIONUI_REMOTE_TUNNEL_"+key, "ignored-legacy-value")
+	}
 	t.Setenv("HQBUDDY_REMOTE_TUNNEL_ENABLED", "")
 	t.Setenv("AIONUI_REMOTE_TUNNEL_ENABLED", "true")
 	config, err := serviceaionui.LoadRemoteTunnelConfig()
@@ -346,13 +353,36 @@ func TestRemoteTunnelConfigurationAndAdminProofBinding(t *testing.T) {
 	config, err = serviceaionui.LoadRemoteTunnelConfig()
 	require.Error(t, err)
 	assert.True(t, config.Enabled)
+	assert.Equal(t, "remote", config.Environment)
+	assert.Equal(t, "hqbuddy-frp", config.Audience)
+	assert.Equal(t, "remote.huaqing.run", config.Domain)
+	assert.Equal(t, "tunnel.remote.huaqing.run", config.ServerAddr)
 	keyPath := filepath.Join(t.TempDir(), "signing.pem")
 	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fixture.config.PrivateKey)}), 0600))
-	t.Setenv("AIONUI_REMOTE_TUNNEL_SIGNING_KEY_FILE", keyPath)
-	t.Setenv("AIONUI_REMOTE_TUNNEL_KEY_ID", fixture.config.KeyId)
-	t.Setenv("AIONUI_REMOTE_TUNNEL_ISSUER", "http://insecure.example.com/api/aionui/frp/oidc")
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_SIGNING_KEY_FILE", keyPath)
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_KEY_ID", fixture.config.KeyId)
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_ISSUER", "http://insecure.example.com/api/aionui/frp/oidc")
 	_, err = serviceaionui.LoadRemoteTunnelConfig()
 	require.Error(t, err)
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_ISSUER", fixture.config.Issuer)
+	certificatePath := filepath.Join(t.TempDir(), "internal.crt")
+	certificate := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"},
+		NotBefore: time.Unix(fixture.clock.Load()-60, 0), NotAfter: time.Unix(fixture.clock.Load()+600, 0),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	certificateDER, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &fixture.config.PrivateKey.PublicKey, fixture.config.PrivateKey)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(certificatePath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateDER}), 0600))
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_INTERNAL_TLS_CERT_FILE", certificatePath)
+	t.Setenv("HQBUDDY_REMOTE_TUNNEL_INTERNAL_TLS_KEY_FILE", keyPath)
+	config, err = serviceaionui.LoadRemoteTunnelConfig()
+	require.NoError(t, err)
+	assert.True(t, config.Enabled)
+	assert.Equal(t, "remote", config.Environment)
+	assert.Equal(t, "hqbuddy-frp", config.Audience)
+	assert.Equal(t, fixture.config.KeyId, config.KeyId)
+	assert.Equal(t, fixture.config.Issuer, config.Issuer)
+	assert.Empty(t, config.AllowedUsers)
+	assert.Len(t, config.VerificationKeys, 1)
 	contextOne, err := common.Marshal(service.AdminRemoteTunnelRevokeContext{UserID: fixture.user.Id, LeaseID: "abcdefghijklmnop234567ab"})
 	require.NoError(t, err)
 	contextTwo, err := common.Marshal(service.AdminRemoteTunnelRevokeContext{UserID: fixture.user.Id, LeaseID: "abcdefghijklmnop234567cd"})
@@ -485,7 +515,8 @@ func TestRemoteTunnelJWTContainsOnlyScopedClaims(t *testing.T) {
 	require.NoError(t, common.Unmarshal(payload, &claims))
 	assert.Equal(t, "lease:"+lease.LeaseId, claims["sub"])
 	assert.Equal(t, fixture.config.Issuer, claims["iss"])
-	assert.Equal(t, "remote-test", claims["environment"])
+	assert.Equal(t, "remote", claims["environment"])
+	assert.Equal(t, []any{"hqbuddy-frp"}, claims["aud"])
 	assert.NotContains(t, claims, "desktop_token")
 	assert.NotContains(t, claims, "personal_api_key")
 	require.NoError(t, fixture.db.Model(&model.User{}).Where("id = ?", fixture.user.Id).Update("status", common.UserStatusDisabled).Error)
@@ -511,7 +542,10 @@ func TestRemoteTunnelSignedClaimsAndKeyRotation(t *testing.T) {
 		change func(*serviceaionui.RemoteTunnelClaims, *jwt.Token)
 	}{
 		{"wrong audience", func(c *serviceaionui.RemoteTunnelClaims, _ *jwt.Token) {
-			c.Audience = jwt.ClaimStrings{"other-audience"}
+			c.Audience = jwt.ClaimStrings{"aionui-frp-test"}
+		}},
+		{"wrong environment", func(c *serviceaionui.RemoteTunnelClaims, _ *jwt.Token) {
+			c.Environment = "remote-test"
 		}},
 		{"wrong issuer", func(c *serviceaionui.RemoteTunnelClaims, _ *jwt.Token) { c.Issuer = "https://untrusted.example.com" }},
 		{"wrong key ID", func(_ *serviceaionui.RemoteTunnelClaims, t *jwt.Token) { t.Header["kid"] = "unknown-key-id" }},

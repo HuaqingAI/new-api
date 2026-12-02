@@ -58,11 +58,11 @@ func LoadRemoteTunnelConfig() (RemoteTunnelConfig, error) {
 		return config, errors.New("invalid remote tunnel enabled setting")
 	}
 	config.Enabled = true
-	config.Environment = remoteTunnelEnv("ENVIRONMENT", "remote-test")
+	config.Environment = remoteTunnelEnv("ENVIRONMENT", "remote")
 	config.Domain = remoteTunnelEnv("DOMAIN", "remote.huaqing.run")
 	config.ServerAddr = remoteTunnelEnv("SERVER_ADDR", "tunnel."+config.Domain)
 	config.Issuer = remoteTunnelEnv("ISSUER", "")
-	config.Audience = remoteTunnelEnv("AUDIENCE", "aionui-frp-test")
+	config.Audience = remoteTunnelEnv("AUDIENCE", "hqbuddy-frp")
 	config.KeyId = remoteTunnelEnv("KEY_ID", "")
 	config.InternalAddr = remoteTunnelEnv("INTERNAL_ADDR", "0.0.0.0:3002")
 	config.InternalTLSCertFile = remoteTunnelEnv("INTERNAL_TLS_CERT_FILE", "")
@@ -152,7 +152,7 @@ func LoadRemoteTunnelConfig() (RemoteTunnelConfig, error) {
 }
 
 func remoteTunnelEnv(key, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv("AIONUI_REMOTE_TUNNEL_" + key)); value != "" {
+	if value := strings.TrimSpace(os.Getenv("HQBUDDY_REMOTE_TUNNEL_" + key)); value != "" {
 		return value
 	}
 	return fallback

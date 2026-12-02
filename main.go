@@ -31,6 +31,7 @@ import (
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
+	serviceaionui "github.com/QuantumNous/new-api/service/aionui"
 	"github.com/QuantumNous/new-api/service/authz"
 	serviceenterprise "github.com/QuantumNous/new-api/service/enterprise"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
@@ -214,6 +215,18 @@ func main() {
 	}
 
 	// Initialize HTTP server
+	remoteTunnelServer, remoteTunnelListener, err := serviceaionui.InitializeRemoteTunnelListener()
+	if err != nil {
+		common.FatalLog(common.LogText("failed to initialize remote tunnel authorization: %s", err.Error()))
+		return
+	}
+	if remoteTunnelServer != nil {
+		go func() {
+			if err := remoteTunnelServer.Serve(remoteTunnelListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				common.FatalLog(common.LogText("remote tunnel authorization listener stopped"))
+			}
+		}()
+	}
 	server := gin.New()
 	if err := middleware.ConfigureTrustedProxies(server); err != nil {
 		common.FatalLog(common.LogText("failed to configure trusted proxies: %s", err.Error()))
@@ -263,6 +276,12 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	if remoteTunnelServer != nil {
+		if err := remoteTunnelServer.Shutdown(ctx); err != nil {
+			_ = remoteTunnelServer.Close()
+			common.SysError(common.LogText("remote tunnel authorization listener forced to shutdown"))
+		}
+	}
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}

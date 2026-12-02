@@ -38,14 +38,15 @@ const (
 	VerificationScopeAccountDelete       = "account.delete"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
-	VerificationScopeAdminUserCreate       = "admin.user.create"
-	VerificationScopeAdminUserUpdate       = "admin.user.update"
-	VerificationScopeAdminUserDelete       = "admin.user.delete"
-	VerificationScopeAdminUserManage       = "admin.user.manage"
-	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
-	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
-	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
-	verificationScopeAdminUserPrefix       = "admin.user."
+	VerificationScopeAdminUserCreate         = "admin.user.create"
+	VerificationScopeAdminUserUpdate         = "admin.user.update"
+	VerificationScopeAdminUserDelete         = "admin.user.delete"
+	VerificationScopeAdminUserManage         = "admin.user.manage"
+	VerificationScopeAdminUserPasskeyReset   = "admin.user.passkey.reset"
+	VerificationScopeAdminUserTwoFADisable   = "admin.user.2fa.disable"
+	VerificationScopeAdminUserBindingClear   = "admin.user.binding.clear"
+	VerificationScopeAdminRemoteTunnelRevoke = "admin.user.remote_tunnel.revoke"
+	verificationScopeAdminUserPrefix         = "admin.user."
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -84,6 +85,11 @@ type AccountUnbindingContext struct {
 
 type AdminUserContext struct {
 	UserID int `json:"user_id"`
+}
+
+type AdminRemoteTunnelRevokeContext struct {
+	UserID  int    `json:"user_id"`
+	LeaseID string `json:"lease_id"`
 }
 
 type AdminUserManageContext struct {
@@ -210,6 +216,15 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeAdminRemoteTunnelRevoke:
+		var context AdminRemoteTunnelRevokeContext
+		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 ||
+			len(context.LeaseID) < 8 || len(context.LeaseID) > 64 || strings.IndexFunc(context.LeaseID, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '2' || r > '7')
+		}) != -1 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopeAdminUserBindingClear:
 		var context AdminUserBindingContext
 		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 || context.ProviderID < 0 {
@@ -330,7 +345,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
+		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminRemoteTunnelRevoke:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -395,7 +410,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
+				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminRemoteTunnelRevoke:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

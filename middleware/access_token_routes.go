@@ -449,7 +449,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/aionui/client-packages/:id":            accessTokenScopeRule("client_release:write"),
 
 	// Local /api/aionui/clients routes.
-	"GET /api/aionui/clients": accessTokenScopeRule("client_release:read"),
+	"GET /api/aionui/clients":                                 accessTokenScopeRule("client_release:read"),
+	"POST /api/aionui/remote-tunnels/admin/leases/:id/revoke": accessTokenSessionRule,
 
 	// Local subscription wallet ordering.
 	"POST /api/subscription/self/reorder":                     accessTokenScopeRule("wallet:write"),

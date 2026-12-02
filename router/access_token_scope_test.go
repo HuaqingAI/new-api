@@ -79,6 +79,12 @@ var accessTokenExemptRoutes = []string{
 	// own authentication rather than dashboard personal access tokens.
 	"GET /api/aionui/desktop/login",
 	"POST /api/aionui/desktop/token",
+	"GET /api/aionui/remote-tunnels/config",
+	"POST /api/aionui/remote-tunnels/leases",
+	"POST /api/aionui/remote-tunnels/leases/:id/renew",
+	"POST /api/aionui/remote-tunnels/leases/:id/revoke",
+	"GET /api/aionui/frp/oidc/.well-known/openid-configuration",
+	"GET /api/aionui/frp/oidc/jwks",
 	"GET /api/aionui/agent-configs",
 	"GET /api/aionui/model-reasoning-policy",
 	"GET /api/aionui/notifications",

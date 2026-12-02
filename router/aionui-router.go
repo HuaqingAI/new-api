@@ -11,6 +11,14 @@ import (
 func RegisterAionUiRouter(apiRouter *gin.RouterGroup) {
 	aionUiRoute := apiRouter.Group("/aionui")
 	{
+		tunnels := aionUiRoute.Group("/remote-tunnels")
+		tunnels.GET("/config", middleware.AionUiDesktopAuth(), controlleraionui.RemoteTunnelConfig)
+		tunnels.POST("/leases", middleware.AionUiDesktopAuth(), middleware.UserCriticalRateLimit("remote-tunnel"), controlleraionui.RemoteTunnelCreate)
+		tunnels.POST("/leases/:id/renew", middleware.AionUiDesktopAuth(), middleware.UserCriticalRateLimit("remote-tunnel"), controlleraionui.RemoteTunnelRenew)
+		tunnels.POST("/leases/:id/revoke", middleware.AionUiDesktopAuth(), middleware.UserCriticalRateLimit("remote-tunnel"), controlleraionui.RemoteTunnelRevoke)
+		tunnels.POST("/admin/leases/:id/revoke", middleware.AdminAuth(), middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("remote-tunnel-admin"), controlleraionui.RemoteTunnelAdminRevoke)
+		aionUiRoute.GET("/frp/oidc/.well-known/openid-configuration", controlleraionui.RemoteTunnelDiscovery)
+		aionUiRoute.GET("/frp/oidc/jwks", controlleraionui.RemoteTunnelJWKS)
 		aionUiRoute.GET("/model-reasoning-policy", middleware.AionUiDesktopAuth(), controlleragentplatform.GetModelReasoningPolicy)
 		aionUiRoute.GET("/notifications", middleware.AionUiDesktopAuth(), controlleraionui.ListClientNotifications)
 		aionUiRoute.GET("/notifications/:id", middleware.AionUiDesktopAuth(), controlleraionui.GetClientNotification)

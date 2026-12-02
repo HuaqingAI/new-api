@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	RemoteTunnelLeaseTTL   = 120
-	RemoteTunnelRenewAfter = 30
+	RemoteTunnelLeaseTTL   = 300
+	RemoteTunnelRenewAfter = 60
 )
 
 var (

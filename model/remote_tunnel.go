@@ -22,49 +22,49 @@ var (
 // Revision is a transaction CAS counter; SecurityGeneration is signed in JWTs.
 type RemoteTunnelDevice struct {
 	Id                 int64  `gorm:"primaryKey"`
-	ScopeHash          string `gorm:"type:char(64);not null;uniqueIndex:uq_remote_tunnel_scope"`
-	Environment        string `gorm:"type:varchar(32);not null;index:idx_remote_tunnel_active,priority:1"`
+	ScopeHash          string `gorm:"type:char(64);not null;uniqueIndex:uq_agent_client_remote_tunnel_scope"`
+	Environment        string `gorm:"type:varchar(32);not null;index:idx_agent_client_remote_tunnel_active,priority:1;index:idx_agent_client_remote_tunnel_user_active,priority:1"`
 	IssuerHash         string `gorm:"type:char(64);not null"`
-	UserId             int    `gorm:"not null;index:idx_remote_tunnel_owner"`
+	UserId             int    `gorm:"not null;index:idx_agent_client_remote_tunnel_user_active,priority:2"`
 	DeviceId           string `gorm:"type:varchar(128);not null"`
-	Subdomain          string `gorm:"type:varchar(63);not null;uniqueIndex:uq_remote_tunnel_domain"`
-	TombstoneAt        int64  `gorm:"not null"`
-	LeaseId            string `gorm:"type:varchar(64);not null;uniqueIndex:uq_remote_tunnel_lease"`
+	Subdomain          string `gorm:"type:varchar(63);not null;uniqueIndex:uq_agent_client_remote_tunnel_domain"`
+	TombstoneAt        int64  `gorm:"not null;index:idx_agent_client_remote_tunnel_active,priority:3;index:idx_agent_client_remote_tunnel_user_active,priority:4"`
+	LeaseId            string `gorm:"type:varchar(64);not null;uniqueIndex:uq_agent_client_remote_tunnel_lease"`
 	InstanceId         string `gorm:"type:varchar(128);not null"`
-	RunId              string `gorm:"type:varchar(64);not null;uniqueIndex:uq_remote_tunnel_run"`
-	ExpiresAt          int64  `gorm:"not null;index:idx_remote_tunnel_active,priority:2"`
-	RevokedAt          int64  `gorm:"not null"`
+	RunId              string `gorm:"type:varchar(64);not null;uniqueIndex:uq_agent_client_remote_tunnel_run"`
+	ExpiresAt          int64  `gorm:"not null;index:idx_agent_client_remote_tunnel_active,priority:4;index:idx_agent_client_remote_tunnel_user_active,priority:5"`
+	RevokedAt          int64  `gorm:"not null;index:idx_agent_client_remote_tunnel_active,priority:2;index:idx_agent_client_remote_tunnel_user_active,priority:3"`
 	SecurityGeneration int64  `gorm:"not null"`
 	Revision           int64  `gorm:"not null"`
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
 
-func (RemoteTunnelDevice) TableName() string { return "aionui_remote_tunnel_devices" }
+func (RemoteTunnelDevice) TableName() string { return "agent_client_remote_tunnel_devices" }
 
 // RemoteTunnelOperation records non-secret idempotency results in the same
 // transaction as the lease mutation. Credentials are never persisted here.
 type RemoteTunnelOperation struct {
-	Id            int64  `gorm:"primaryKey"`
-	OperationHash string `gorm:"type:char(64);not null;uniqueIndex:uq_remote_tunnel_operation"`
+	Id            int64  `gorm:"primaryKey;index:idx_agent_client_remote_tunnel_operation_expiry,priority:2"`
+	OperationHash string `gorm:"type:char(64);not null;uniqueIndex:uq_agent_client_remote_tunnel_operation"`
 	RequestHash   string `gorm:"type:char(64);not null"`
 	LeaseId       string `gorm:"type:varchar(64);not null"`
-	ExpiresAt     int64  `gorm:"not null;index:idx_remote_tunnel_operation_expiry"`
+	ExpiresAt     int64  `gorm:"not null;index:idx_agent_client_remote_tunnel_operation_expiry,priority:1"`
 	Action        string `gorm:"type:varchar(16);not null"`
 	CreatedAt     time.Time
 }
 
-func (RemoteTunnelOperation) TableName() string { return "aionui_remote_tunnel_operations" }
+func (RemoteTunnelOperation) TableName() string { return "agent_client_remote_tunnel_operations" }
 
 // RemoteTunnelQuotaAnchor serializes the small per-environment control plane
 // across application replicas and all three supported database dialects.
 type RemoteTunnelQuotaAnchor struct {
 	Id        int64  `gorm:"primaryKey"`
-	ScopeHash string `gorm:"type:char(64);not null;uniqueIndex:uq_remote_tunnel_quota_scope"`
+	ScopeHash string `gorm:"type:char(64);not null;uniqueIndex:uq_agent_client_remote_tunnel_quota_scope"`
 	Revision  int64  `gorm:"not null"`
 }
 
-func (RemoteTunnelQuotaAnchor) TableName() string { return "aionui_remote_tunnel_quota_anchors" }
+func (RemoteTunnelQuotaAnchor) TableName() string { return "agent_client_remote_tunnel_quota_anchors" }
 
 func MigrateRemoteTunnels(db *gorm.DB) error {
 	return db.AutoMigrate(&RemoteTunnelDevice{}, &RemoteTunnelOperation{}, &RemoteTunnelQuotaAnchor{})
@@ -117,7 +117,7 @@ func MutateRemoteTunnel(ctx context.Context, db *gorm.DB, input RemoteTunnelMuta
 			var expiredOperationIDs []int64
 			if err := tx.Model(&RemoteTunnelOperation{}).
 				Where("expires_at < ?", input.Now-24*60*60).
-				Order("id").Limit(128).Pluck("id", &expiredOperationIDs).Error; err != nil {
+				Order("expires_at").Order("id").Limit(128).Pluck("id", &expiredOperationIDs).Error; err != nil {
 				return err
 			}
 			if len(expiredOperationIDs) > 0 {

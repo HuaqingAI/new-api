@@ -124,7 +124,8 @@ func TestRemoteTunnelLifecycleAndPluginContract(t *testing.T) {
 	assert.Equal(t, "https://"+lease.Subdomain+".remote.huaqing.run", lease.PublicURL)
 	assert.Equal(t, 443, lease.ServerPort)
 	assert.Equal(t, "tcp", lease.Transport)
-	assert.Equal(t, 30, lease.RenewAfterSeconds)
+	assert.Equal(t, 60, lease.RenewAfterSeconds)
+	assert.Equal(t, time.Unix(fixture.clock.Load()+300, 0).UTC().Format(time.RFC3339), lease.ExpiresAt)
 	repeated, err := fixture.service.Operate(ctx, actor, "create", "", request, false)
 	require.NoError(t, err)
 	assert.Equal(t, lease.LeaseId, repeated.LeaseId)
@@ -158,11 +159,13 @@ func TestRemoteTunnelLifecycleAndPluginContract(t *testing.T) {
 	badLogin["run_id"] = "foreign-run-000000"
 	assert.Equal(t, true, remoteTunnelPlugin(t, handler, "Login", badLogin)["reject"])
 
-	fixture.clock.Add(30)
+	fixture.clock.Add(60)
 	renewRequest := remoteTunnelRequest("renew-request-0001")
 	renewed, err := fixture.service.Operate(ctx, actor, "renew", lease.LeaseId, renewRequest, false)
 	require.NoError(t, err)
 	assert.NotEqual(t, lease.ExpiresAt, renewed.ExpiresAt)
+	assert.Equal(t, 60, renewed.RenewAfterSeconds)
+	assert.Equal(t, time.Unix(fixture.clock.Load()+300, 0).UTC().Format(time.RFC3339), renewed.ExpiresAt)
 	repeatedRenew, err := fixture.service.Operate(ctx, actor, "renew", lease.LeaseId, renewRequest, false)
 	require.NoError(t, err)
 	assert.Equal(t, renewed.ExpiresAt, repeatedRenew.ExpiresAt)
@@ -216,13 +219,15 @@ func TestRemoteTunnelRejectsUnauthorizedProxyAndCredentials(t *testing.T) {
 	content := remoteTunnelProxy(device)
 	content["user"] = foreign
 	assert.Equal(t, true, remoteTunnelPlugin(t, handler, "NewProxy", content)["reject"])
-	wrongSigned := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": fixture.config.Issuer, "exp": fixture.clock.Load() + 120})
+	wrongSigned := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"iss": fixture.config.Issuer, "exp": fixture.clock.Load() + 300})
 	wrongToken, err := wrongSigned.SignedString([]byte("not-a-real-key"))
 	require.NoError(t, err)
 	badLogin := remoteTunnelLogin(lease, device)
 	badLogin["privilege_key"] = wrongToken
 	assert.Equal(t, true, remoteTunnelPlugin(t, handler, "Login", badLogin)["reject"])
-	fixture.clock.Add(126)
+	fixture.clock.Add(299)
+	assert.Equal(t, false, remoteTunnelPlugin(t, handler, "Login", remoteTunnelLogin(lease, device))["reject"])
+	fixture.clock.Add(1)
 	assert.Equal(t, true, remoteTunnelPlugin(t, handler, "Login", remoteTunnelLogin(lease, device))["reject"])
 	_, err = fixture.service.Operate(context.Background(), fixture.actor("device-one"), "renew", lease.LeaseId, remoteTunnelRequest("expired-renew-key"), false)
 	assert.ErrorIs(t, err, model.ErrRemoteTunnelExpired)
@@ -267,6 +272,8 @@ func TestRemoteTunnelAPIContractAndPrivateRouteIsolation(t *testing.T) {
 	config := call(http.MethodGet, "/api/aionui/remote-tunnels/config", nil, login.AccessToken)
 	require.Equal(t, http.StatusOK, config.Code)
 	assert.Contains(t, config.Body.String(), `"enabled":true`)
+	assert.Contains(t, config.Body.String(), `"leaseTTLSeconds":300`)
+	assert.Contains(t, config.Body.String(), `"renewAfterSeconds":60`)
 	body := remoteTunnelRequest("api-create-request")
 	created := call(http.MethodPost, "/api/aionui/remote-tunnels/leases", body, login.AccessToken)
 	require.Equal(t, http.StatusOK, created.Code)
@@ -302,11 +309,11 @@ func TestRemoteTunnelEarlierRenewalReplayAndRetention(t *testing.T) {
 	actor := fixture.actor("idempotent-renewal-device")
 	created, err := fixture.service.Operate(ctx, actor, "create", "", remoteTunnelRequest("idempotent-create-key"), false)
 	require.NoError(t, err)
-	fixture.clock.Add(30)
+	fixture.clock.Add(60)
 	firstRequest := remoteTunnelRequest("idempotent-renewal-first")
 	first, err := fixture.service.Operate(ctx, actor, "renew", created.LeaseId, firstRequest, false)
 	require.NoError(t, err)
-	fixture.clock.Add(30)
+	fixture.clock.Add(60)
 	second, err := fixture.service.Operate(ctx, actor, "renew", created.LeaseId, remoteTunnelRequest("idempotent-renewal-second"), false)
 	require.NoError(t, err)
 	repeated, err := fixture.service.Operate(ctx, actor, "renew", created.LeaseId, firstRequest, false)
@@ -322,11 +329,18 @@ func TestRemoteTunnelEarlierRenewalReplayAndRetention(t *testing.T) {
 		LeaseId: created.LeaseId, Action: "renew", ExpiresAt: fixture.clock.Load() - 24*60*60 - 1,
 	}
 	require.NoError(t, fixture.db.Create(&expired).Error)
+	boundary := expired
+	boundary.Id = 0
+	boundary.OperationHash = strings.Repeat("d", 64)
+	boundary.ExpiresAt++
+	require.NoError(t, fixture.db.Create(&boundary).Error)
 	_, err = fixture.service.Operate(ctx, actor, "renew", created.LeaseId, remoteTunnelRequest("idempotent-retention-trigger"), false)
 	require.NoError(t, err)
 	var count int64
 	require.NoError(t, fixture.db.Model(&model.RemoteTunnelOperation{}).Where("id = ?", expired.Id).Count(&count).Error)
 	assert.Zero(t, count)
+	require.NoError(t, fixture.db.Model(&model.RemoteTunnelOperation{}).Where("id = ?", boundary.Id).Count(&count).Error)
+	assert.EqualValues(t, 1, count, "idempotency remains valid through the 24-hour retention boundary")
 	repeated, err = fixture.service.Operate(ctx, actor, "renew", created.LeaseId, firstRequest, false)
 	require.NoError(t, err)
 	assert.Equal(t, first.ExpiresAt, repeated.ExpiresAt)
@@ -396,8 +410,66 @@ func TestRemoteTunnelConfigurationAndAdminProofBinding(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func requireRemoteTunnelSchemaIndexes(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	type indexExpectation struct {
+		name    string
+		columns []string
+		unique  bool
+	}
+	for _, table := range []struct {
+		model   any
+		indexes []indexExpectation
+	}{
+		{&model.RemoteTunnelDevice{}, []indexExpectation{
+			{"uq_agent_client_remote_tunnel_scope", []string{"scope_hash"}, true},
+			{"uq_agent_client_remote_tunnel_domain", []string{"subdomain"}, true},
+			{"uq_agent_client_remote_tunnel_lease", []string{"lease_id"}, true},
+			{"uq_agent_client_remote_tunnel_run", []string{"run_id"}, true},
+			{"idx_agent_client_remote_tunnel_active", []string{"environment", "revoked_at", "tombstone_at", "expires_at"}, false},
+			{"idx_agent_client_remote_tunnel_user_active", []string{"environment", "user_id", "revoked_at", "tombstone_at", "expires_at"}, false},
+		}},
+		{&model.RemoteTunnelOperation{}, []indexExpectation{
+			{"uq_agent_client_remote_tunnel_operation", []string{"operation_hash"}, true},
+			{"idx_agent_client_remote_tunnel_operation_expiry", []string{"expires_at", "id"}, false},
+		}},
+		{&model.RemoteTunnelQuotaAnchor{}, []indexExpectation{
+			{"uq_agent_client_remote_tunnel_quota_scope", []string{"scope_hash"}, true},
+		}},
+	} {
+		indexes, err := db.Migrator().GetIndexes(table.model)
+		require.NoError(t, err)
+		byName := make(map[string]gorm.Index, len(indexes))
+		for _, index := range indexes {
+			byName[index.Name()] = index
+		}
+		for _, expected := range table.indexes {
+			index, ok := byName[expected.name]
+			require.True(t, ok, "missing query/uniqueness index %s", expected.name)
+			unique, known := index.Unique()
+			require.True(t, known, "index uniqueness must be readable: %s", expected.name)
+			assert.Equal(t, expected.unique, unique, expected.name)
+			columns := index.Columns()
+			if db.Dialector.Name() == "postgres" {
+				// GORM's PostgreSQL metadata does not preserve index key order.
+				columns = nil
+				require.NoError(t, db.Raw(`
+SELECT attribute.attname
+FROM pg_catalog.pg_index AS index_meta
+CROSS JOIN LATERAL unnest(index_meta.indkey) WITH ORDINALITY AS index_column(attnum, ordinal_position)
+JOIN pg_catalog.pg_attribute AS attribute
+  ON attribute.attrelid = index_meta.indrelid AND attribute.attnum = index_column.attnum
+WHERE index_meta.indexrelid = to_regclass(?)
+ORDER BY index_column.ordinal_position
+`, expected.name).Scan(&columns).Error)
+			}
+			assert.Equal(t, expected.columns, columns, expected.name)
+		}
+	}
+}
+
 // TestRemoteTunnelDatabaseMatrix uses dedicated disposable schemas supplied by
-// the operator. It drops only this feature's three tables, never shared data.
+// the operator. It drops only this feature's old/new tables, never shared data.
 func TestRemoteTunnelDatabaseMatrix(t *testing.T) {
 	for _, test := range []struct {
 		name, variable string
@@ -430,13 +502,70 @@ func TestRemoteTunnelDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 			require.NoError(t, db.Migrator().DropTable(&model.RemoteTunnelOperation{}, &model.RemoteTunnelDevice{}, &model.RemoteTunnelQuotaAnchor{}))
+			require.NoError(t, db.Migrator().DropTable("aionui_remote_tunnel_operations", "aionui_remote_tunnel_devices", "aionui_remote_tunnel_quota_anchors"))
 			require.NoError(t, db.AutoMigrate(&model.User{}))
-			// A released schema has users but no tunnel tables. Preserve its data.
+			// Fresh migration preserves unrelated account data and is repeatable.
 			legacy := model.User{Username: "legacy-" + test.name, AffCode: "legacy-" + test.name, Email: "legacy@example.com", Password: "preserved-password-hash", Role: 1, Status: 1}
 			require.NoError(t, db.Unscoped().Where("username = ?", legacy.Username).Delete(&model.User{}).Error)
 			require.NoError(t, db.Create(&legacy).Error)
 			require.NoError(t, model.MigrateRemoteTunnels(db))
 			require.NoError(t, model.MigrateRemoteTunnels(db))
+			requireRemoteTunnelSchemaIndexes(t, db)
+			require.NoError(t, db.Migrator().DropTable(&model.RemoteTunnelOperation{}, &model.RemoteTunnelDevice{}, &model.RemoteTunnelQuotaAnchor{}))
+
+			// Keep the previous table/index namespace and sample data in place.
+			// Migration must create independent tables without reading/copying it.
+			legacyDevice := struct {
+				Id          int64  `gorm:"primaryKey"`
+				ScopeHash   string `gorm:"type:char(64);uniqueIndex:uq_remote_tunnel_scope"`
+				Environment string `gorm:"type:varchar(32);index:idx_remote_tunnel_active,priority:1"`
+				UserId      int    `gorm:"index:idx_remote_tunnel_owner"`
+				Subdomain   string `gorm:"type:varchar(63);uniqueIndex:uq_remote_tunnel_domain"`
+				LeaseId     string `gorm:"type:varchar(64);uniqueIndex:uq_remote_tunnel_lease"`
+				RunId       string `gorm:"type:varchar(64);uniqueIndex:uq_remote_tunnel_run"`
+				ExpiresAt   int64  `gorm:"index:idx_remote_tunnel_active,priority:2"`
+			}{ScopeHash: strings.Repeat("a", 64), Environment: "remote", UserId: legacy.Id,
+				Subdomain: "legacy-device", LeaseId: "legacy-lease", RunId: "legacy-run", ExpiresAt: time.Now().Unix() + 300}
+			legacyOperation := struct {
+				Id            int64  `gorm:"primaryKey"`
+				OperationHash string `gorm:"type:char(64);uniqueIndex:uq_remote_tunnel_operation"`
+				LeaseId       string `gorm:"type:varchar(64)"`
+				ExpiresAt     int64  `gorm:"index:idx_remote_tunnel_operation_expiry"`
+			}{OperationHash: strings.Repeat("b", 64), LeaseId: legacyDevice.LeaseId, ExpiresAt: legacyDevice.ExpiresAt}
+			legacyAnchor := struct {
+				Id        int64  `gorm:"primaryKey"`
+				ScopeHash string `gorm:"type:char(64);uniqueIndex:uq_remote_tunnel_quota_scope"`
+				Revision  int64
+			}{ScopeHash: "remote", Revision: 17}
+			legacyTables := []struct {
+				name     string
+				record   any
+				snapshot []byte
+			}{
+				{name: "aionui_remote_tunnel_devices", record: &legacyDevice},
+				{name: "aionui_remote_tunnel_operations", record: &legacyOperation},
+				{name: "aionui_remote_tunnel_quota_anchors", record: &legacyAnchor},
+			}
+			for i := range legacyTables {
+				table := &legacyTables[i]
+				require.NoError(t, db.Table(table.name).AutoMigrate(table.record))
+				require.NoError(t, db.Table(table.name).Create(table.record).Error)
+				// Capture the stored representation, including CHAR padding.
+				require.NoError(t, db.Table(table.name).First(table.record).Error)
+				table.snapshot, err = common.Marshal(table.record)
+				require.NoError(t, err)
+			}
+			require.NoError(t, model.MigrateRemoteTunnels(db))
+			require.NoError(t, model.MigrateRemoteTunnels(db))
+			requireRemoteTunnelSchemaIndexes(t, db)
+			for _, table := range []string{"agent_client_remote_tunnel_devices", "agent_client_remote_tunnel_operations", "agent_client_remote_tunnel_quota_anchors"} {
+				require.True(t, db.Migrator().HasTable(table))
+				var count int64
+				require.NoError(t, db.Table(table).Count(&count).Error)
+				assert.Zero(t, count, "old data must not be copied into %s", table)
+			}
+			_, err = model.GetRemoteTunnelLease(context.Background(), db, legacyDevice.LeaseId, "")
+			assert.ErrorIs(t, err, model.ErrRemoteTunnelNotFound)
 			var retained model.User
 			require.NoError(t, db.First(&retained, legacy.Id).Error)
 			assert.Equal(t, legacy.Password, retained.Password)
@@ -492,13 +621,23 @@ func TestRemoteTunnelDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			_, err = fixture.service.Operate(context.Background(), actor, "renew", lease.LeaseId, remoteTunnelRequest("matrix-late-renew"), false)
 			assert.ErrorIs(t, err, model.ErrRemoteTunnelExpired)
+			for _, table := range legacyTables {
+				require.True(t, db.Migrator().HasTable(table.name))
+				var count int64
+				require.NoError(t, db.Table(table.name).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+				require.NoError(t, db.Table(table.name).First(table.record).Error)
+				snapshot, err := common.Marshal(table.record)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(table.snapshot), string(snapshot), table.name)
+			}
 			var version string
 			if test.name == "sqlite" {
 				require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
 			} else {
 				require.NoError(t, db.Raw("SELECT version()").Scan(&version).Error)
 			}
-			t.Logf("Verified %s: %s; fresh/upgrade/repeated migration/ownership/concurrent quota/revoke replay", test.name, version)
+			t.Logf("Verified %s: %s; fresh/legacy coexistence/repeated migration/index metadata/ownership/concurrent quota/revoke replay", test.name, version)
 		})
 	}
 }
@@ -517,6 +656,8 @@ func TestRemoteTunnelJWTContainsOnlyScopedClaims(t *testing.T) {
 	assert.Equal(t, fixture.config.Issuer, claims["iss"])
 	assert.Equal(t, "remote", claims["environment"])
 	assert.Equal(t, []any{"hqbuddy-frp"}, claims["aud"])
+	assert.Equal(t, float64(fixture.clock.Load()+300), claims["exp"])
+	assert.Equal(t, float64(300), claims["exp"].(float64)-claims["iat"].(float64))
 	assert.NotContains(t, claims, "desktop_token")
 	assert.NotContains(t, claims, "personal_api_key")
 	require.NoError(t, fixture.db.Model(&model.User{}).Where("id = ?", fixture.user.Id).Update("status", common.UserStatusDisabled).Error)
@@ -537,6 +678,9 @@ func TestRemoteTunnelSignedClaimsAndKeyRotation(t *testing.T) {
 	parts := strings.Split(lease.Credential, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	require.NoError(t, err)
+	// Isolate the signed lifetime limit from the independently checked DB expiry.
+	require.NoError(t, fixture.db.Model(&model.RemoteTunnelDevice{}).Where("id = ?", device.Id).
+		Update("expires_at", fixture.clock.Load()+600).Error)
 	for _, test := range []struct {
 		name   string
 		change func(*serviceaionui.RemoteTunnelClaims, *jwt.Token)
@@ -560,7 +704,7 @@ func TestRemoteTunnelSignedClaimsAndKeyRotation(t *testing.T) {
 			c.IssuedAt = jwt.NewNumericDate(time.Unix(fixture.clock.Load()+30, 0))
 		}},
 		{"extended lifetime", func(c *serviceaionui.RemoteTunnelClaims, _ *jwt.Token) {
-			c.ExpiresAt = jwt.NewNumericDate(time.Unix(fixture.clock.Load()+3600, 0))
+			c.ExpiresAt = jwt.NewNumericDate(time.Unix(fixture.clock.Load()+301, 0))
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

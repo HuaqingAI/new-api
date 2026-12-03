@@ -25,6 +25,8 @@ func RegisterAionUiRouter(apiRouter *gin.RouterGroup) {
 		aionUiRoute.GET("/agent-configs", middleware.AionUiDesktopAuth(), controlleraionui.GetAgentConfigs)
 		aionUiRoute.GET("/pricing", middleware.AionUiDesktopAuth(), controller.GetAionUiPricing)
 		aionUiRoute.GET("/quota-summary", middleware.AionUiDesktopAuth(), controlleraionui.GetQuotaSummary)
+		aionUiRoute.GET("/checkin", middleware.AionUiDesktopAuth(), controller.GetCheckinStatus)
+		aionUiRoute.POST("/checkin", middleware.AionUiDesktopAuth(), middleware.UserCriticalRateLimit("aionui-checkin"), controller.DoCheckin)
 		aionUiRoute.POST("/clients/heartbeat", middleware.AionUiDesktopAuth(), middleware.UserCriticalRateLimit("aionui-client-heartbeat"), controlleraionui.ReportClientHeartbeat)
 		aionUiRoute.POST("/client-logs/:date", middleware.AionUiDesktopAuth(), middleware.AionUiClientLogUploadRateLimit(), controlleraionui.UploadClientLogs)
 		aionUiRoute.GET("/client-packages/latest", controlleraionui.ListLatestClientPackages)

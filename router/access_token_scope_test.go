@@ -91,6 +91,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/aionui/notifications/:id",
 	"GET /api/aionui/pricing",
 	"GET /api/aionui/quota-summary",
+	"GET /api/aionui/checkin",
+	"POST /api/aionui/checkin",
 	"POST /api/aionui/clients/heartbeat",
 	"POST /api/aionui/client-logs/:date",
 	"GET /api/aionui/client-packages/latest",

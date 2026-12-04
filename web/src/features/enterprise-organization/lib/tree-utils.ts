@@ -16,7 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { DEPARTMENT_STATUS } from '../constants'
 import type { DepartmentTreeNode } from '../types'
+
+export function filterDisabledDepartments(
+  nodes: DepartmentTreeNode[]
+): DepartmentTreeNode[] {
+  const visibleNodes: DepartmentTreeNode[] = []
+
+  for (const node of nodes) {
+    if (node.status === DEPARTMENT_STATUS.DISABLED) continue
+
+    visibleNodes.push({
+      ...node,
+      children: filterDisabledDepartments(node.children),
+    })
+  }
+
+  return visibleNodes
+}
 
 type DepartmentLookup = {
   orderedIds: number[]

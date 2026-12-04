@@ -81,6 +81,65 @@ export type DepartmentUsageOverviewResponse = {
   is_partial: boolean
 }
 
+export type DepartmentUsageRankingItem = {
+  dept_id: number
+  dept_name: string
+  parent_id: number | null
+  has_children: boolean
+  status: number
+  request_count: number
+  prompt_tokens: number
+  completion_tokens: number
+  quota: number
+  user_count: number
+}
+
+export type DepartmentUsageRankingResponse = {
+  tenant_id: number
+  parent_id: number | null
+  from: number
+  to: number
+  metric_basis: 'subtree'
+  sort_field: 'quota'
+  sort_order: 'desc'
+  structure_version: string
+  items: DepartmentUsageRankingItem[]
+  data_through: number
+  is_partial: boolean
+}
+
+export type DepartmentUsageRankingBranchStatus =
+  | 'idle'
+  | 'queued'
+  | 'loading'
+  | 'success'
+  | 'error'
+  | 'stopped'
+
+export type DepartmentUsageRankingRow = DepartmentUsageRankingItem & {
+  depth: number
+  path: string[]
+  expanded: boolean
+  branchStatus: DepartmentUsageRankingBranchStatus
+  branchError?: string
+}
+
+export type DepartmentUsageRankingState = {
+  rows: DepartmentUsageRankingRow[]
+  isLoading: boolean
+  error: Error | null
+  notice: string | null
+  bulkStatus: 'idle' | 'running' | 'complete' | 'partial' | 'stopped'
+  progress: { completed: number; running: number; failed: number }
+  canExpandAll: boolean
+  canCollapseAll: boolean
+  toggle: (departmentId: number) => void
+  expandAll: () => void
+  collapseAll: () => void
+  retry: (departmentId: number) => void
+  refresh: () => Promise<void>
+}
+
 export type DepartmentUsagePeersResponse = {
   parent_department_id: number | null
   parent_department_name: string

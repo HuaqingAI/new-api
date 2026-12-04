@@ -22,6 +22,7 @@ import type {
   ApiResponse,
   DepartmentUsageDetailResponse,
   DepartmentUsageOverviewResponse,
+  DepartmentUsageRankingResponse,
   DepartmentUsagePeersResponse,
   DepartmentUsageReportConfigResponse,
   DepartmentUsageSummaryResponse,
@@ -31,6 +32,49 @@ import type {
 } from './types'
 
 export const enterpriseUsageQueryKey = ['enterprise', 'usage'] as const
+
+export function departmentRankingQueryKey(params: {
+  from: number
+  to: number
+  tenantId?: number
+  parentId?: number
+  structureVersion?: string
+}) {
+  const scope = [
+    ...enterpriseUsageQueryKey,
+    'department-ranking',
+    params.tenantId ?? 0,
+    params.from,
+    params.to,
+    'subtree',
+    'quota',
+    'desc',
+  ] as const
+  if (params.parentId === undefined) return [...scope, 'root'] as const
+  return [...scope, 'branch', params.structureVersion, params.parentId] as const
+}
+
+export async function getDepartmentUsageRanking(params: {
+  from: number
+  to: number
+  tenantId?: number
+  parentId?: number
+  signal?: AbortSignal
+}): Promise<ApiResponse<DepartmentUsageRankingResponse>> {
+  const response = await api.get('/api/enterprise/usage/department-ranking', {
+    params: {
+      tenant_id: params.tenantId ?? 0,
+      from: params.from,
+      to: params.to,
+      ...(params.parentId === undefined ? {} : { parent_id: params.parentId }),
+    },
+    signal: params.signal,
+    // Query keys and the branch queue deduplicate reads within their own
+    // cancellation lifecycle; the shared GET cache can retain an aborted read.
+    disableDuplicate: true,
+  })
+  return response.data
+}
 
 export function departmentSummaryQueryKey(
   from: number,

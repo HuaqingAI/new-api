@@ -37,6 +37,40 @@ type DepartmentUsageOverviewQuery struct {
 	SummaryOrder *string `form:"summary_order,omitempty"`
 }
 
+type DepartmentUsageRankingQuery struct {
+	TenantId *int  `form:"tenant_id"`
+	ParentId *int  `form:"parent_id"`
+	From     int64 `form:"from"`
+	To       int64 `form:"to"`
+}
+
+type DepartmentUsageRankingItem struct {
+	DeptId           int    `json:"dept_id"`
+	DeptName         string `json:"dept_name"`
+	ParentId         *int   `json:"parent_id"`
+	HasChildren      bool   `json:"has_children"`
+	Status           int    `json:"status"`
+	RequestCount     int64  `json:"request_count"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	Quota            int64  `json:"quota"`
+	UserCount        int64  `json:"user_count"`
+}
+
+type DepartmentUsageRankingResponse struct {
+	TenantId         int                          `json:"tenant_id"`
+	ParentId         *int                         `json:"parent_id"`
+	From             int64                        `json:"from"`
+	To               int64                        `json:"to"`
+	MetricBasis      string                       `json:"metric_basis"`
+	SortField        string                       `json:"sort_field"`
+	SortOrder        string                       `json:"sort_order"`
+	StructureVersion string                       `json:"structure_version"`
+	DataThrough      int64                        `json:"data_through"`
+	IsPartial        bool                         `json:"is_partial"`
+	Items            []DepartmentUsageRankingItem `json:"items"`
+}
+
 type DepartmentUsagePeersQuery struct {
 	TenantId           *int    `form:"tenant_id"`
 	DepartmentId       *int    `form:"department_id"`

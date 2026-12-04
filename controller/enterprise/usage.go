@@ -142,6 +142,73 @@ func GetDepartmentUsageOverview(c *gin.Context) {
 	})
 }
 
+func GetDepartmentUsageRanking(c *gin.Context) {
+	var req dtoenterprise.DepartmentUsageRankingQuery
+	if parents, exists := c.Request.URL.Query()["parent_id"]; exists && (len(parents) != 1 || parents[0] == "") {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := c.ShouldBindQuery(&req); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if req.From <= 0 || req.To <= req.From || req.TenantId != nil && *req.TenantId < 0 || req.ParentId != nil && *req.ParentId <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	tenantId, ok := requestTenantId(c, req.TenantId)
+	if !ok {
+		return
+	}
+	result, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetDepartmentRanking(entservice.UsageDepartmentRankingQuery{
+		TenantId: tenantId,
+		ParentId: req.ParentId,
+		From:     req.From,
+		To:       req.To,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, entservice.ErrInvalidUsageSummaryQuery):
+			common.ApiErrorT(c, "Invalid parameters")
+		case errors.Is(err, entservice.ErrDepartmentNotFound):
+			common.ApiErrorT(c, "Department does not exist")
+		case errors.Is(err, entservice.ErrInvalidUsageDepartmentHierarchy):
+			common.ApiErrorT(c, "Department hierarchy is invalid. Please check the organization data.")
+		default:
+			common.ApiErrorT(c, "Database error, please contact the administrator")
+		}
+		return
+	}
+	items := make([]dtoenterprise.DepartmentUsageRankingItem, 0, len(result.Items))
+	for _, item := range result.Items {
+		items = append(items, dtoenterprise.DepartmentUsageRankingItem{
+			DeptId:           item.DeptId,
+			DeptName:         item.DeptName,
+			ParentId:         item.ParentId,
+			HasChildren:      item.HasChildren,
+			Status:           item.Status,
+			RequestCount:     item.RequestCount,
+			PromptTokens:     item.PromptTokens,
+			CompletionTokens: item.CompletionTokens,
+			Quota:            item.Quota,
+			UserCount:        item.UserCount,
+		})
+	}
+	common.ApiSuccess(c, dtoenterprise.DepartmentUsageRankingResponse{
+		TenantId:         tenantId,
+		ParentId:         req.ParentId,
+		From:             req.From,
+		To:               req.To,
+		MetricBasis:      "subtree",
+		SortField:        "quota",
+		SortOrder:        "desc",
+		StructureVersion: result.StructureVersion,
+		DataThrough:      result.DataThrough,
+		IsPartial:        result.IsPartial,
+		Items:            items,
+	})
+}
+
 func GetDepartmentUsagePeers(c *gin.Context) {
 	var req dtoenterprise.DepartmentUsagePeersQuery
 	if err := c.ShouldBindQuery(&req); err != nil {

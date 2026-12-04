@@ -67,6 +67,7 @@ func RegisterEnterpriseRouter(apiRouter *gin.RouterGroup) {
 		enterpriseRoute.DELETE("/alerts/rules/:id", middleware.EnterpriseAdmin(), controllerenterprise.DeleteAlertRule)
 		enterpriseRoute.GET("/usage/department-summary", controllerenterprise.GetDepartmentUsageSummary)
 		enterpriseRoute.GET("/usage/department-overview", middleware.EnterpriseAdmin(), controllerenterprise.GetDepartmentUsageOverview)
+		enterpriseRoute.GET("/usage/department-ranking", middleware.EnterpriseAdmin(), controllerenterprise.GetDepartmentUsageRanking)
 		enterpriseRoute.GET("/usage/department-peers", middleware.EnterpriseAdmin(), controllerenterprise.GetDepartmentUsagePeers)
 		enterpriseRoute.GET("/usage/export", controllerenterprise.ExportDepartmentUsageCSV)
 		enterpriseRoute.GET("/usage/department-detail", middleware.EnterpriseAdmin(), controllerenterprise.GetDepartmentUsageDetail)

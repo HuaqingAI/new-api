@@ -1,7 +1,9 @@
 package enterprise
 
 import (
+	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,14 +12,247 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
+
+func setupUsageRankingTest(t *testing.T) (*gin.Engine, *gorm.DB) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	var dialector gorm.Dialector
+	switch dialect := os.Getenv("NEW_API_USAGE_TEST_DIALECT"); dialect {
+	case "":
+		dialector = sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_")))
+	case "mysql":
+		dsn := os.Getenv("NEW_API_USAGE_TEST_DSN")
+		require.NotEmpty(t, dsn)
+		dialector = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("NEW_API_USAGE_TEST_DSN")
+		require.NotEmpty(t, dsn)
+		dialector = postgres.Open(dsn)
+	default:
+		t.Fatalf("unsupported ranking test dialect %q", dialect)
+	}
+	db, err := gorm.Open(dialector, &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&entmodel.Department{}, &entmodel.UsageSnapshot{}, &entmodel.UsageScopeSnapshot{}))
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	oldDB := model.DB
+	model.DB = tx
+	t.Cleanup(func() {
+		model.DB = oldDB
+		require.NoError(t, tx.Rollback().Error)
+	})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("role", common.RoleAdminUser)
+		c.Next()
+	})
+	router.GET("/api/enterprise/usage/department-ranking", middleware.EnterpriseAdmin(), GetDepartmentUsageRanking)
+	return router, tx
+}
+
+func TestUsageRankingAPIReadsSubtreesAtEveryDepthAndSortsByQuota(t *testing.T) {
+	router, db := setupUsageRankingTest(t)
+	root, child, grandchild, fourth := 1, 11, 111, 1111
+	require.NoError(t, db.Create(&[]entmodel.Department{
+		{Id: 1, Name: "Root A"},
+		{Id: 2, Name: "Root B"},
+		{Id: 3, Name: "Zero usage", Status: 2, DeletedAt: 1},
+		{Id: 11, ParentId: &root, Name: "Child A"},
+		{Id: 12, ParentId: &root, Name: "Child B"},
+		{Id: 111, ParentId: &child, Name: "Third level"},
+		{Id: 1111, ParentId: &grandchild, Name: "Fourth level"},
+		{Id: 11111, ParentId: &fourth, Name: "Fifth level"},
+		{Id: 50, TenantId: 1, Name: "Another tenant"},
+	}).Error)
+	const from, middle, to int64 = 1700000000, 1700003600, 1700007200
+	for _, fixture := range []struct {
+		departmentID int
+		start, end   int64
+		requests     int64
+		quota        int64
+		users        []int
+	}{
+		{1, from, middle, 1, 100, []int{10, 11}},
+		{1, middle, to, 1, 100, []int{10}},
+		{2, from, middle, 100, 50, []int{12}},
+		{11, from, middle, 10, 150, []int{10}},
+		{12, from, middle, 20, 150, []int{10}},
+	} {
+		snapshot := entmodel.UsageScopeSnapshot{
+			TenantId: 0, ScopeType: entmodel.UsageScopeTypeDepartment,
+			ScopeKey: "department:" + strconv.Itoa(fixture.departmentID), DepartmentId: &fixture.departmentID,
+			WindowStart: fixture.start, WindowEnd: fixture.end, RequestCount: fixture.requests,
+			PromptTokens: fixture.requests * 10, CompletionTokens: fixture.requests * 2, Quota: fixture.quota,
+		}
+		require.NoError(t, snapshot.SetModelDistribution(nil))
+		require.NoError(t, snapshot.SetUserIds(fixture.users))
+		require.NoError(t, db.Create(&snapshot).Error)
+	}
+	response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
+		"/api/enterprise/usage/department-ranking?from=1700000000&to=1700007200&summary_sort=requests", nil))
+	require.True(t, response.Success, response.Message)
+	var ranking dtoenterprise.DepartmentUsageRankingResponse
+	require.NoError(t, common.Unmarshal(response.Data, &ranking))
+	assert.Equal(t, 0, ranking.TenantId)
+	assert.Nil(t, ranking.ParentId)
+	assert.Equal(t, from, ranking.From)
+	assert.Equal(t, to, ranking.To)
+	assert.Equal(t, "subtree", ranking.MetricBasis)
+	assert.Equal(t, "quota", ranking.SortField)
+	assert.Equal(t, "desc", ranking.SortOrder)
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, ranking.StructureVersion)
+	assert.Equal(t, to, ranking.DataThrough)
+	assert.False(t, ranking.IsPartial)
+	require.Len(t, ranking.Items, 3)
+	assert.Equal(t, []int{1, 2, 3}, []int{ranking.Items[0].DeptId, ranking.Items[1].DeptId, ranking.Items[2].DeptId})
+	assert.Equal(t, int64(2), ranking.Items[0].RequestCount)
+	assert.Equal(t, int64(20), ranking.Items[0].PromptTokens)
+	assert.Equal(t, int64(4), ranking.Items[0].CompletionTokens)
+	assert.Equal(t, int64(200), ranking.Items[0].Quota)
+	assert.Equal(t, int64(2), ranking.Items[0].UserCount)
+	assert.True(t, ranking.Items[0].HasChildren)
+	assert.False(t, ranking.Items[2].HasChildren)
+	assert.Equal(t, int64(0), ranking.Items[2].Quota)
+	assert.Equal(t, 2, ranking.Items[2].Status)
+	rootVersion := ranking.StructureVersion
+
+	for _, fixture := range []struct {
+		parent int
+		ids    []int
+	}{
+		{1, []int{12, 11}},
+		{11, []int{111}},
+		{111, []int{1111}},
+		{1111, []int{11111}},
+		{11111, []int{}},
+	} {
+		t.Run(fmt.Sprintf("parent_%d", fixture.parent), func(t *testing.T) {
+			result := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
+				fmt.Sprintf("/api/enterprise/usage/department-ranking?parent_id=%d&from=%d&to=%d", fixture.parent, from, to), nil))
+			require.True(t, result.Success, result.Message)
+			var branch dtoenterprise.DepartmentUsageRankingResponse
+			require.NoError(t, common.Unmarshal(result.Data, &branch))
+			require.NotNil(t, branch.ParentId)
+			assert.Equal(t, fixture.parent, *branch.ParentId)
+			assert.Equal(t, rootVersion, branch.StructureVersion)
+			require.NotNil(t, branch.Items)
+			ids := make([]int, 0, len(branch.Items))
+			for _, item := range branch.Items {
+				ids = append(ids, item.DeptId)
+				require.NotNil(t, item.ParentId)
+				assert.Equal(t, fixture.parent, *item.ParentId)
+			}
+			assert.Equal(t, fixture.ids, ids)
+			if fixture.parent == 1 {
+				assert.True(t, branch.IsPartial)
+				assert.Equal(t, middle, branch.DataThrough)
+				assert.Equal(t, int64(300), branch.Items[0].Quota+branch.Items[1].Quota)
+				assert.Equal(t, int64(1), branch.Items[0].UserCount)
+			}
+		})
+	}
+	empty := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
+		"/api/enterprise/usage/department-ranking?tenant_id=99&from=1700000000&to=1700007200", nil))
+	require.True(t, empty.Success, empty.Message)
+	require.NoError(t, common.Unmarshal(empty.Data, &ranking))
+	assert.Equal(t, 99, ranking.TenantId)
+	assert.NotNil(t, ranking.Items)
+	assert.Empty(t, ranking.Items)
+}
+
+func TestUsageRankingAPIRejectsInvalidQueriesAndForeignParents(t *testing.T) {
+	router, db := setupUsageRankingTest(t)
+	require.NoError(t, db.Create(&entmodel.Department{Id: 50, TenantId: 1, Name: "Another tenant"}).Error)
+	for _, query := range []string{
+		"", "from=0&to=2", "from=2&to=2", "from=3&to=2", "from=x&to=2",
+		"from=1&to=2&parent_id=", "from=1&to=2&parent_id=0", "from=1&to=2&parent_id=-1",
+		"from=1&to=2&parent_id=x", "from=1&to=2&parent_id=1.5", "from=1&to=2&parent_id=1&parent_id=2",
+		"from=1&to=2&tenant_id=-1", "from=1&to=2&tenant_id=x", "from=1&to=2&parent_id=50",
+	} {
+		t.Run(query, func(t *testing.T) {
+			response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
+				"/api/enterprise/usage/department-ranking?"+query, nil))
+			assert.False(t, response.Success)
+			assert.NotEmpty(t, response.Message)
+		})
+	}
+	denied := gin.New()
+	denied.GET("/api/enterprise/usage/department-ranking", middleware.EnterpriseAdmin(), GetDepartmentUsageRanking)
+	response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, denied, http.MethodGet,
+		"/api/enterprise/usage/department-ranking?from=1&to=2", nil))
+	assert.False(t, response.Success)
+}
+
+func TestUsageRankingAPIRejectsInvalidDepartmentForests(t *testing.T) {
+	for _, fixture := range []struct {
+		name    string
+		parents map[int]int
+	}{
+		{"self_parent", map[int]int{1: 1}},
+		{"cycle", map[int]int{1: 2, 2: 1}},
+		{"missing_parent", map[int]int{1: 9}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			router, db := setupUsageRankingTest(t)
+			for id, parent := range fixture.parents {
+				require.NoError(t, db.Create(&entmodel.Department{Id: id, Name: strconv.Itoa(id), ParentId: &parent}).Error)
+			}
+			response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
+				"/api/enterprise/usage/department-ranking?from=1&to=2", nil))
+			assert.False(t, response.Success)
+			assert.Equal(t, "Department hierarchy is invalid. Please check the organization data.", response.Message)
+		})
+	}
+}
+
+func TestUsageRankingStructureVersionChangesOnlyWithOrganization(t *testing.T) {
+	router, db := setupUsageRankingTest(t)
+	require.NoError(t, db.Create(&entmodel.Department{Id: 1, Name: "Root"}).Error)
+	query := "/api/enterprise/usage/department-ranking?from=1700000000&to=1700007200"
+	initial := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, query, nil))
+	require.True(t, initial.Success, initial.Message)
+	var before dtoenterprise.DepartmentUsageRankingResponse
+	require.NoError(t, common.Unmarshal(initial.Data, &before))
+	departmentID := 1
+	snapshot := entmodel.UsageScopeSnapshot{
+		ScopeKey: "department:1", ScopeType: entmodel.UsageScopeTypeDepartment, DepartmentId: &departmentID,
+		WindowStart: 1700000000, WindowEnd: 1700003600, RequestCount: 1, Quota: 10,
+	}
+	require.NoError(t, snapshot.SetModelDistribution(nil))
+	require.NoError(t, snapshot.SetUserIds([]int{10}))
+	require.NoError(t, db.Create(&snapshot).Error)
+	updated := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, query, nil))
+	require.True(t, updated.Success, updated.Message)
+	var after dtoenterprise.DepartmentUsageRankingResponse
+	require.NoError(t, common.Unmarshal(updated.Data, &after))
+	assert.Equal(t, before.StructureVersion, after.StructureVersion)
+	assert.Equal(t, int64(10), after.Items[0].Quota)
+	for _, change := range []map[string]any{{"name": "Renamed"}, {"status": 2}} {
+		before = after
+		require.NoError(t, db.Model(&entmodel.Department{}).Where("id = ?", 1).Updates(change).Error)
+		updated = decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, query, nil))
+		require.True(t, updated.Success, updated.Message)
+		require.NoError(t, common.Unmarshal(updated.Data, &after))
+		assert.NotEqual(t, before.StructureVersion, after.StructureVersion)
+	}
+}
 
 func TestUsageSummaryAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 	router, db := setupEnterpriseControllerTest(t)

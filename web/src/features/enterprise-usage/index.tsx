@@ -37,8 +37,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import {
-  Bar,
-  BarChart as RechartsBarChart,
   CartesianGrid,
   Line,
   LineChart as RechartsLineChart,
@@ -111,7 +109,7 @@ import {
 } from '@/features/enterprise-organization/lib/user-display'
 import type { DepartmentTreeNode } from '@/features/enterprise-organization/types'
 import dayjs from '@/lib/dayjs'
-import { formatDateStr, formatNumber, formatQuota } from '@/lib/format'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -122,17 +120,36 @@ import {
   saveDepartmentUsageReportConfig,
   sendDepartmentUsageReportNow,
 } from './api'
+import {
+  DepartmentUsageRankingTreeTable,
+  type DepartmentUsageRankingTreeTableProps,
+} from './components/DepartmentUsageRankingTreeTable'
 import { useDepartmentUsageDetail } from './hooks/use-department-usage-detail'
 import { useDepartmentUsageOverview } from './hooks/use-department-usage-overview'
 import { useDepartmentUsagePeers } from './hooks/use-department-usage-peers'
+import { useDepartmentUsageRanking } from './hooks/use-department-usage-ranking'
 import { useDepartmentUsageSummary } from './hooks/use-department-usage-summary'
 import { shouldRefreshSelectedDepartmentUsage } from './lib/department-usage-refresh'
+import {
+  formatModelDistributionSummary,
+  formatDateInputValue,
+  getCustomRangeState,
+  mergeEnterpriseUsageSearch,
+  normalizeEnterpriseUsageSearch,
+  resolveDepartmentUsageExportParams,
+  resolveEnterpriseUsageRange,
+  resolveEnterpriseUsageSyncedSearch,
+  resolveRecentLogsSearch,
+  resolveRecentLogsUserOptions,
+  shouldResetReportForm,
+  shouldSyncEnterpriseUsageSearch,
+  sortDepartmentUserRanking,
+} from './lib/enterprise-usage-state'
 import type {
   DepartmentUsageDetailResponse,
   DepartmentUsageOverviewMetrics,
   DepartmentUsagePeersResponse,
   DepartmentUsageLogEntryLink,
-  DepartmentUsageLogUserOption,
   DepartmentUsageReportJobItem,
   DepartmentUsageSummaryScope,
   DepartmentUsageSummarySort,
@@ -145,14 +162,6 @@ import type {
   UsageSortOrder,
   UsageModelDistributionItem,
 } from './types'
-
-const ENTERPRISE_USAGE_PRESETS = [
-  'today',
-  'yesterday',
-  'last7d',
-  'last30d',
-  'custom',
-] as const satisfies readonly EnterpriseUsagePreset[]
 
 const reportConfigSchema = (t: (key: string) => string) =>
   z.object({
@@ -183,17 +192,6 @@ const reportConfigSchema = (t: (key: string) => string) =>
 
 type ReportConfigFormValues = z.infer<ReturnType<typeof reportConfigSchema>>
 
-export function shouldResetReportForm(params: {
-  hasReportData: boolean
-  isDirty: boolean
-  scopeChanged: boolean
-}) {
-  if (!params.hasReportData) {
-    return params.scopeChanged || !params.isDirty
-  }
-  return params.scopeChanged || !params.isDirty
-}
-
 function reportConfigToFormValues(
   item?: DepartmentUsageReportJobItem | null
 ): ReportConfigFormValues {
@@ -203,233 +201,6 @@ function reportConfigToFormValues(
     range_type: item?.range_type ?? 'last7d',
     enabled: item?.enabled ?? false,
   }
-}
-
-export const enterpriseUsageSearchSchema = z.object({
-  preset: z.enum(ENTERPRISE_USAGE_PRESETS).optional().catch('today'),
-  from: z.coerce.number().int().optional().catch(undefined),
-  to: z.coerce.number().int().optional().catch(undefined),
-  tenant_id: z.coerce.number().int().nonnegative().optional().catch(undefined),
-  dept_id: z.coerce.number().int().positive().optional().catch(undefined),
-  include_descendants: z.coerce.boolean().optional().catch(false),
-  sort: z.enum(['quota', 'requests', 'tokens']).optional().catch('quota'),
-  summary_sort: z
-    .enum(['requests', 'quota', 'users', 'dept_name'])
-    .optional()
-    .catch('requests'),
-  summary_order: z.enum(['asc', 'desc']).optional().catch('desc'),
-  log_user: z.string().optional().catch(undefined),
-})
-
-export function mergeEnterpriseUsageSearch(
-  current: unknown,
-  updates: Partial<EnterpriseUsageSearch>
-): EnterpriseUsageSearch {
-  return {
-    ...enterpriseUsageSearchSchema.parse(current),
-    ...updates,
-  }
-}
-
-type ResolvedEnterpriseUsageRange = {
-  preset: EnterpriseUsagePreset
-  from: number
-  to: number
-  rangeLabel: string
-  isCustom: boolean
-  isRangeValid: boolean
-  customFromDate: string
-  customToDate: string
-}
-
-export function resolveDepartmentUsageExportParams(
-  search: EnterpriseUsageSearch,
-  range: Pick<ResolvedEnterpriseUsageRange, 'from' | 'to'>
-) {
-  return {
-    from: range.from,
-    to: range.to,
-    tenantId: search.tenant_id,
-    departmentId: search.dept_id,
-    includeDescendants: search.include_descendants,
-    sort: search.sort,
-  }
-}
-
-export function normalizeEnterpriseUsageSearch(params: {
-  departments: DepartmentTreeNode[]
-  search: EnterpriseUsageSearch
-  treeResolved?: boolean
-}) {
-  if (params.departments.length === 0) {
-    if (params.treeResolved === false) {
-      return {
-        ...params.search,
-        include_descendants: params.search.include_descendants ?? false,
-      }
-    }
-
-    return {
-      ...params.search,
-      dept_id: undefined,
-      include_descendants: false,
-      log_user: undefined,
-    }
-  }
-
-  if (params.search.dept_id === undefined) {
-    return {
-      ...params.search,
-      include_descendants: false,
-      log_user: undefined,
-    }
-  }
-
-  const selectedDepartment = findDepartmentNode(
-    params.departments,
-    params.search.dept_id
-  )
-  const normalizedDepartmentId = selectedDepartment?.id
-  const shouldResetChildState = params.search.dept_id !== normalizedDepartmentId
-
-  return {
-    ...params.search,
-    dept_id: normalizedDepartmentId,
-    include_descendants: params.search.include_descendants ?? false,
-    log_user: shouldResetChildState ? undefined : params.search.log_user,
-  }
-}
-
-export function shouldSyncEnterpriseUsageSearch(
-  current: EnterpriseUsageSearch,
-  normalized: EnterpriseUsageSearch
-) {
-  return (
-    current.dept_id !== normalized.dept_id ||
-    (current.include_descendants ?? false) !==
-      (normalized.include_descendants ?? false) ||
-    current.log_user !== normalized.log_user
-  )
-}
-
-export function resolveEnterpriseUsageSyncedSearch(
-  current: EnterpriseUsageSearch,
-  normalized: EnterpriseUsageSearch
-): EnterpriseUsageSearch {
-  return {
-    ...current,
-    dept_id: normalized.dept_id,
-    include_descendants:
-      normalized.dept_id === undefined
-        ? undefined
-        : current.include_descendants === undefined &&
-            normalized.include_descendants === false
-          ? undefined
-          : normalized.include_descendants,
-    log_user: normalized.log_user,
-  }
-}
-
-export function resolveEnterpriseUsageRange(
-  search: EnterpriseUsageSearch,
-  now: Date = new Date()
-): ResolvedEnterpriseUsageRange {
-  const current = dayjs(now)
-
-  const today = {
-    preset: 'today' as const,
-    from: current.startOf('day').unix(),
-    to: current.add(1, 'day').startOf('day').unix(),
-  }
-  const presets: Record<
-    Exclude<EnterpriseUsagePreset, 'custom'>,
-    { from: number; to: number }
-  > = {
-    today,
-    yesterday: {
-      from: current.subtract(1, 'day').startOf('day').unix(),
-      to: current.startOf('day').unix(),
-    },
-    last7d: {
-      from: current.subtract(6, 'day').startOf('day').unix(),
-      to: current.add(1, 'day').startOf('day').unix(),
-    },
-    last30d: {
-      from: current.subtract(29, 'day').startOf('day').unix(),
-      to: current.add(1, 'day').startOf('day').unix(),
-    },
-  }
-
-  const preset = search.preset ?? 'today'
-  if (preset === 'custom') {
-    const from = search.from
-    const to = search.to
-    if (
-      typeof from === 'number' &&
-      Number.isFinite(from) &&
-      typeof to === 'number' &&
-      Number.isFinite(to) &&
-      from < to
-    ) {
-      return {
-        preset,
-        from,
-        to,
-        rangeLabel: buildRangeLabel(from, to),
-        isCustom: true,
-        isRangeValid: true,
-        customFromDate: formatDateInputValue(from),
-        customToDate: formatRangeEndInputValue(to),
-      }
-    }
-  }
-
-  const effectivePreset = preset === 'custom' ? 'today' : preset
-  const selected = presets[effectivePreset]
-  return {
-    preset: effectivePreset,
-    from: selected.from,
-    to: selected.to,
-    rangeLabel: buildRangeLabel(selected.from, selected.to),
-    isCustom: false,
-    isRangeValid: true,
-    customFromDate:
-      preset === 'custom' && search.from
-        ? formatDateInputValue(search.from)
-        : formatDateInputValue(selected.from),
-    customToDate:
-      preset === 'custom' && search.to
-        ? formatRangeEndInputValue(search.to)
-        : formatRangeEndInputValue(selected.to),
-  }
-}
-
-export function formatModelDistributionSummary(
-  items: UsageModelDistributionItem[],
-  t: (key: string, options?: Record<string, unknown>) => string
-): string {
-  if (items.length === 0) return '-'
-
-  const topItems = [...items]
-    .sort((a, b) => {
-      if (b.request_count !== a.request_count) {
-        return b.request_count - a.request_count
-      }
-      return b.quota - a.quota
-    })
-    .slice(0, 3)
-    .map(
-      (item) =>
-        `${item.model_name} (${formatNumber(item.request_count)} / ${formatQuota(
-          item.quota
-        )})`
-    )
-
-  const remaining = items.length - topItems.length
-  if (remaining > 0) {
-    topItems.push(t('enterprise.usage.more_models', { count: remaining }))
-  }
-  return topItems.join(', ')
 }
 
 export function EnterpriseUsageOverview() {
@@ -514,16 +285,7 @@ export function EnterpriseUsageOverview() {
         ),
       replace: true,
     })
-  }, [
-    navigate,
-    normalizedSearch.dept_id,
-    normalizedSearch.include_descendants,
-    normalizedSearch.log_user,
-    pathname,
-    search.dept_id,
-    search.include_descendants,
-    search.log_user,
-  ])
+  }, [navigate, normalizedSearch, pathname, search])
 
   const usageQuery = useDepartmentUsageSummary({
     from: resolvedRange.from,
@@ -548,6 +310,12 @@ export function EnterpriseUsageOverview() {
     tenantId: search.tenant_id,
     summarySort: search.summary_sort,
     summaryOrder: search.summary_order,
+  })
+  const rankingQuery = useDepartmentUsageRanking({
+    from: resolvedRange.from,
+    to: resolvedRange.to,
+    tenantId: search.tenant_id,
+    enabled: normalizedSearch.dept_id === undefined,
   })
   const peersQuery = useDepartmentUsagePeers({
     departmentId: normalizedSearch.dept_id,
@@ -824,6 +592,9 @@ export function EnterpriseUsageOverview() {
   const handleRefresh = () => {
     void refetchTree()
     void overviewQuery.refetch()
+    if (normalizedSearch.dept_id === undefined) {
+      void rankingQuery.refresh()
+    }
     void reportQuery.refetch()
     if (shouldRefreshDepartmentUsage) {
       void usageQuery.refetch()
@@ -847,6 +618,7 @@ export function EnterpriseUsageOverview() {
               usageQuery.isFetching ||
               detailQuery.isFetching ||
               overviewQuery.isFetching ||
+              rankingQuery.isLoading ||
               peersQuery.isFetching ||
               reportQuery.isFetching
             }
@@ -876,10 +648,7 @@ export function EnterpriseUsageOverview() {
               expandedDepartmentIds={expandedDepartmentIds}
               items={usageQuery.data?.items ?? []}
               overviewMetrics={overviewQuery.data?.metrics}
-              overviewItems={overviewQuery.data?.items ?? []}
-              overviewSecondLevelItems={
-                overviewQuery.data?.secondLevelItems ?? []
-              }
+              ranking={rankingQuery}
               overviewTrend={overviewQuery.data?.trend ?? []}
               overviewIsPartial={overviewQuery.data?.isPartial ?? false}
               overviewLoading={overviewQuery.isLoading}
@@ -991,8 +760,7 @@ type EnterpriseUsageContentProps = {
   expandedDepartmentIds?: number[]
   items: DepartmentUsageSummaryItem[]
   overviewMetrics?: DepartmentUsageOverviewMetrics
-  overviewItems?: DepartmentUsageSummaryItem[]
-  overviewSecondLevelItems?: DepartmentUsageSummaryItem[]
+  ranking?: DepartmentUsageRankingTreeTableProps['ranking']
   overviewTrend?: DepartmentUsageTrendPoint[]
   overviewIsPartial?: boolean
   overviewLoading?: boolean
@@ -1093,10 +861,7 @@ function detailToSummaryItem(
 export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
   const { t } = useTranslation()
   const treeNodes = useMemo(
-    () =>
-      props.departments && props.departments.length > 0
-        ? props.departments
-        : buildUsageDepartmentTreeNodes(props.items),
+    () => props.departments ?? buildUsageDepartmentTreeNodes(props.items),
     [props.departments, props.items]
   )
   const selectedDepartmentId = useMemo(() => {
@@ -1112,39 +877,21 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
       props.items.find((item) => item.dept_id === selectedDepartmentId) ?? null,
     [props.items, selectedDepartmentId]
   )
-  const secondLevelParentNames = useMemo(() => {
-    const parentNames = new Map<number, string>()
-    for (const rootDepartment of treeNodes) {
-      for (const secondLevelDepartment of rootDepartment.children) {
-        parentNames.set(secondLevelDepartment.id, rootDepartment.name)
-      }
-    }
-    return parentNames
-  }, [treeNodes])
-  const overviewSecondLevelItems = useMemo(
-    () =>
-      (props.overviewSecondLevelItems ?? []).map((item) => {
-        if (item.dept_id == null) {
-          return item
-        }
-        const parentName = secondLevelParentNames.get(item.dept_id)
-        if (!parentName) {
-          return item
-        }
-        return {
-          ...item,
-          dept_name: `${parentName} / ${item.dept_name}`,
-        }
-      }),
-    [props.overviewSecondLevelItems, secondLevelParentNames]
-  )
   const hasSelectedDepartment = selectedDepartmentId !== undefined
   const peerItems = props.peerItems ?? []
-  const analysisSummaryItems = props.detail
-    ? [detailToSummaryItem(props.detail)]
-    : selectedSummaryItem
-      ? [selectedSummaryItem]
-      : props.items
+  let analysisSummaryItems = props.items
+  if (props.detail) {
+    analysisSummaryItems = [detailToSummaryItem(props.detail)]
+  } else if (selectedSummaryItem) {
+    analysisSummaryItems = [selectedSummaryItem]
+  }
+  const detailPending =
+    hasSelectedDepartment && props.isLoading && props.detail === null
+  const detailFailed =
+    hasSelectedDepartment &&
+    !detailPending &&
+    props.errorMessage &&
+    props.detail === null
   const currentDepartmentLabel =
     props.currentDepartmentName ||
     props.detail?.dept_name ||
@@ -1182,9 +929,8 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
             </div>
           </CardHeader>
           <CardContent className='px-0 pb-0'>
-            {props.treeLoading ? (
-              <EnterpriseUsageTreeSkeleton />
-            ) : props.treeErrorMessage ? (
+            {props.treeLoading ? <EnterpriseUsageTreeSkeleton /> : null}
+            {!props.treeLoading && props.treeErrorMessage ? (
               <Alert variant='destructive' className='mx-6 mb-6 gap-2'>
                 <AlertTriangle className='size-4' />
                 <AlertTitle>{t('Unable to load department tree')}</AlertTitle>
@@ -1199,7 +945,10 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                   </Button>
                 </div>
               </Alert>
-            ) : treeNodes.length === 0 ? (
+            ) : null}
+            {!props.treeLoading &&
+            !props.treeErrorMessage &&
+            treeNodes.length === 0 ? (
               <Empty className='px-6 pb-6'>
                 <EmptyHeader>
                   <EmptyMedia variant='icon'>
@@ -1213,7 +962,10 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
-            ) : (
+            ) : null}
+            {!props.treeLoading &&
+            !props.treeErrorMessage &&
+            treeNodes.length > 0 ? (
               <DepartmentTree
                 nodes={treeNodes}
                 expandedIds={props.expandedDepartmentIds}
@@ -1223,7 +975,7 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                   props.onSelectDepartment as (departmentId: number) => void
                 }
               />
-            )}
+            ) : null}
           </CardContent>
         </Card>
 
@@ -1339,33 +1091,41 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
             </CardHeader>
             <CardContent>
               {!hasSelectedDepartment ? (
-                <EnterpriseUsageOrganizationOverviewPanel
-                  metrics={props.overviewMetrics}
-                  items={props.overviewItems ?? []}
-                  secondLevelItems={overviewSecondLevelItems}
-                  trend={props.overviewTrend ?? []}
-                  isPartial={props.overviewIsPartial ?? false}
-                  isLoading={props.overviewLoading ?? false}
-                  errorMessage={props.overviewErrorMessage ?? null}
-                  onRetry={props.onRetryOverview ?? props.onRetry}
-                  onSelectDepartment={props.onSelectDepartment}
-                />
-              ) : props.isLoading && props.detail === null ? (
-                <EnterpriseUsageSkeleton />
-              ) : props.errorMessage && props.detail === null ? (
+                <div className='space-y-4'>
+                  <EnterpriseUsageOrganizationOverviewPanel
+                    metrics={props.overviewMetrics}
+                    trend={props.overviewTrend ?? []}
+                    isPartial={props.overviewIsPartial ?? false}
+                    isLoading={props.overviewLoading ?? false}
+                    errorMessage={props.overviewErrorMessage ?? null}
+                    onRetry={props.onRetryOverview ?? props.onRetry}
+                  />
+                  {props.ranking ? (
+                    <DepartmentUsageRankingTreeTable
+                      ranking={props.ranking}
+                      onSelectDepartment={props.onSelectDepartment}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+              {detailPending ? <EnterpriseUsageSkeleton /> : null}
+              {detailFailed ? (
                 <Alert variant='destructive' className='gap-2'>
                   <AlertTriangle className='size-4' />
                   <AlertTitle>
                     {t('Unable to load department usage')}
                   </AlertTitle>
-                  <AlertDescription>{t(props.errorMessage)}</AlertDescription>
+                  <AlertDescription>
+                    {t(props.errorMessage || 'Request failed')}
+                  </AlertDescription>
                   <div className='pt-2'>
                     <Button variant='outline' size='sm' onClick={props.onRetry}>
                       {t('Retry')}
                     </Button>
                   </div>
                 </Alert>
-              ) : (
+              ) : null}
+              {hasSelectedDepartment && !detailPending && !detailFailed ? (
                 <div className='space-y-4'>
                   <div className='grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]'>
                     <Card>
@@ -1482,7 +1242,8 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                     <CardContent className='overflow-x-auto'>
                       {props.peerLoading ? (
                         <EnterpriseUsageTableSkeleton />
-                      ) : props.peerErrorMessage ? (
+                      ) : null}
+                      {!props.peerLoading && props.peerErrorMessage ? (
                         <Alert variant='destructive' className='gap-2'>
                           <AlertTriangle className='size-4' />
                           <AlertTitle>
@@ -1501,13 +1262,19 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                             </Button>
                           </div>
                         </Alert>
-                      ) : peerItems.length === 0 ? (
+                      ) : null}
+                      {!props.peerLoading &&
+                      !props.peerErrorMessage &&
+                      peerItems.length === 0 ? (
                         <div className='text-muted-foreground py-6 text-center text-sm'>
                           {t(
                             'No peer departments are available for this scope'
                           )}
                         </div>
-                      ) : (
+                      ) : null}
+                      {!props.peerLoading &&
+                      !props.peerErrorMessage &&
+                      peerItems.length > 0 ? (
                         <Table>
                           <TableHeader>
                             <TableRow>
@@ -1522,9 +1289,9 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                             </TableRow>
                           </TableHeader>
                           <TableBody>
-                            {peerItems.map((item, index) => (
+                            {peerItems.map((item) => (
                               <TableRow
-                                key={`${item.dept_id ?? 'unassigned'}-${index}`}
+                                key={item.dept_id ?? 'unassigned'}
                                 className={
                                   item.dept_id === selectedDepartmentId
                                     ? 'bg-muted/40'
@@ -1574,7 +1341,7 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                             ))}
                           </TableBody>
                         </Table>
-                      )}
+                      ) : null}
                     </CardContent>
                   </Card>
 
@@ -1589,7 +1356,7 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                     sending={props.reportSending ?? false}
                   />
                 </div>
-              )}
+              ) : null}
             </CardContent>
           </Card>
         </div>
@@ -1609,27 +1376,13 @@ const overviewTrendChartConfig = {
   },
 } satisfies ChartConfig
 
-const overviewDepartmentChartConfig = {
-  requests: {
-    label: 'Requests',
-    color: 'var(--color-chart-3)',
-  },
-  quota: {
-    label: 'Quota',
-    color: 'var(--color-chart-1)',
-  },
-} satisfies ChartConfig
-
 function EnterpriseUsageOrganizationOverviewPanel(props: {
   metrics?: DepartmentUsageOverviewMetrics
-  items: DepartmentUsageSummaryItem[]
-  secondLevelItems: DepartmentUsageSummaryItem[]
   trend: DepartmentUsageTrendPoint[]
   isPartial: boolean
   isLoading: boolean
   errorMessage: string | null
   onRetry: () => void
-  onSelectDepartment: (deptId: number | null) => void
 }) {
   const { t } = useTranslation()
   const metrics =
@@ -1769,150 +1522,18 @@ function EnterpriseUsageOrganizationOverviewPanel(props: {
         ) : null}
       </div>
 
-      <div className='grid gap-4 xl:grid-cols-2'>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t('Enterprise Usage Trend')}</CardTitle>
-            <CardDescription>
-              {t('Hourly enterprise requests and quota.')}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EnterpriseUsageTrendChart trend={props.trend} />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t('Root Department Ranking')}</CardTitle>
-            <CardDescription>
-              {t('Complete subtree usage for each root department.')}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <DepartmentUsageRankingChart items={props.items} />
-          </CardContent>
-        </Card>
-      </div>
-
       <Card>
         <CardHeader>
-          <CardTitle>{t('Second-Level Department Ranking')}</CardTitle>
+          <CardTitle>{t('Enterprise Usage Trend')}</CardTitle>
           <CardDescription>
-            {t('Complete subtree usage for each second-level department.')}
+            {t('Hourly enterprise requests and quota.')}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <DepartmentUsageRankingChart items={props.secondLevelItems} />
+          <EnterpriseUsageTrendChart trend={props.trend} />
         </CardContent>
       </Card>
-
-      <DepartmentUsageRankingTable
-        title={t('Root Department Ranking')}
-        description={t('Select a department to inspect its detailed usage.')}
-        items={props.items}
-        onSelectDepartment={props.onSelectDepartment}
-      />
-      <DepartmentUsageRankingTable
-        title={t('Second-Level Department Ranking')}
-        description={t('Select a department to inspect its detailed usage.')}
-        items={props.secondLevelItems}
-        onSelectDepartment={props.onSelectDepartment}
-      />
     </div>
-  )
-}
-
-function DepartmentUsageRankingChart(props: {
-  items: DepartmentUsageSummaryItem[]
-}) {
-  const { t } = useTranslation()
-  const chartData = props.items.slice(0, 10).map((item) => ({
-    name: item.dept_name,
-    requests: item.request_count,
-    quota: item.quota,
-  }))
-
-  if (chartData.length === 0) {
-    return (
-      <div className='text-muted-foreground text-sm'>
-        {t('No department usage data for this time range')}
-      </div>
-    )
-  }
-
-  return (
-    <ChartContainer
-      config={overviewDepartmentChartConfig}
-      className='h-72 w-full'
-    >
-      <RechartsBarChart accessibilityLayer data={chartData}>
-        <CartesianGrid vertical={false} />
-        <XAxis
-          dataKey='name'
-          tickLine={false}
-          axisLine={false}
-          minTickGap={20}
-        />
-        <YAxis tickLine={false} axisLine={false} width={48} />
-        <ChartTooltip content={<ChartTooltipContent />} />
-        <Bar dataKey='requests' fill='var(--color-requests)' radius={2} />
-      </RechartsBarChart>
-    </ChartContainer>
-  )
-}
-
-function DepartmentUsageRankingTable(props: {
-  title: string
-  description: string
-  items: DepartmentUsageSummaryItem[]
-  onSelectDepartment: (deptId: number | null) => void
-}) {
-  const { t } = useTranslation()
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{props.title}</CardTitle>
-        <CardDescription>{props.description}</CardDescription>
-      </CardHeader>
-      <CardContent className='overflow-x-auto'>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('Department')}</TableHead>
-              <TableHead>{t('Requests')}</TableHead>
-              <TableHead>{t('Prompt Tokens')}</TableHead>
-              <TableHead>{t('Completion Tokens')}</TableHead>
-              <TableHead>{t('Quota')}</TableHead>
-              <TableHead>{t('Active Usage Users')}</TableHead>
-              <TableHead>{t('Actions')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {props.items.map((item) => (
-              <TableRow key={item.dept_id}>
-                <TableCell className='font-medium'>{item.dept_name}</TableCell>
-                <TableCell>{formatNumber(item.request_count)}</TableCell>
-                <TableCell>{formatNumber(item.prompt_tokens)}</TableCell>
-                <TableCell>{formatNumber(item.completion_tokens)}</TableCell>
-                <TableCell>{formatQuota(item.quota)}</TableCell>
-                <TableCell>{formatNumber(item.user_count)}</TableCell>
-                <TableCell>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    onClick={() => props.onSelectDepartment(item.dept_id)}
-                  >
-                    {t('Use as Current Context')}
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
   )
 }
 
@@ -2067,9 +1688,8 @@ function DepartmentUsageReportCard(props: {
         </CardDescription>
       </CardHeader>
       <CardContent className='space-y-4'>
-        {props.isLoading ? (
-          <Skeleton className='h-40 w-full' />
-        ) : props.errorMessage ? (
+        {props.isLoading ? <Skeleton className='h-40 w-full' /> : null}
+        {!props.isLoading && props.errorMessage ? (
           <Alert variant='destructive'>
             <AlertTriangle className='size-4' />
             <AlertTitle>
@@ -2077,7 +1697,8 @@ function DepartmentUsageReportCard(props: {
             </AlertTitle>
             <AlertDescription>{t(props.errorMessage)}</AlertDescription>
           </Alert>
-        ) : (
+        ) : null}
+        {!props.isLoading && !props.errorMessage ? (
           <>
             <Form {...form}>
               <form
@@ -2239,7 +1860,7 @@ function DepartmentUsageReportCard(props: {
               </Alert>
             ) : null}
           </>
-        )}
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -2303,9 +1924,11 @@ function DepartmentUsageDetailPanel(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() =>
-                props.onOpenRecentLogs(props.detail!.recent_logs_entry)
-              }
+              onClick={() => {
+                if (props.detail) {
+                  props.onOpenRecentLogs(props.detail.recent_logs_entry)
+                }
+              }}
             >
               <ExternalLink className='size-4' />
               {t('Open Recent Logs')}
@@ -2314,9 +1937,8 @@ function DepartmentUsageDetailPanel(props: {
         </div>
       </CardHeader>
       <CardContent>
-        {props.isLoading ? (
-          <EnterpriseUsageSkeleton />
-        ) : props.errorMessage ? (
+        {props.isLoading ? <EnterpriseUsageSkeleton /> : null}
+        {!props.isLoading && props.errorMessage ? (
           <Alert variant='destructive' className='gap-2'>
             <AlertTriangle className='size-4' />
             <AlertTitle>{t('Unable to load department usage')}</AlertTitle>
@@ -2327,7 +1949,8 @@ function DepartmentUsageDetailPanel(props: {
               </Button>
             </div>
           </Alert>
-        ) : props.detail == null ? (
+        ) : null}
+        {!props.isLoading && !props.errorMessage && props.detail == null ? (
           <Empty>
             <EmptyHeader>
               <EmptyMedia variant='icon'>
@@ -2341,7 +1964,8 @@ function DepartmentUsageDetailPanel(props: {
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : (
+        ) : null}
+        {!props.isLoading && !props.errorMessage && props.detail != null ? (
           <div className='space-y-4'>
             <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
               <ReportStat
@@ -2467,7 +2091,7 @@ function DepartmentUsageDetailPanel(props: {
               </CardContent>
             </Card>
           </div>
-        )}
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -2798,107 +2422,4 @@ function EnterpriseUsageSummaryCards(props: {
       </Card>
     </div>
   )
-}
-
-export function sortDepartmentUserRanking(
-  items: DepartmentUsageUserRankItem[],
-  sort: DepartmentUsageUserRankSort
-): DepartmentUsageUserRankItem[] {
-  return [...items].sort((a, b) => {
-    const primary =
-      sort === 'requests'
-        ? b.request_count - a.request_count
-        : sort === 'tokens'
-          ? b.token_count - a.token_count
-          : b.quota - a.quota
-    if (primary !== 0) return primary
-    if (b.quota !== a.quota) return b.quota - a.quota
-    if (b.request_count !== a.request_count)
-      return b.request_count - a.request_count
-    if (b.token_count !== a.token_count) return b.token_count - a.token_count
-    return a.username.localeCompare(b.username)
-  })
-}
-
-export function resolveRecentLogsSearch(
-  entry: DepartmentUsageLogEntryLink,
-  selectedLogUser?: string
-) {
-  const selectedUsername =
-    selectedLogUser && entry.filters.username_options.includes(selectedLogUser)
-      ? selectedLogUser
-      : entry.filters.username_options[0]
-
-  return {
-    departmentId: entry.filters.department_id ?? undefined,
-    departmentName: entry.filters.department_name || undefined,
-    startTime: entry.filters.start_timestamp * 1000,
-    endTime: (entry.filters.end_timestamp + 1) * 1000,
-    username: selectedUsername || undefined,
-  }
-}
-
-export function resolveRecentLogsUserOptions(
-  entry: DepartmentUsageLogEntryLink
-): DepartmentUsageLogUserOption[] {
-  const unique = new Map<string, DepartmentUsageLogUserOption>()
-  for (const item of entry.filters.user_options ?? []) {
-    if (!item.username) continue
-    unique.set(item.username, item)
-  }
-  if (unique.size > 0) {
-    return Array.from(unique.values())
-  }
-  return (entry.filters.username_options ?? []).map((username) => ({
-    username,
-    display_name: '',
-  }))
-}
-
-function getCustomRangeState(fromDate: string, toDate: string) {
-  const from = parseDateInputToUnix(fromDate, false)
-  const to = parseDateInputToUnix(toDate, false, 1)
-
-  return {
-    from,
-    to,
-    isValid:
-      typeof from === 'number' &&
-      typeof to === 'number' &&
-      Number.isFinite(from) &&
-      Number.isFinite(to) &&
-      from < to,
-  }
-}
-
-function parseDateInputToUnix(
-  value: string,
-  endOfDay: boolean,
-  dayOffset = 0
-): number | null {
-  if (!value) return null
-  const parsed = dayjs(value)
-  if (!parsed.isValid()) return null
-  const boundary = endOfDay ? parsed.endOf('day') : parsed.startOf('day')
-  return boundary.add(dayOffset, 'day').unix()
-}
-
-function formatDateInputValue(unixSeconds: number): string {
-  return dayjs(unixSeconds * 1000).format('YYYY-MM-DD')
-}
-
-function formatRangeEndInputValue(unixSeconds: number): string {
-  return dayjs(unixSeconds * 1000)
-    .subtract(1, 'day')
-    .format('YYYY-MM-DD')
-}
-
-function buildRangeLabel(from: number, to: number): string {
-  return `${formatDateStr(new Date(from * 1000))} ~ ${formatDateStr(
-    new Date(
-      dayjs(to * 1000)
-        .subtract(1, 'second')
-        .valueOf()
-    )
-  )}`
 }

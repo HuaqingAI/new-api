@@ -46,8 +46,9 @@ import {
   saveDepartmentUsageReportConfig,
   sendDepartmentUsageReportNow,
 } from './api'
+import { EnterpriseUsageContent } from './index'
+import { shouldRefreshSelectedDepartmentUsage } from './lib/department-usage-refresh'
 import {
-  EnterpriseUsageContent,
   enterpriseUsageSearchSchema,
   formatModelDistributionSummary,
   mergeEnterpriseUsageSearch,
@@ -60,8 +61,7 @@ import {
   shouldSyncEnterpriseUsageSearch,
   shouldResetReportForm,
   sortDepartmentUserRanking,
-} from './index'
-import { shouldRefreshSelectedDepartmentUsage } from './lib/department-usage-refresh'
+} from './lib/enterprise-usage-state'
 import {
   compareDepartmentUsageItems,
   normalizeDepartmentUsageDetail,
@@ -69,6 +69,7 @@ import {
 } from './lib/usage-normalizers'
 import type {
   DepartmentUsageDetailResponse,
+  DepartmentUsageRankingState,
   DepartmentUsageLogUserOption,
   DepartmentUsageReportJobItem,
   DepartmentUsageSummaryScope,
@@ -503,63 +504,7 @@ describe('Enterprise usage overview dashboard', () => {
             unassigned_quota: 40000,
             data_through: 1748563200,
           }}
-          overviewItems={[
-            departmentUsageItem({
-              dept_id: 1,
-              dept_name: 'Engineering',
-              request_count: 12,
-              prompt_tokens: 1200,
-              completion_tokens: 600,
-              quota: 320000,
-              user_count: 3,
-              model_distribution: [
-                {
-                  model_name: 'gpt-4o',
-                  request_count: 8,
-                  prompt_tokens: 800,
-                  completion_tokens: 400,
-                  quota: 240000,
-                },
-                {
-                  model_name: 'claude-sonnet-4',
-                  request_count: 3,
-                  prompt_tokens: 300,
-                  completion_tokens: 150,
-                  quota: 60000,
-                },
-                {
-                  model_name: 'gemini-2.5-pro',
-                  request_count: 1,
-                  prompt_tokens: 100,
-                  completion_tokens: 50,
-                  quota: 20000,
-                },
-                {
-                  model_name: 'qwen-max',
-                  request_count: 1,
-                  prompt_tokens: 80,
-                  completion_tokens: 40,
-                  quota: 10000,
-                },
-              ],
-            }),
-          ]}
-          overviewSecondLevelItems={[
-            departmentUsageItem({
-              dept_id: 2,
-              dept_name: 'Platform',
-              request_count: 8,
-              quota: 240000,
-              user_count: 2,
-            }),
-            departmentUsageItem({
-              dept_id: 4,
-              dept_name: 'Platform',
-              request_count: 4,
-              quota: 120000,
-              user_count: 1,
-            }),
-          ]}
+          ranking={departmentRankingState()}
           selectedDepartmentId={undefined}
           detail={null}
           detailLoading={false}
@@ -601,8 +546,7 @@ describe('Enterprise usage overview dashboard', () => {
       'Active Usage Users',
       'Organization Departments',
       'Unassigned Requests',
-      'Root Department Ranking',
-      'Second-Level Department Ranking',
+      'Department Usage Ranking',
       'Enterprise Usage Trend',
       'Department Tree',
       'Select a department from the tree to drive the analysis workspace on the right.',
@@ -615,13 +559,17 @@ describe('Enterprise usage overview dashboard', () => {
       'Custom',
       'Apply',
       'Engineering',
-      'Engineering / Platform',
-      'Operations / Platform',
       'Expand All',
       'Collapse All',
     ]) {
       assert.match(html, new RegExp(escapeRegExp(expected)))
     }
+    assert.equal((html.match(/Department Usage Ranking/g) ?? []).length, 1)
+    assert.doesNotMatch(
+      html,
+      /Root Department Ranking|Second-Level Department Ranking/
+    )
+    assert.match(html, /aria-expanded="false"/)
   })
 
   test('keeps the department tree unselected while enterprise overview data is visible', () => {
@@ -646,13 +594,6 @@ describe('Enterprise usage overview dashboard', () => {
         unassigned_quota: 0,
         data_through: 1748563200,
       },
-      overviewItems: [
-        departmentUsageItem({
-          dept_id: 10,
-          dept_name: 'Headquarters',
-          request_count: 8,
-        }),
-      ],
     })
 
     assert.match(html, /Department Usage Overview/)
@@ -689,6 +630,11 @@ describe('Enterprise usage overview dashboard', () => {
       <I18nextProvider i18n={i18n}>
         <EnterpriseUsageContent
           items={[]}
+          ranking={{
+            ...departmentRankingState(),
+            rows: [],
+            canExpandAll: false,
+          }}
           selectedDepartmentId={undefined}
           detail={null}
           detailLoading={false}
@@ -721,7 +667,8 @@ describe('Enterprise usage overview dashboard', () => {
         />
       </I18nextProvider>
     )
-    assert.match(emptyHtml, /No department usage data for this time range/)
+    assert.match(emptyHtml, /No departments yet/)
+    assert.match(emptyHtml, /Department Usage Ranking/)
     assert.match(emptyHtml, /Department Usage Overview/)
 
     const errorHtml = renderToStaticMarkup(
@@ -735,6 +682,7 @@ describe('Enterprise usage overview dashboard', () => {
           isLoading={false}
           errorMessage={null}
           overviewErrorMessage='common.invalid_params'
+          ranking={departmentRankingState()}
           rangeLabel='2026-05-29 ~ 2026-05-29'
           customRange={{
             from: '2026-05-29',
@@ -763,6 +711,7 @@ describe('Enterprise usage overview dashboard', () => {
     )
     assert.match(errorHtml, /common\.invalid_params|Invalid parameters/)
     assert.match(errorHtml, />Retry</)
+    assert.match(errorHtml, /Department Usage Ranking/)
     assert.match(
       errorHtml,
       /Start time must be earlier than end time for a custom range/
@@ -780,6 +729,7 @@ describe('Enterprise usage overview dashboard', () => {
           detailErrorMessage={null}
           isLoading={false}
           overviewLoading
+          ranking={departmentRankingState()}
           errorMessage={null}
           rangeLabel='2026-05-29 ~ 2026-05-29'
           customRange={{
@@ -811,7 +761,8 @@ describe('Enterprise usage overview dashboard', () => {
     assert.match(html, /animate-pulse/)
     assert.doesNotMatch(html, /No department usage data for this time range/)
     assert.doesNotMatch(html, /Unable to load department usage/)
-    assert.doesNotMatch(html, /<table/i)
+    assert.match(html, /<table/i)
+    assert.match(html, /Department Usage Ranking/)
   })
 
   test('formats model distribution summaries without rendering a heavy detail table', () => {
@@ -1455,6 +1406,19 @@ describe('Enterprise usage overview dashboard', () => {
     }
   })
 
+  test('keeps an explicitly empty organization tree empty when historical usage exists', () => {
+    const html = renderEnterpriseUsageContent({
+      departments: [],
+      items: [
+        departmentUsageItem({ dept_id: 106, dept_name: 'Retired department' }),
+      ],
+      selectedDepartmentId: undefined,
+    })
+
+    assert.match(html, /No departments yet/)
+    assert.doesNotMatch(html, /role="treeitem"/)
+  })
+
   test('renders the provided organization tree as the primary usage navigator', () => {
     const html = renderEnterpriseUsageContent({
       departments: [
@@ -1734,6 +1698,41 @@ describe('Enterprise usage overview dashboard', () => {
     assert.doesNotMatch(html, /User ID #1/)
   })
 })
+
+function departmentRankingState(): DepartmentUsageRankingState {
+  return {
+    rows: [
+      {
+        dept_id: 1,
+        dept_name: 'Engineering',
+        parent_id: null,
+        has_children: true,
+        status: 1,
+        request_count: 12,
+        prompt_tokens: 1200,
+        completion_tokens: 600,
+        quota: 320000,
+        user_count: 3,
+        depth: 0,
+        path: ['Engineering'],
+        expanded: false,
+        branchStatus: 'idle',
+      },
+    ],
+    isLoading: false,
+    error: null,
+    notice: null,
+    bulkStatus: 'idle',
+    progress: { completed: 0, running: 0, failed: 0 },
+    canExpandAll: true,
+    canCollapseAll: false,
+    toggle: () => undefined,
+    expandAll: () => undefined,
+    collapseAll: () => undefined,
+    retry: () => undefined,
+    refresh: async () => undefined,
+  }
+}
 
 function renderEnterpriseUsageContent(
   overrides: Partial<ComponentProps<typeof EnterpriseUsageContent>> = {}

@@ -19,6 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Department hierarchy is invalid. Please check the organization data.',
+  'Department does not exist',
+  'Invalid department usage ranking response',
+  'Department structure changed. Expand departments again.',
+  'Department structure keeps changing. Refresh and try again.',
   'Invalid model reasoning settings',
   'Model reasoning settings are too large',
   'Select at least one reasoning effort',

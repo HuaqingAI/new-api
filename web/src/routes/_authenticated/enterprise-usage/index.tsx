@@ -18,10 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import {
-  EnterpriseUsageOverview,
-  enterpriseUsageSearchSchema,
-} from '@/features/enterprise-usage'
+import { EnterpriseUsageOverview } from '@/features/enterprise-usage'
+import { enterpriseUsageSearchSchema } from '@/features/enterprise-usage/lib/enterprise-usage-state'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 

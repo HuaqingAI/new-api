@@ -20,11 +20,12 @@ import { useQuery } from '@tanstack/react-query'
 
 import { getDepartmentTree } from '../api'
 import { DEPARTMENT_TREE_QUERY_KEY } from '../constants'
+import { filterDisabledDepartments } from '../lib/tree-utils'
 
 export function useDepartmentTree() {
   return useQuery({
     queryKey: DEPARTMENT_TREE_QUERY_KEY,
     queryFn: getDepartmentTree,
-    select: (response) => response.data ?? [],
+    select: (response) => filterDisabledDepartments(response.data ?? []),
   })
 }

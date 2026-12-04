@@ -16,26 +16,51 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 export function DepartmentTreeBulkActions(props: {
   onExpandAll: () => void
   onCollapse: () => void
+  expandDisabled?: boolean
+  collapseDisabled?: boolean
+  loading?: boolean
+  expandLabel?: string
+  collapseLabel?: string
+  className?: string
+  buttonClassName?: string
 }) {
   const { t } = useTranslation()
 
   return (
-    <div className='flex shrink-0 flex-wrap gap-2'>
-      <Button variant='outline' size='sm' onClick={props.onExpandAll}>
-        <ChevronDown className='size-4' />
-        {t('Expand All')}
+    <div className={cn('flex shrink-0 flex-wrap gap-2', props.className)}>
+      <Button
+        variant='outline'
+        size='sm'
+        className={props.buttonClassName}
+        onClick={props.onExpandAll}
+        disabled={props.expandDisabled || props.loading}
+        aria-busy={props.loading || undefined}
+      >
+        {props.loading ? (
+          <Loader2 className='size-4 animate-spin' aria-hidden='true' />
+        ) : (
+          <ChevronDown className='size-4' aria-hidden='true' />
+        )}
+        {props.expandLabel ?? t('Expand All')}
       </Button>
-      <Button variant='outline' size='sm' onClick={props.onCollapse}>
-        <ChevronRight className='size-4' />
-        {t('Collapse All')}
+      <Button
+        variant='outline'
+        size='sm'
+        className={props.buttonClassName}
+        onClick={props.onCollapse}
+        disabled={props.collapseDisabled}
+      >
+        <ChevronRight className='size-4' aria-hidden='true' />
+        {props.collapseLabel ?? t('Collapse All')}
       </Button>
     </div>
   )

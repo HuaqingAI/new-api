@@ -149,7 +149,7 @@ func (service *RemoteTunnelService) Operate(ctx context.Context, actor DesktopTo
 		ScopeHash: scope, OperationHash: remoteTunnelHash(scope, request.IdempotencyKey), RequestHash: requestHash,
 		UserId: actor.UserId, DeviceId: actor.DeviceId, InstanceId: request.InstanceId, LeaseId: leaseID,
 		NewLeaseId: newLease, NewRunId: newRun, NewSubdomain: "d-" + domainID, SecurityGeneration: service.config.SecurityGeneration,
-		Now: now.Unix(), ExpiresAt: now.Add(RemoteTunnelLeaseTTL * time.Second).Unix(), UserLimit: 3, GlobalLimit: 50, Admin: admin}
+		Now: now.Unix(), ExpiresAt: now.Add(RemoteTunnelLeaseTTL * time.Second).Unix(), UserLimit: 3, GlobalLimit: 200, Admin: admin}
 	device, err := model.MutateRemoteTunnel(ctx, service.db, mutation)
 	if err != nil {
 		return dtoaionui.RemoteTunnelLeaseResponse{}, err

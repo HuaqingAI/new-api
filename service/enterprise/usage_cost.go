@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -44,6 +45,20 @@ type usageCostPoolKey struct {
 type usageCostDestination struct {
 	ChannelID    int
 	DepartmentID int
+}
+
+type usageCostPolicyResolution struct {
+	From    int64
+	To      int64
+	PoolKey usageCostPoolKey
+	Invalid bool
+}
+
+type usageCostMembershipScope struct {
+	From              int64
+	To                int64
+	DirectDepartments []int
+	UsageDepartments  []int
 }
 
 type usageCostPool struct {
@@ -114,20 +129,25 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 		return usageCostRankingBranch(snapshot, query, isRoot)
 	}
 
-	rootQuery := query
-	rootQuery.ParentId = nil
-	root, err := s.GetDepartmentRanking(rootQuery)
+	if query.TenantId < 0 || query.From <= 0 {
+		return UsageDepartmentRankingResult{}, ErrInvalidUsageSummaryQuery
+	}
+	rankingDepartments, err := s.loadUsageDepartments(query.TenantId)
+	if err != nil {
+		return UsageDepartmentRankingResult{}, err
+	}
+	rankingStructure, err := buildUsageRankingStructure(query.TenantId, rankingDepartments)
 	if err != nil {
 		return UsageDepartmentRankingResult{}, err
 	}
 	// A continuous watermark is different from the last non-empty department
 	// bucket. Read the committed database state, not a node's OptionMap.
-	asOf := min(to, now-now%3600)
+	settledBefore := now - now%3600
 	for _, tenantID := range []int{0, query.TenantId} {
 		var watermark model.Option
 		err := s.db.Where(map[string]any{"key": UsageAggregationWatermarkOptionKey(tenantID)}).First(&watermark).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			asOf = 0
+			settledBefore = 0
 			break
 		}
 		if err != nil {
@@ -137,8 +157,9 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 		if err != nil {
 			return UsageDepartmentRankingResult{}, err
 		}
-		asOf = min(asOf, value)
+		settledBefore = min(settledBefore, value)
 	}
+	asOf := min(to, settledBefore)
 
 	var departments []entmodel.Department
 	if err := s.db.Select("id", "tenant_id", "name", "parent_id", "status").Order("id").Limit(100_001).Find(&departments).Error; err != nil {
@@ -167,21 +188,21 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 	if err != nil {
 		return UsageDepartmentRankingResult{}, err
 	}
-	if fmt.Sprintf("sha256:%x", sha256.Sum256(structureData)) != root.StructureVersion {
+	if fmt.Sprintf("sha256:%x", sha256.Sum256(structureData)) != rankingStructure.version {
 		return UsageDepartmentRankingResult{}, model.ErrCostConflict
 	}
 	metricTo := to
 	if asOf > from {
 		metricTo = asOf
 	}
-	aggregates, dataThrough, err := s.loadUsageScopeAggregates(query.TenantId, ids, from, metricTo)
+	aggregates, dataThrough, err := s.loadUsageRankingAggregates(query.TenantId, ids, from, metricTo)
 	if err != nil {
 		return UsageDepartmentRankingResult{}, err
 	}
 
 	calculation := usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
 	if asOf > from {
-		calculation, err = s.calculateUsageCosts(from, asOf, departments)
+		calculation, err = s.calculateUsageCosts(from, asOf, settledBefore, departments)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return UsageDepartmentRankingResult{}, ErrUsageCostQueryLimit
 		}
@@ -195,7 +216,7 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 	}
 	partialDay := asOf > from && time.Unix(asOf, 0).In(location).Hour() != 0
 	snapshot := usageCostSnapshot{
-		StructureVersion: root.StructureVersion,
+		StructureVersion: rankingStructure.version,
 		DataThrough:      dataThrough,
 		IsPartial:        dataThrough > 0 && dataThrough < to,
 		Items:            make([]UsageDepartmentRankingItem, 0, len(ids)),
@@ -204,7 +225,7 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 			AsOf:                  asOf,
 			ExpiresAt:             now + int64(usageCostContextLifetime/time.Second),
 			Timezone:              "Asia/Shanghai",
-			AlgorithmVersion:      "daily-resource-quota-v1",
+			AlgorithmVersion:      "daily-resource-quota-v2",
 			AllocationBasis:       "daily_resource_quota",
 			DepartmentAttribution: "equal_effective_direct_departments",
 			CoverageStatus:        "unverified",
@@ -340,7 +361,7 @@ func usageCostAmounts(cost *usageCostDepartment, calculation usageCostCalculatio
 	return result
 }
 
-func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departments []entmodel.Department) (usageCostCalculation, error) {
+func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore int64, departments []entmodel.Department) (usageCostCalculation, error) {
 	result := usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
 	ctx, cancel := context.WithTimeout(s.db.Statement.Context, time.Minute)
 	defer cancel()
@@ -451,6 +472,141 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departme
 
 	stats := make(map[int64]*usageCostDayStats)
 	departmentStats := make(map[usageCostDepartmentDay]*usageCostDayStats)
+	policyResolutions := make(map[usageCostPoolKey]usageCostPolicyResolution)
+	membershipScopes := make(map[int]usageCostMembershipScope)
+	userKeys := make(map[int]string)
+	targetKeys := make(map[usageCostDestination]string)
+	var quota, share big.Rat
+	resolveMembershipScope := func(userID int, createdAt int64) usageCostMembershipScope {
+		scope, cached := membershipScopes[userID]
+		if !cached || createdAt < scope.From || createdAt >= scope.To {
+			scope = usageCostMembershipScope{From: from, To: asOf}
+			direct := make(map[int]struct{})
+			for _, membership := range membersByUser[userID] {
+				if membership.JoinedAt > 0 {
+					if membership.JoinedAt <= createdAt {
+						scope.From = max(scope.From, membership.JoinedAt)
+					} else {
+						scope.To = min(scope.To, membership.JoinedAt)
+					}
+				}
+				// A membership remains effective at left_at itself. Bound the
+				// addition by this query's end to avoid overflowing old timestamps.
+				if membership.LeftAt > 0 && membership.LeftAt < asOf-1 {
+					boundary := membership.LeftAt + 1
+					if boundary <= createdAt {
+						scope.From = max(scope.From, boundary)
+					} else {
+						scope.To = min(scope.To, boundary)
+					}
+				}
+				department, exists := departmentByID[membership.DepartmentId]
+				if usageMembershipEffectiveAt(membership, createdAt) && exists && department.TenantId == membership.TenantId {
+					direct[department.Id] = struct{}{}
+				}
+			}
+			if len(direct) == 0 {
+				direct[0] = struct{}{}
+			}
+			usageDepartments := make(map[int]struct{})
+			for departmentID := range direct {
+				scope.DirectDepartments = append(scope.DirectDepartments, departmentID)
+				for _, ancestorID := range ancestors[departmentID] {
+					usageDepartments[ancestorID] = struct{}{}
+				}
+			}
+			for departmentID := range usageDepartments {
+				scope.UsageDepartments = append(scope.UsageDepartments, departmentID)
+			}
+			membershipScopes[userID] = scope
+		}
+		return scope
+	}
+	addCost := func(userID, channelID int, createdAt int64, costQuota int) error {
+		day := usageCostDayStart(createdAt, location)
+		scope := resolveMembershipScope(userID, createdAt)
+		key := usageCostPoolKey{Day: day, ChannelID: channelID}
+		resolution, cached := policyResolutions[key]
+		if !cached || createdAt < resolution.From || createdAt >= resolution.To {
+			resolution = usageCostPolicyResolution{From: day, To: time.Unix(day, 0).In(location).AddDate(0, 0, 1).Unix(), PoolKey: key}
+			matched := false
+			for _, policy := range policies[channelID] {
+				// Supported policies change at midnight. Keep exact boundaries for
+				// malformed historical records and unordered log rows as well.
+				if policy.EffectiveFrom <= createdAt {
+					resolution.From = max(resolution.From, policy.EffectiveFrom)
+				} else {
+					resolution.To = min(resolution.To, policy.EffectiveFrom)
+				}
+				if policy.EffectiveTo != nil {
+					if *policy.EffectiveTo <= createdAt {
+						resolution.From = max(resolution.From, *policy.EffectiveTo)
+					} else {
+						resolution.To = min(resolution.To, *policy.EffectiveTo)
+					}
+				}
+				if createdAt < policy.EffectiveFrom || policy.EffectiveTo != nil && createdAt >= *policy.EffectiveTo {
+					continue
+				}
+				resolution.Invalid = resolution.Invalid || matched
+				matched = true
+				if policy.CostMode == model.CostModeSubscription {
+					resolution.PoolKey.ResourceID, resolution.PoolKey.ChannelID = -1, 0
+					if policy.SubscriptionResourceID != nil && *policy.SubscriptionResourceID > 0 {
+						resolution.PoolKey.ResourceID = *policy.SubscriptionResourceID
+					}
+				} else if policy.CostMode != model.CostModeMetered || policy.SubscriptionResourceID != nil {
+					resolution.Invalid = true
+				}
+			}
+			policyResolutions[key] = resolution
+		}
+		if resolution.Invalid {
+			result.GlobalIssue = true
+			result.Reasons["INVALID_COST_BINDING"] = struct{}{}
+		}
+		key = resolution.PoolKey
+		pool := pools[key]
+		if pool == nil {
+			if len(pools) >= usageCostMaxPools {
+				return ErrUsageCostQueryLimit
+			}
+			pool = newUsageCostPool()
+			pools[key] = pool
+		}
+		if costQuota < 0 {
+			pool.Reasons["INVALID_USAGE"] = struct{}{}
+		}
+		if costQuota > 0 {
+			userKey := userKeys[userID]
+			if userKey == "" {
+				userKey = fmt.Sprintf("%020d", userID)
+				userKeys[userID] = userKey
+			}
+			quota.SetInt64(int64(costQuota))
+			addUsageCostWeight(pool.Weights, userKey, &quota)
+			if pool.Destinations[userKey] == nil {
+				pool.Destinations[userKey] = make(map[string]*big.Rat)
+			}
+			share.SetFrac64(int64(costQuota), int64(len(scope.DirectDepartments)))
+			for _, departmentID := range scope.DirectDepartments {
+				target := usageCostDestination{ChannelID: channelID, DepartmentID: departmentID}
+				targetKey := targetKeys[target]
+				if targetKey == "" {
+					tenantID := departmentByID[departmentID].TenantId
+					targetKey = fmt.Sprintf("%020d/%020d/%020d", channelID, tenantID, departmentID)
+					targetKeys[target] = targetKey
+				}
+				pool.Targets[targetKey] = target
+				addUsageCostWeight(pool.Destinations[userKey], targetKey, &share)
+			}
+		}
+		for _, departmentID := range scope.DirectDepartments {
+			pool.Departments[departmentID] = struct{}{}
+		}
+		return nil
+	}
+
 	rows, err := logDB.Model(&model.Log{}).
 		Select("user_id", "channel_id", "created_at", "quota", "prompt_tokens", "completion_tokens", "other").
 		Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, from, asOf).Rows()
@@ -459,6 +615,7 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departme
 	}
 	defer rows.Close()
 	count := 0
+	var taskLogs []usageCostTaskLog
 	for rows.Next() {
 		count++
 		if count > usageCostMaxLogRows {
@@ -475,61 +632,11 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departme
 			stats[day] = stat
 		}
 		stat.add(1, int64(row.Quota), int64(row.PromptTokens), int64(row.CompletionTokens))
-		key := usageCostPoolKey{Day: day, ChannelID: row.ChannelId}
-		matched := false
-		for _, policy := range policies[row.ChannelId] {
-			if row.CreatedAt < policy.EffectiveFrom || policy.EffectiveTo != nil && row.CreatedAt >= *policy.EffectiveTo {
-				continue
-			}
-			if matched {
-				result.GlobalIssue = true
-				result.Reasons["INVALID_COST_BINDING"] = struct{}{}
-			}
-			matched = true
-			if policy.CostMode == model.CostModeSubscription {
-				key.ResourceID, key.ChannelID = -1, 0
-				if policy.SubscriptionResourceID != nil && *policy.SubscriptionResourceID > 0 {
-					key.ResourceID = *policy.SubscriptionResourceID
-				}
-			} else if policy.CostMode != model.CostModeMetered || policy.SubscriptionResourceID != nil {
-				result.GlobalIssue = true
-				result.Reasons["INVALID_COST_BINDING"] = struct{}{}
-			}
-		}
-		pool := pools[key]
-		if pool == nil {
-			if len(pools) >= usageCostMaxPools {
-				return result, ErrUsageCostQueryLimit
-			}
-			pool = newUsageCostPool()
-			pools[key] = pool
-		}
-		if row.Quota < 0 {
-			pool.Reasons["INVALID_USAGE"] = struct{}{}
-		}
-		if gjson.Get(row.Other, "is_task").Bool() || gjson.Get(row.Other, "task_id").Exists() || gjson.Get(row.Other, "task_billing").Exists() {
-			pool.Reasons["UNSUPPORTED_TASK_COST"] = struct{}{}
-		}
-		direct := make(map[int]struct{})
-		for _, membership := range membersByUser[row.UserId] {
-			department, exists := departmentByID[membership.DepartmentId]
-			if usageMembershipEffectiveAt(membership, row.CreatedAt) && exists && department.TenantId == membership.TenantId {
-				direct[department.Id] = struct{}{}
-			}
-		}
-		if len(direct) == 0 {
-			direct[0] = struct{}{}
-		}
+		scope := resolveMembershipScope(row.UserId, row.CreatedAt)
 		// Usage attribution deliberately counts a full request in every direct
 		// department, with one copy per ancestor. Cost attribution below splits
 		// the financial amount instead. Compare each against its own contract.
-		usageDepartments := make(map[int]struct{})
-		for departmentID := range direct {
-			for _, ancestorID := range ancestors[departmentID] {
-				usageDepartments[ancestorID] = struct{}{}
-			}
-		}
-		for departmentID := range usageDepartments {
+		for _, departmentID := range scope.UsageDepartments {
 			key := usageCostDepartmentDay{DepartmentID: departmentID, Day: day}
 			if departmentStats[key] == nil {
 				if len(departmentStats) >= usageCostMaxDepartmentDays {
@@ -539,23 +646,22 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departme
 			}
 			departmentStats[key].add(1, int64(row.Quota), int64(row.PromptTokens), int64(row.CompletionTokens))
 		}
-		userKey := fmt.Sprintf("%020d", row.UserId)
-		if row.Quota > 0 {
-			quota := new(big.Rat).SetInt64(int64(row.Quota))
-			addUsageCostWeight(pool.Weights, userKey, quota)
-			if pool.Destinations[userKey] == nil {
-				pool.Destinations[userKey] = make(map[string]*big.Rat)
+		isTask := gjson.Get(row.Other, "is_task").Bool() || gjson.Get(row.Other, "task_id").Exists() || gjson.Get(row.Other, "task_billing").Exists()
+		if isTask {
+			// The submission log can contain a reservation. Resolve successful
+			// tasks in batches after scanning, and count their final quota once.
+			if !gjson.Get(row.Other, "actual_quota").Exists() {
+				taskLogs = append(taskLogs, usageCostTaskLog{
+					UserID: row.UserId, ChannelID: row.ChannelId, CreatedAt: row.CreatedAt,
+					// Copy the identifier so buffering it does not retain the full
+					// potentially large log JSON behind gjson's string slice.
+					TaskID: strings.Clone(gjson.Get(row.Other, "task_id").String()),
+				})
 			}
-			share := new(big.Rat).Quo(quota, new(big.Rat).SetInt64(int64(len(direct))))
-			for departmentID := range direct {
-				tenantID := departmentByID[departmentID].TenantId
-				targetKey := fmt.Sprintf("%020d/%020d/%020d", row.ChannelId, tenantID, departmentID)
-				pool.Targets[targetKey] = usageCostDestination{ChannelID: row.ChannelId, DepartmentID: departmentID}
-				addUsageCostWeight(pool.Destinations[userKey], targetKey, share)
-			}
+			continue
 		}
-		for departmentID := range direct {
-			pool.Departments[departmentID] = struct{}{}
+		if err := addCost(row.UserId, row.ChannelId, row.CreatedAt, row.Quota); err != nil {
+			return result, err
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -563,6 +669,19 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departme
 	}
 	if err := rows.Close(); err != nil {
 		return result, err
+	}
+
+	// Completed tasks correct their original consumption day, even when they
+	// finish after the selected date range. Use the current aggregation cutoff
+	// so a cross-month task does not disappear from both monthly reports.
+	charges, err := resolveUsageCostTaskCharges(db, taskLogs, settledBefore)
+	if err != nil {
+		return result, err
+	}
+	for _, charge := range charges {
+		if err := addCost(charge.UserID, charge.ChannelID, charge.CreatedAt, charge.Quota); err != nil {
+			return result, err
+		}
 	}
 
 	quotaUnit, ok := new(big.Rat).SetString(strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64))
@@ -743,6 +862,10 @@ func allocateUsageCostMicros(amount *big.Int, weights map[string]*big.Rat) map[s
 		remainders[key] = new(big.Rat).Sub(exact, new(big.Rat).SetInt(whole))
 		keys = append(keys, key)
 	}
+	left := new(big.Int).Sub(amount, allocated).Int64() // bounded by len(keys)
+	if left == 0 {
+		return result
+	}
 	slices.SortFunc(keys, func(a, b string) int {
 		if comparison := remainders[b].Cmp(remainders[a]); comparison != 0 {
 			return comparison
@@ -755,7 +878,6 @@ func allocateUsageCostMicros(amount *big.Int, weights map[string]*big.Rat) map[s
 		}
 		return 0
 	})
-	left := new(big.Int).Sub(amount, allocated).Int64() // bounded by len(keys)
 	for i := range left {
 		result[keys[i]].Add(result[keys[i]], big.NewInt(1))
 	}

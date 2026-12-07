@@ -156,17 +156,9 @@ export function CostResourceDetailPage(props: {
                     header: t('Channel'),
                     cell: (binding) => {
                       const channelName = channelNames.get(binding.channel_id)
-                      return (
-                        <Link
-                          to='/channels/$channelId/cost'
-                          params={{ channelId: String(binding.channel_id) }}
-                          className='text-primary hover:underline'
-                        >
-                          {channelName
-                            ? `#${binding.channel_id} ${channelName}`
-                            : `#${binding.channel_id}`}
-                        </Link>
-                      )
+                      return channelName
+                        ? `${channelName} #${binding.channel_id}`
+                        : `#${binding.channel_id}`
                     },
                   },
                   {

@@ -300,14 +300,27 @@ func (s *UsageAggregationService) loadUsageDepartments(tenantId int) ([]entmodel
 }
 
 func (s *UsageAggregationService) loadUsageScopeAggregates(tenantId int, departmentIDs []int, from int64, to int64) (map[int]usageSnapshotAggregate, int64, error) {
+	return s.loadUsageScopeAggregatesWithModels(tenantId, departmentIDs, from, to, true)
+}
+
+// loadUsageRankingAggregates reads the metrics and distinct users needed by
+// rankings without loading model breakdowns, including historical fallbacks.
+func (s *UsageAggregationService) loadUsageRankingAggregates(tenantId int, departmentIDs []int, from int64, to int64) (map[int]usageSnapshotAggregate, int64, error) {
+	return s.loadUsageScopeAggregatesWithModels(tenantId, departmentIDs, from, to, false)
+}
+
+func (s *UsageAggregationService) loadUsageScopeAggregatesWithModels(tenantId int, departmentIDs []int, from int64, to int64, includeModels bool) (map[int]usageSnapshotAggregate, int64, error) {
 	if len(departmentIDs) == 0 {
 		return map[int]usageSnapshotAggregate{}, 0, nil
 	}
 	var snapshots []entmodel.UsageScopeSnapshot
-	if err := s.db.
+	db := s.db.
 		Where("tenant_id = ? AND scope_type = ? AND department_id IN ? AND window_start >= ? AND window_end <= ?", tenantId, entmodel.UsageScopeTypeDepartment, departmentIDs, from, to).
-		Order("window_start ASC, id ASC").
-		Find(&snapshots).Error; err != nil {
+		Order("window_start ASC, id ASC")
+	if !includeModels {
+		db = db.Select("department_id", "window_start", "window_end", "request_count", "prompt_tokens", "completion_tokens", "quota", "user_ids")
+	}
+	if err := db.Find(&snapshots).Error; err != nil {
 		return nil, 0, err
 	}
 	byDepartment := make(map[int][]entmodel.UsageScopeSnapshot, len(departmentIDs))
@@ -329,7 +342,7 @@ func (s *UsageAggregationService) loadUsageScopeAggregates(tenantId int, departm
 			if resolveErr != nil {
 				return nil, 0, resolveErr
 			}
-			directAggregates, _, loadErr := s.loadDirectUsageAggregates(tenantId, resolvedScope.DepartmentIds, from, to)
+			directAggregates, _, loadErr := s.loadDirectUsageAggregatesWithModels(tenantId, resolvedScope.DepartmentIds, from, to, includeModels)
 			if loadErr != nil {
 				return nil, 0, loadErr
 			}
@@ -370,14 +383,21 @@ func mergeUsageSnapshotAggregates(left usageSnapshotAggregate, right usageSnapsh
 }
 
 func (s *UsageAggregationService) loadDirectUsageAggregates(tenantId int, departmentIDs []int, from int64, to int64) (map[int]usageSnapshotAggregate, int64, error) {
+	return s.loadDirectUsageAggregatesWithModels(tenantId, departmentIDs, from, to, true)
+}
+
+func (s *UsageAggregationService) loadDirectUsageAggregatesWithModels(tenantId int, departmentIDs []int, from int64, to int64, includeModels bool) (map[int]usageSnapshotAggregate, int64, error) {
 	if len(departmentIDs) == 0 {
 		return map[int]usageSnapshotAggregate{}, 0, nil
 	}
 	var snapshots []entmodel.UsageSnapshot
-	if err := s.db.
+	db := s.db.
 		Where("tenant_id = ? AND dept_id IN ? AND window_start >= ? AND window_end <= ?", tenantId, departmentIDs, from, to).
-		Order("window_start ASC, id ASC").
-		Find(&snapshots).Error; err != nil {
+		Order("window_start ASC, id ASC")
+	if !includeModels {
+		db = db.Select("dept_id", "window_start", "window_end", "request_count", "prompt_tokens", "completion_tokens", "quota", "user_ids")
+	}
+	if err := db.Find(&snapshots).Error; err != nil {
 		return nil, 0, err
 	}
 	byDepartment := make(map[int][]entmodel.UsageSnapshot, len(departmentIDs))
@@ -498,11 +518,13 @@ func aggregateUsageScopeSnapshots(snapshots []entmodel.UsageScopeSnapshot) (usag
 		if snapshot.WindowEnd > result.windowEnd {
 			result.windowEnd = snapshot.WindowEnd
 		}
-		stats, err := snapshot.ParsedModelDistribution()
-		if err != nil {
-			return usageSnapshotAggregate{}, err
+		if snapshot.ModelDistribution != "" {
+			stats, err := snapshot.ParsedModelDistribution()
+			if err != nil {
+				return usageSnapshotAggregate{}, err
+			}
+			result.models = mergeUsageModelStats(result.models, stats)
 		}
-		result.models = mergeUsageModelStats(result.models, stats)
 		userIDs, err := snapshot.ParsedUserIds()
 		if err != nil {
 			return usageSnapshotAggregate{}, err
@@ -530,11 +552,13 @@ func aggregateUsageSnapshots(snapshots []entmodel.UsageSnapshot) (usageSnapshotA
 		if snapshot.WindowEnd > result.windowEnd {
 			result.windowEnd = snapshot.WindowEnd
 		}
-		stats, err := snapshot.ParsedModelDistribution()
-		if err != nil {
-			return usageSnapshotAggregate{}, err
+		if snapshot.ModelDistribution != "" {
+			stats, err := snapshot.ParsedModelDistribution()
+			if err != nil {
+				return usageSnapshotAggregate{}, err
+			}
+			result.models = mergeUsageModelStats(result.models, stats)
 		}
-		result.models = mergeUsageModelStats(result.models, stats)
 		userIDs, err := snapshot.ParsedUserIds()
 		if err != nil {
 			return usageSnapshotAggregate{}, err

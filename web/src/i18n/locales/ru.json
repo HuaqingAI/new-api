@@ -3861,6 +3861,7 @@
     "Incoming path must not include query": "Входящий путь не должен содержать query",
     "Incoming path must start with /": "Входящий путь должен начинаться с /",
     "Incomplete": "Не завершено",
+    "Incomplete cost": "Неполные данные",
     "Increase quota for user “{{name}}”": "Увеличить квоту пользователя «{{name}}»",
     "Increase user quota": "Увеличить квоту пользователя",
     "Increased user quota by {{quota}}": "Квота пользователя увеличена на {{quota}}",

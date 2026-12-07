@@ -147,7 +147,11 @@ function mountCostSurface(surface: CostSurface) {
   return mount(<ChannelCostPage channelId={45} embedded />)
 }
 
-function mockPaginatedCostData(total: number, bindings: CostPolicy[] = []) {
+function mockPaginatedCostData(
+  total: number,
+  bindings: CostPolicy[] = [],
+  history: CostPolicy[] = []
+) {
   return vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     const params = config?.params
     let page = 1
@@ -166,7 +170,7 @@ function mockPaginatedCostData(total: number, bindings: CostPolicy[] = []) {
             subscription_resource_id: null,
             policy_source: 'explicit',
             can_manage: true,
-            history: [],
+            history,
           },
         },
       }
@@ -429,9 +433,13 @@ it('manages paid resources in a dialog while preserving the unsaved channel bind
   const resources = await screen.findByRole('dialog', {
     name: 'Paid resources',
   })
-  expect(await within(resources).findByText('#501 Shared OpenAI')).toBeVisible()
+  expect(
+    await within(resources).findByRole('button', { name: 'Shared OpenAI #501' })
+  ).toBeVisible()
   expect(router.state.location.pathname).toBe('/')
-  await user.click(within(resources).getByText('#501 Shared OpenAI'))
+  await user.click(
+    within(resources).getByRole('button', { name: 'Shared OpenAI #501' })
+  )
   expect(await within(resources).findByText('Resource details')).toBeVisible()
   expect(within(resources).getByLabelText('Name')).toHaveValue('Shared OpenAI')
   expect(
@@ -441,7 +449,7 @@ it('manages paid resources in a dialog while preserving the unsaved channel bind
   await user.click(
     within(resources).getByRole('button', { name: 'Paid resources' })
   )
-  expect(await within(resources).findByText('#501 Shared OpenAI')).toBeVisible()
+  expect(await within(resources).findByText('Shared OpenAI #501')).toBeVisible()
   expect(
     within(resources).queryByText('Resource details')
   ).not.toBeInTheDocument()
@@ -466,7 +474,7 @@ it('manages paid resources in a dialog while preserving the unsaved channel bind
   })
   await user.click(resourceSelect)
   await user.click(
-    await screen.findByRole('option', { name: '#501 Shared OpenAI' })
+    await screen.findByRole('option', { name: 'Shared OpenAI #501' })
   )
   const details = within(drawer).getByRole('button', {
     name: 'Resource details',
@@ -514,8 +522,69 @@ it('right-aligns resource monthly amounts with their column header', async () =>
   expect(screen.getByRole('cell', { name: '$200' })).toHaveClass('text-right')
 })
 
+it('keeps the resource list name before its ID in the detail link', async () => {
+  mockPaginatedCostData(1)
+  mount(<CostResourceListPage />)
+  expect(
+    await screen.findByRole('link', { name: 'Shared OpenAI #501' })
+  ).toHaveAttribute('href', '/channels/cost-resources/501')
+})
+
+it('shows resource names before IDs in the binding history and selector', async () => {
+  mockPaginatedCostData(
+    1,
+    [],
+    [
+      {
+        id: 1,
+        channel_id: 45,
+        cost_mode: 'subscription',
+        subscription_resource_id: 501,
+        effective_from_date: '2026-12-01',
+        effective_to_date: null,
+        record_status: 'active',
+      },
+    ]
+  )
+  mountCostSurface('binding')
+  const cell = await screen.findByRole('cell', { name: 'Shared OpenAI #501' })
+  expect(cell).toBeVisible()
+  expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
+  const user = userEvent.setup()
+  const selector = screen.getByRole('combobox', { name: 'Paid resource' })
+  await user.click(selector)
+  await user.click(
+    await screen.findByRole('option', { name: 'Shared OpenAI #501' })
+  )
+  expect(selector).toHaveTextContent('Shared OpenAI #501')
+})
+
+it('keeps the resource ID in binding history when its name cannot be loaded', async () => {
+  const get = mockPaginatedCostData(
+    1,
+    [],
+    [
+      {
+        id: 1,
+        channel_id: 45,
+        cost_mode: 'subscription',
+        subscription_resource_id: 404,
+        effective_from_date: '2026-12-01',
+        effective_to_date: null,
+        record_status: 'active',
+      },
+    ]
+  )
+  const { client } = mountCostSurface('binding')
+  const cell = await screen.findByRole('cell', { name: '#404' })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(get).toHaveBeenCalledWith('/api/channel-cost-resources/404')
+  expect(cell).toBeVisible()
+  expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
+})
+
 it.each([false, true])(
-  'shows the bound channel ID and name in resource details (embedded: %s)',
+  'shows the bound channel name before its ID as plain text (embedded: %s)',
   async (embedded) => {
     const binding: CostPolicy = {
       id: 1,
@@ -540,20 +609,20 @@ it.each([false, true])(
       <CostResourceDetailPage resourceId={501} embedded={embedded} />
     )
     await waitFor(() => {
-      const links = screen.getAllByRole('link', {
-        name: '#45 OpenAI subscription',
+      const cells = screen.getAllByRole('cell', {
+        name: 'OpenAI subscription #45',
       })
-      expect(links).toHaveLength(2)
-      for (const link of links) {
-        expect(link).toBeVisible()
-        expect(link).toHaveAttribute('href', '/channels/45/cost')
+      expect(cells).toHaveLength(2)
+      for (const cell of cells) {
+        expect(cell).toBeVisible()
+        expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
       }
     })
     await waitFor(() => expect(client.isFetching()).toBe(0))
   }
 )
 
-it('keeps the bound channel ID and link when its name cannot be loaded', async () => {
+it('keeps the bound channel ID as plain text when its name cannot be loaded', async () => {
   const get = mockPaginatedCostData(0, [
     {
       id: 1,
@@ -566,13 +635,11 @@ it('keeps the bound channel ID and link when its name cannot be loaded', async (
     },
   ])
   const { client } = mount(<CostResourceDetailPage resourceId={501} />)
-  await screen.findByRole('link', { name: '#404' })
+  const cell = await screen.findByRole('cell', { name: '#404' })
   await waitFor(() => expect(client.isFetching()).toBe(0))
   expect(get).toHaveBeenCalledWith('/api/channel/404/cost-policy')
-  expect(screen.getByRole('link', { name: '#404' })).toHaveAttribute(
-    'href',
-    '/channels/404/cost'
-  )
+  expect(cell).toBeVisible()
+  expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
   expect(screen.getByLabelText('Name')).toHaveValue(resource.name)
 })
 
@@ -627,11 +694,11 @@ it.each(['resources', 'periods', 'binding'] as const)(
     if (surface === 'binding') {
       await user.click(screen.getByRole('combobox', { name: 'Paid resource' }))
       expect(
-        await screen.findByRole('option', { name: '#502 Second resource' })
+        await screen.findByRole('option', { name: 'Second resource #502' })
       ).toBeVisible()
       await user.keyboard('{Escape}')
     } else if (surface === 'resources') {
-      expect(await screen.findByText('#502 Second resource')).toBeVisible()
+      expect(await screen.findByText('Second resource #502')).toBeVisible()
     } else {
       expect(await screen.findByRole('cell', { name: '$1200.5' })).toBeVisible()
     }
@@ -978,7 +1045,7 @@ it.each(['subscription', 'metered'] as const)(
     if (mode === 'subscription') {
       await user.click(resourceSelect)
       await user.click(
-        await screen.findByRole('option', { name: '#501 Shared OpenAI' })
+        await screen.findByRole('option', { name: 'Shared OpenAI #501' })
       )
       expect(
         screen.getByText(

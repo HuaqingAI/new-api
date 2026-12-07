@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,10 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func newUsageAggregationTestDB(t *testing.T) *gorm.DB {
@@ -63,7 +68,7 @@ func newUsageAggregationTestDB(t *testing.T) *gorm.DB {
 func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
 	t.Helper()
 	db := newUsageAggregationTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}))
 	oldLogConsume := common.LogConsumeEnabled
 	common.LogConsumeEnabled = true
 	t.Cleanup(func() { common.LogConsumeEnabled = oldLogConsume })
@@ -78,6 +83,296 @@ func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
 	from, err := model.ParseCostDate("2026-11-01")
 	require.NoError(t, err)
 	return db, from
+}
+
+func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			var dialector gorm.Dialector
+			switch engine {
+			case "sqlite":
+				dialector = sqlite.Open(filepath.Join(t.TempDir(), "realtime-cost.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_USAGE_COST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_MYSQL_DSN not configured")
+				}
+				dialector = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_USAGE_COST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_POSTGRES_DSN not configured")
+				}
+				dialector = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			oldDB, oldLogDB, oldConsume, oldUnit := model.DB, model.LOG_DB, common.LogConsumeEnabled, common.QuotaPerUnit
+			oldOptionMap := common.OptionMap
+			common.SetDatabaseTypes(common.DatabaseType(engine), common.DatabaseType(engine))
+			common.LogConsumeEnabled, common.QuotaPerUnit = true, 500_000
+			model.DB, model.LOG_DB = db, db
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(mainType, logType)
+				common.LogConsumeEnabled, common.QuotaPerUnit = oldConsume, oldUnit
+				common.OptionMap = oldOptionMap
+			})
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}, &entmodel.Department{}, &entmodel.UserDepartment{}, &entmodel.UsageSnapshot{}, &entmodel.UsageScopeSnapshot{}, &entmodel.UsageCostQueryContext{}))
+			versionQuery := "SELECT version()"
+			if engine == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database=%s version=%s", engine, version)
+			from, err := model.ParseCostDate("2026-11-01")
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				name                         string
+				firstAmount, secondAmount    int64
+				lateQuota                    int
+				engineering, operations      string
+				company, unassigned, accrued string
+			}{
+				{"exact allocation", 12_000_000, 8_000_000, 1, "7.000000", "10.000000", "17.000000", "4.000000", "22.000000"},
+				{"user remainder", 1, 8_000_000, 1, "3.000001", "6.000000", "9.000001", "0.000000", "10.000001"},
+				{"destination remainder", 1, 1, 0, "1.000002", "0.000000", "1.000002", "0.000000", "2.000002"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					common.OptionMap = map[string]string{}
+					tx := db.Begin()
+					require.NoError(t, tx.Error)
+					model.DB, model.LOG_DB = tx, tx
+					t.Cleanup(func() {
+						require.NoError(t, tx.Rollback().Error)
+						model.DB, model.LOG_DB = db, db
+					})
+					for _, department := range []struct {
+						id   int
+						name string
+					}{{1, "Company"}, {11, "Engineering"}, {12, "Operations"}, {13, "Unused"}} {
+						seedUsageTestDepartment(t, tx, department.id, department.name)
+					}
+					require.NoError(t, tx.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12, 13}).Update("parent_id", 1).Error)
+					middle, to := from+12*3600, from+86400
+					require.NoError(t, tx.Create(&[]entmodel.UserDepartment{
+						{UserId: 101, DepartmentId: 11, LeftAt: middle, Status: constant.EnterpriseMembershipStatusActive},
+						{UserId: 101, DepartmentId: 11, ExternalSource: "alternate", LeftAt: middle, Status: constant.EnterpriseMembershipStatusActive},
+						{UserId: 101, DepartmentId: 12, JoinedAt: middle, Status: constant.EnterpriseMembershipStatusActive},
+						{UserId: 101, DepartmentId: 13, Status: constant.EnterpriseMembershipStatusPending},
+						{TenantId: 9, UserId: 101, DepartmentId: 13, Status: constant.EnterpriseMembershipStatusActive},
+						{UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive},
+					}).Error)
+					require.NoError(t, tx.Create(&[]model.SubscriptionCostResource{
+						{ID: 1, Name: "First", IdentityFingerprint: "realtime-first", Status: "active"},
+						{ID: 2, Name: "Second", IdentityFingerprint: "realtime-second", Status: "active"},
+						{ID: 3, Name: "Idle", IdentityFingerprint: "realtime-idle", Status: "archived"},
+						{ID: 4, Name: "Zero planned", IdentityFingerprint: "realtime-zero", Status: "active"},
+					}).Error)
+					require.NoError(t, tx.Create(&[]model.SubscriptionCostPeriod{
+						{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: tc.firstAmount, PaymentStatus: "confirmed", RecordStatus: "active"},
+						{ResourceID: 2, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: tc.secondAmount, PaymentStatus: "confirmed", RecordStatus: "active"},
+						{ResourceID: 3, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 2_000_000, PaymentStatus: "confirmed", RecordStatus: "active"},
+						{ResourceID: 4, PeriodStart: from, PeriodEnd: to, PaymentStatus: "planned", RecordStatus: "active"},
+					}).Error)
+					first, second, zero := int64(1), int64(2), int64(4)
+					require.NoError(t, tx.Create(&[]model.ChannelCostPolicy{
+						{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &first, EffectiveFrom: from, EffectiveTo: &middle, RecordStatus: "active"},
+						{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &second, EffectiveFrom: middle, RecordStatus: "active"},
+						{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &first, EffectiveFrom: from, RecordStatus: "active"},
+						{ChannelID: 40, CostMode: model.CostModeSubscription, SubscriptionResourceID: &zero, EffectiveFrom: from, RecordStatus: "active"},
+						{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &zero, EffectiveFrom: from, RecordStatus: "superseded"},
+					}).Error)
+					// ID order deliberately revisits both sides of the midday boundary.
+					logs := []model.Log{
+						{UserId: 101, ChannelId: 10, CreatedAt: middle + 1, Quota: tc.lateQuota},
+						{UserId: 103, ChannelId: 20, CreatedAt: from + 100, Quota: 1},
+						{UserId: 101, ChannelId: 10, CreatedAt: from + 200, Quota: 1},
+						{UserId: 101, ChannelId: 10, CreatedAt: middle, Quota: 1},
+						{UserId: 102, ChannelId: 20, CreatedAt: middle + 2, Quota: 1},
+						{UserId: 101, ChannelId: 30, CreatedAt: from + 300, Quota: 500_000},
+						{UserId: 102, ChannelId: 40, CreatedAt: from + 400, Quota: 1},
+					}
+					for i := range logs {
+						logs[i].Type, logs[i].PromptTokens, logs[i].CompletionTokens, logs[i].Other = model.LogTypeConsume, 10, 1, "{}"
+					}
+					require.NoError(t, tx.Create(&logs).Error)
+					service := NewUsageAggregationService(tx)
+					service.logDB = tx.Order("id DESC")
+					_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
+					require.NoError(t, err)
+					root, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to}, 999, true, "")
+					require.NoError(t, err)
+					require.Len(t, root.Items, 1)
+					require.NotNil(t, root.Items[0].Cost.CostUSD, "%+v", root.Items[0].Cost)
+					assert.Equal(t, tc.company, *root.Items[0].Cost.CostUSD)
+					require.NotNil(t, root.CostContext.IdleCostUSD)
+					assert.Equal(t, "2.000000", *root.CostContext.IdleCostUSD)
+					assert.Equal(t, tc.unassigned, *root.CostContext.UnassignedCostUSD)
+					assert.Equal(t, tc.accrued, *root.CostContext.AccruedSubscriptionCostUSD)
+					parent := 1
+					branch, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to, ParentId: &parent}, 999, true, root.CostContext.ID)
+					require.NoError(t, err)
+					byID := make(map[int]UsageDepartmentRankingItem)
+					for _, item := range branch.Items {
+						byID[item.DeptId] = item
+					}
+					require.Len(t, byID, 3)
+					for id, want := range map[int]string{11: tc.engineering, 12: tc.operations, 13: "0.000000"} {
+						require.NotNil(t, byID[id].Cost.CostUSD)
+						assert.Equal(t, want, *byID[id].Cost.CostUSD)
+					}
+					assert.Contains(t, byID[12].Cost.CostReasonCodes, "PLANNED_SUBSCRIPTION_PERIOD", "a zero-dollar allocation must still propagate its planned status")
+					assert.NotContains(t, byID[11].Cost.CostReasonCodes, "PLANNED_SUBSCRIPTION_PERIOD")
+					assert.Equal(t, int64(3), byID[11].RequestCount, "duplicate membership sources do not duplicate subtree usage")
+					assert.Equal(t, int64(4), byID[12].RequestCount, "the leaving department is still effective at its left_at second")
+					root.CostContext.ID, root.CostContext.ExpiresAt = "", 0
+					branch.CostContext.ID, branch.CostContext.ExpiresAt = "", 0
+					encoded, err := common.Marshal([]UsageDepartmentRankingResult{root, branch})
+					require.NoError(t, err)
+					t.Logf("REALTIME_EQUIVALENCE=%s", encoded)
+
+					if tc.name != "exact allocation" {
+						return
+					}
+					// Unconfirmed tasks skip cost; invalid ordinary usage still invalidates its pool.
+					require.NoError(t, tx.Model(&model.Log{}).Where("id = ?", logs[1].Id).UpdateColumn("other", `{"task_id":null}`).Error)
+					task, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to}, 999, true, "")
+					require.NoError(t, err)
+					require.NotNil(t, task.Items[0].Cost.CostUSD)
+					assert.Equal(t, "21.000000", *task.Items[0].Cost.CostUSD)
+					assert.Equal(t, "21.000000", task.Items[0].Cost.KnownCostUSD)
+					assert.NotContains(t, task.Items[0].Cost.CostReasonCodes, "UNSUPPORTED_TASK_COST")
+					assert.NotContains(t, task.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+					require.NoError(t, tx.Model(&model.Log{}).Where("id = ?", logs[1].Id).Updates(map[string]any{"other": "{}", "quota": -1}).Error)
+					invalid, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to}, 999, true, "")
+					require.NoError(t, err)
+					assert.Nil(t, invalid.Items[0].Cost.CostUSD)
+					assert.Contains(t, invalid.Items[0].Cost.CostReasonCodes, "INVALID_USAGE")
+					assert.Contains(t, invalid.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+					assert.Equal(t, "1.000000", invalid.Items[0].Cost.KnownCostUSD)
+					require.NoError(t, tx.Model(&model.Log{}).Where("id = ?", logs[1].Id).UpdateColumn("quota", 1).Error)
+					end := middle + 30
+					require.NoError(t, tx.Create(&model.ChannelCostPolicy{ChannelID: 10, CostMode: model.CostModeMetered, EffectiveFrom: middle - 30, EffectiveTo: &end, RecordStatus: "active"}).Error)
+					overlap, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to}, 999, true, "")
+					require.NoError(t, err)
+					assert.Nil(t, overlap.Items[0].Cost.CostUSD)
+					assert.Contains(t, overlap.Items[0].Cost.CostReasonCodes, "INVALID_COST_BINDING")
+					assert.Equal(t, "1.000000", overlap.Items[0].Cost.KnownCostUSD)
+				})
+			}
+
+			t.Run("completed task final quota and shared subscription", func(t *testing.T) {
+				common.OptionMap = map[string]string{}
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				model.DB, model.LOG_DB = tx, tx
+				t.Cleanup(func() { require.NoError(t, tx.Rollback().Error); model.DB, model.LOG_DB = db, db })
+				seedUsageTestDepartment(t, tx, 11, "Task owner")
+				seedUsageTestDepartment(t, tx, 12, "Normal owner")
+				require.NoError(t, tx.Create(&[]entmodel.UserDepartment{{UserId: 101, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive}, {UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive}}).Error)
+				to := from + 86400
+				require.NoError(t, tx.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "completed-shared", Status: "active"}).Error)
+				require.NoError(t, tx.Create(&model.SubscriptionCostPeriod{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, PaymentStatus: "confirmed", RecordStatus: "active"}).Error)
+				resourceID := int64(1)
+				require.NoError(t, tx.Create(&[]model.ChannelCostPolicy{{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"}, {ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"}}).Error)
+				require.NoError(t, tx.Create(&[]model.Task{
+					{TaskID: "shared-completed", UserId: 101, ChannelId: 10, Status: model.TaskStatusSuccess, Quota: 80, SubmitTime: from + 100, FinishTime: from + 1000},
+					{TaskID: "pending", UserId: 101, ChannelId: 10, Status: model.TaskStatusInProgress, Quota: 1000, SubmitTime: from + 200},
+					{TaskID: "unknown", UserId: 101, ChannelId: 10, Status: model.TaskStatusUnknown, Quota: 9, SubmitTime: from + 220},
+					{TaskID: "metered-completed", UserId: 101, ChannelId: 30, Status: model.TaskStatusSuccess, Quota: 80, SubmitTime: from + 300, FinishTime: from + 1100},
+				}).Error)
+				require.NoError(t, tx.Create(&[]model.Log{
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"is_task":true,"task_id":"shared-completed"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 1000, Quota: 20, Other: `{"is_task":true,"task_id":"shared-completed","actual_quota":80}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 1000, Other: `{"is_task":true,"task_id":"pending"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 210, Quota: 7, Other: `{"is_task":true,"task_id":"missing"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 220, Quota: 9, Other: `{"is_task":true,"task_id":"unknown"}`},
+					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 300, Other: `{"is_task":true,"task_id":"metered-completed"}`},
+					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 1100, Quota: 80, Other: `{"is_task":true,"task_id":"metered-completed","pre_consumed_quota":0,"actual_quota":80}`},
+					{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 120, Other: "{}"},
+				}).Error)
+				service := NewUsageAggregationService(tx)
+				service.logDB = tx.Order("id DESC")
+				_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
+				require.NoError(t, err)
+				report, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to}, 999, true, "")
+				require.NoError(t, err)
+				require.Len(t, report.Items, 2)
+				byID := make(map[int]UsageDepartmentRankingItem)
+				for _, item := range report.Items {
+					byID[item.DeptId] = item
+				}
+				require.NotNil(t, byID[11].Cost.CostUSD, "%+v", byID[11].Cost)
+				assert.Equal(t, "4.000160", *byID[11].Cost.CostUSD)
+				assert.Equal(t, "6.000000", *byID[12].Cost.CostUSD)
+				assert.Equal(t, int64(1196), byID[11].Quota, "usage keeps all reservation and positive adjustment entries")
+				assert.Equal(t, int64(6), byID[11].RequestCount)
+				assert.NotContains(t, byID[11].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+				assert.NotContains(t, byID[11].Cost.CostReasonCodes, "UNSUPPORTED_TASK_COST")
+				assert.Equal(t, "0.000000", *report.CostContext.IdleCostUSD)
+				assert.Equal(t, "10.000000", *report.CostContext.AccruedSubscriptionCostUSD)
+			})
+
+			t.Run("scope and direct ranking sources", func(t *testing.T) {
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				model.DB, model.LOG_DB = tx, tx
+				t.Cleanup(func() { require.NoError(t, tx.Rollback().Error); model.DB, model.LOG_DB = db, db })
+				for _, department := range []struct {
+					id   int
+					name string
+				}{{1, "Company"}, {11, "Scope"}, {12, "Direct"}, {13, "Empty"}, {121, "Direct child"}} {
+					seedUsageTestDepartment(t, tx, department.id, department.name)
+				}
+				require.NoError(t, tx.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12, 13}).Update("parent_id", 1).Error)
+				require.NoError(t, tx.Model(&entmodel.Department{}).Where("id = ?", 121).Update("parent_id", 12).Error)
+				for i, users := range [][]int{{101, 102}, {101, 103}} {
+					snapshot := entmodel.UsageScopeSnapshot{TenantId: 0, ScopeType: entmodel.UsageScopeTypeDepartment, DepartmentId: intPointer(11), WindowStart: from + int64(i)*3600, WindowEnd: from + int64(i+1)*3600, RequestCount: int64(i + 2), Quota: int64(i+2) * 10, PromptTokens: 5, CompletionTokens: 2}
+					require.NoError(t, snapshot.SetUserIds(users))
+					require.NoError(t, tx.Create(&snapshot).Error)
+				}
+				for _, input := range []struct {
+					dept  int
+					hour  int64
+					quota int64
+					users []int
+				}{{11, 0, 999, []int{999}}, {12, 0, 10, []int{201}}, {121, 1, 20, []int{201, 202}}} {
+					snapshot := entmodel.UsageSnapshot{TenantId: 0, DeptId: intPointer(input.dept), DeptName: fmt.Sprint(input.dept), WindowStart: from + input.hour*3600, WindowEnd: from + (input.hour+1)*3600, RequestCount: int64(len(input.users)), Quota: input.quota, PromptTokens: 3, CompletionTokens: 1}
+					require.NoError(t, snapshot.SetUserIds(input.users))
+					require.NoError(t, tx.Create(&snapshot).Error)
+				}
+				service := NewUsageAggregationService(tx)
+				parent := 1
+				query := UsageDepartmentRankingQuery{From: from, To: from + 7200, ParentId: &parent}
+				report, err := service.GetDepartmentRanking(query)
+				require.NoError(t, err)
+				require.Len(t, report.Items, 3)
+				assert.Equal(t, []int{11, 12, 13}, []int{report.Items[0].DeptId, report.Items[1].DeptId, report.Items[2].DeptId})
+				assert.Equal(t, int64(50), report.Items[0].Quota, "existing scope data excludes the direct fallback")
+				assert.Equal(t, int64(5), report.Items[0].RequestCount)
+				assert.Equal(t, int64(3), report.Items[0].UserCount)
+				assert.Equal(t, int64(30), report.Items[1].Quota)
+				assert.Equal(t, int64(3), report.Items[1].RequestCount)
+				assert.Equal(t, int64(2), report.Items[1].UserCount)
+				assert.Zero(t, report.Items[2].Quota)
+				assert.Equal(t, from+7200, report.DataThrough)
+				encoded, err := common.Marshal(report)
+				require.NoError(t, err)
+				t.Logf("REALTIME_EQUIVALENCE=%s", encoded)
+				require.NoError(t, tx.Model(&entmodel.UsageScopeSnapshot{}).Where("department_id = ?", 11).UpdateColumn("user_ids", "invalid-json").Error)
+				_, err = service.GetDepartmentRanking(query)
+				require.Error(t, err, "user IDs remain required for distinct-user ranking")
+			})
+		})
+	}
 }
 
 func TestUsageCostsShareOneResourceAcrossChannelsAndFreezeTreeExpansion(t *testing.T) {
@@ -187,7 +482,7 @@ func TestUsageCostsUseDailyHistoricalBindingsAndMemberships(t *testing.T) {
 	assert.Equal(t, "30.000000", *report.CostContext.AccruedSubscriptionCostUSD)
 }
 
-func TestUsageCostsMarkWholeSharedPoolUnknownForUnsupportedTasks(t *testing.T) {
+func TestUsageCostsSkipUnidentifiedLegacyTasksWithoutHidingKnownCosts(t *testing.T) {
 	db, from := newUsageCostTestDB(t)
 	to := from + 86400
 	resource := int64(1)
@@ -209,10 +504,122 @@ func TestUsageCostsMarkWholeSharedPoolUnknownForUnsupportedTasks(t *testing.T) {
 	report, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to, ParentId: &parent}, 999, true, "")
 	require.NoError(t, err)
 	require.Len(t, report.Items, 2)
+	byID := make(map[int]UsageDepartmentRankingItem)
 	for _, item := range report.Items {
-		assert.Nil(t, item.Cost.CostUSD)
-		assert.Equal(t, "partial", item.Cost.CostStatus)
-		assert.Contains(t, item.Cost.CostReasonCodes, "RESOURCE_DENOMINATOR_INCOMPLETE")
+		byID[item.DeptId] = item
+		require.NotNil(t, item.Cost.CostUSD)
+		assert.Equal(t, "estimated", item.Cost.CostStatus)
+		assert.NotContains(t, item.Cost.CostReasonCodes, "UNSUPPORTED_TASK_COST")
+		assert.NotContains(t, item.Cost.CostReasonCodes, "RESOURCE_DENOMINATOR_INCOMPLETE")
+		assert.NotContains(t, item.Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+	}
+	assert.Equal(t, "0.000000", *byID[11].Cost.CostUSD)
+	assert.Equal(t, "6.000000", *byID[12].Cost.CostUSD)
+	assert.Equal(t, int64(100), byID[11].Quota, "a skipped task remains in original usage and source verification")
+}
+
+func TestUsageCostsUseCompletedTaskQuotaWithoutCountingAdjustmentsTwice(t *testing.T) {
+	for _, tc := range []struct {
+		name                                    string
+		initial, final, adjustment, refund      int
+		status                                  model.TaskStatus
+		finishOffset                            int64
+		duplicate, missing, ambiguous, crossDay bool
+		want                                    string
+	}{
+		{name: "refund reduces actual 100 to 80", initial: 100, final: 80, refund: 20, status: model.TaskStatusSuccess, finishOffset: 1000, want: "0.000160"},
+		{name: "positive adjustment counted once", initial: 100, final: 120, adjustment: 20, status: model.TaskStatusSuccess, finishOffset: 1000, duplicate: true, want: "0.000240"},
+		{name: "equal settlement adds no log", initial: 100, final: 100, status: model.TaskStatusSuccess, finishOffset: 1000, want: "0.000200"},
+		{name: "pending positive reservation costs zero", initial: 100, final: 100, status: model.TaskStatusInProgress, want: "0.000000"},
+		{name: "pending zero reservation costs zero", status: model.TaskStatusSubmitted, want: "0.000000"},
+		{name: "failed and fully refunded", initial: 100, refund: 100, status: model.TaskStatusFailure, finishOffset: 1000, want: "0.000000"},
+		{name: "zero reservation may finish with positive usage", final: 80, adjustment: 80, status: model.TaskStatusSuccess, finishOffset: 1000, want: "0.000160"},
+		{name: "successful zero usage", initial: 100, refund: 100, status: model.TaskStatusSuccess, finishOffset: 1000, want: "0.000000"},
+		{name: "completion at exclusive cutoff is not included", initial: 100, final: 80, status: model.TaskStatusSuccess, finishOffset: 86400, want: "0.000000"},
+		{name: "completed after cutoff is not included", initial: 100, final: 80, status: model.TaskStatusSuccess, finishOffset: 86401, want: "0.000000"},
+		{name: "missing task skips cost", initial: 100, missing: true, want: "0.000000"},
+		{name: "ambiguous task skips cost", initial: 100, final: 80, status: model.TaskStatusSuccess, finishOffset: 1000, ambiguous: true, want: "0.000000"},
+		{name: "completed without finish time skips cost", initial: 100, final: 80, status: model.TaskStatusSuccess, want: "0.000000"},
+		{name: "unknown task status skips cost", initial: 100, final: 80, status: model.TaskStatusUnknown, want: "0.000000"},
+		{name: "invalid final quota skips task cost", initial: 100, final: -1, status: model.TaskStatusSuccess, finishOffset: 1000, want: "0.000000"},
+		{name: "cross day cost belongs to submission day", initial: 100, final: 120, adjustment: 20, status: model.TaskStatusSuccess, finishOffset: 86400 + 1000, crossDay: true, want: "0.000240"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, from := newUsageCostTestDB(t)
+			to := from + 86400
+			if tc.crossDay {
+				to += 86400
+			}
+			oldUnit := common.QuotaPerUnit
+			common.QuotaPerUnit = 500_000
+			t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+			task := model.Task{TaskID: "completed-cost-task", UserId: 101, ChannelId: 10, Quota: tc.final, Status: tc.status, SubmitTime: from + 100}
+			if tc.finishOffset > 0 {
+				task.FinishTime = from + tc.finishOffset
+			}
+			if !tc.missing {
+				require.NoError(t, db.Create(&task).Error)
+				if tc.ambiguous {
+					task.ID = 0
+					require.NoError(t, db.Create(&task).Error)
+				}
+			}
+			logs := []model.Log{
+				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: tc.initial, Other: `{"is_task":true,"task_id":"completed-cost-task"}`},
+				{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 500_000, Other: "{}"},
+			}
+			if tc.duplicate {
+				logs = append(logs, logs[0])
+			}
+			if tc.adjustment > 0 {
+				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: task.FinishTime, Quota: tc.adjustment, Other: fmt.Sprintf(`{"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
+			}
+			if tc.refund > 0 {
+				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: task.FinishTime, Quota: tc.refund, Other: fmt.Sprintf(`{"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
+			}
+			require.NoError(t, db.Create(&logs).Error)
+			if tc.crossDay {
+				require.NoError(t, db.Model(&entmodel.UserDepartment{}).Where("user_id = ?", 101).Update("left_at", from+86400).Error)
+				require.NoError(t, db.Create(&entmodel.UserDepartment{UserId: 101, DepartmentId: 12, JoinedAt: from + 86400, Status: constant.EnterpriseMembershipStatusActive}).Error)
+			}
+			service := NewUsageAggregationService(db)
+			for start := from; start < to; start += 86400 {
+				_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: start, WindowEnd: start + 86400})
+				require.NoError(t, err)
+			}
+			service.logDB = db.Order("id DESC")
+			parent := 1
+			report, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to, ParentId: &parent}, 999, true, "")
+			require.NoError(t, err)
+			byID := make(map[int]UsageDepartmentRankingItem)
+			for _, item := range report.Items {
+				byID[item.DeptId] = item
+			}
+			require.NotNil(t, byID[11].Cost.CostUSD, "%+v", byID[11].Cost)
+			assert.Equal(t, tc.want, *byID[11].Cost.CostUSD)
+			assert.Equal(t, "estimated", byID[11].Cost.CostStatus)
+			assert.NotContains(t, byID[11].Cost.CostReasonCodes, "UNSUPPORTED_TASK_COST")
+			require.NotNil(t, byID[12].Cost.CostUSD)
+			assert.Equal(t, "1.000000", *byID[12].Cost.CostUSD)
+			assert.NotContains(t, byID[11].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+			assert.NotContains(t, byID[11].Cost.CostReasonCodes, "DEPARTMENT_USAGE_CHANGED")
+			if tc.crossDay {
+				firstDay, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: from + 86400, ParentId: &parent}, 999, true, "")
+				require.NoError(t, err)
+				for _, item := range firstDay.Items {
+					if item.DeptId == 11 {
+						require.NotNil(t, item.Cost.CostUSD)
+						assert.Equal(t, tc.want, *item.Cost.CostUSD, "a completed task is backfilled into its original submission day")
+					}
+				}
+				secondDay, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from + 86400, To: to, ParentId: &parent}, 999, true, "")
+				require.NoError(t, err)
+				for _, item := range secondDay.Items {
+					require.NotNil(t, item.Cost.CostUSD)
+					assert.Equal(t, "0.000000", *item.Cost.CostUSD, "an adjustment-only range must not recreate the submission cost")
+				}
+			}
+		})
 	}
 }
 

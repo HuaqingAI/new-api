@@ -86,7 +86,7 @@ export function CostResourceListPage(
                       className='h-auto justify-start px-0 text-left whitespace-normal'
                       onClick={() => props.onOpenResource?.(resource.id)}
                     >
-                      #{resource.id} {resource.name}
+                      {resource.name} #{resource.id}
                     </Button>
                   ) : (
                     <Link
@@ -94,7 +94,7 @@ export function CostResourceListPage(
                       params={{ resourceId: String(resource.id) }}
                       className='text-primary hover:underline'
                     >
-                      #{resource.id} {resource.name}
+                      {resource.name} #{resource.id}
                     </Link>
                   ),
               },

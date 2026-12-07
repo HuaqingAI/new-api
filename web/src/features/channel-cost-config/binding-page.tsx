@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { lazy, Suspense, useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -89,6 +89,26 @@ export function ChannelCostPage(props: {
     queryKey: costQueryKeys.binding(props.channelId),
     queryFn: () => getCostBinding(props.channelId),
   })
+  const resourceIds = new Set(
+    binding.data?.history.flatMap((policy) =>
+      policy.subscription_resource_id ? [policy.subscription_resource_id] : []
+    )
+  )
+  const resourceQueries = useQueries({
+    queries: [...resourceIds].map((resourceId) => ({
+      queryKey: costQueryKeys.resource(resourceId),
+      queryFn: () => getCostResource(resourceId),
+      enabled: isRoot,
+      retry: false,
+      meta: { errorToast: false },
+    })),
+  })
+  const resourceNames = new Map<number, string>()
+  for (const query of resourceQueries) {
+    if (query.data) {
+      resourceNames.set(query.data.resource.id, query.data.resource.name)
+    }
+  }
   const content = (
     <>
       {isRoot && resourcesView && (
@@ -153,10 +173,14 @@ export function ChannelCostPage(props: {
                   {
                     id: 'resource',
                     header: t('Paid resource'),
-                    cell: (policy) =>
-                      policy.subscription_resource_id
-                        ? `#${policy.subscription_resource_id}`
-                        : '—',
+                    cell: (policy) => {
+                      const resourceId = policy.subscription_resource_id
+                      if (!resourceId) return '—'
+                      const resourceName = resourceNames.get(resourceId)
+                      return resourceName
+                        ? `${resourceName} #${resourceId}`
+                        : `#${resourceId}`
+                    },
                   },
                   {
                     id: 'from',
@@ -334,7 +358,7 @@ function ChannelBindingForm(props: {
                       <Select
                         items={options.map((item) => ({
                           value: String(item.id),
-                          label: `#${item.id} ${item.name}`,
+                          label: `${item.name} #${item.id}`,
                         }))}
                         value={field.value || null}
                         onValueChange={(value) => field.onChange(value ?? '')}
@@ -356,7 +380,7 @@ function ChannelBindingForm(props: {
                             )
                             .map((item) => (
                               <SelectItem key={item.id} value={String(item.id)}>
-                                #{item.id} {item.name}
+                                {item.name} #{item.id}
                               </SelectItem>
                             ))}
                         </SelectContent>

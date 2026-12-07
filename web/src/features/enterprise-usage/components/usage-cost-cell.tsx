@@ -56,7 +56,7 @@ export function UsageCostCell(props: { item: DepartmentUsageRankingItem }) {
         <span>{amount}</span>
         {incomplete && (
           <span className='text-muted-foreground text-xs'>
-            {t('Incomplete')}
+            {t('Incomplete cost')}
           </span>
         )}
       </PopoverTrigger>

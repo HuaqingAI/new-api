@@ -24,6 +24,9 @@ import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
+import en from '@/i18n/locales/en.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { formatUSDCost } from '@/lib/currency'
 
@@ -52,45 +55,75 @@ it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid'])(
   }
 )
 
-it('shows zero cost as money and incomplete costs as dashes without an estimate heading', () => {
-  render(
-    <DepartmentUsageRankingTreeTable
-      ranking={state({
-        rows: [
-          row({ cost_usd: '0.000000', cost_status: 'calculated' }),
-          row({
-            dept_id: 2,
-            dept_name: 'Department 2',
-            cost_usd: null,
-            known_cost_usd: '1.000000',
-            cost_status: 'partial',
-          }),
-          row({
-            dept_id: 3,
-            dept_name: 'Department 3',
-            cost_usd: null,
-            cost_status: 'unavailable',
-          }),
-        ],
-      })}
-      onSelectDepartment={vi.fn()}
-    />
-  )
-  const rows = screen.getAllByRole('row')
-  expect(within(rows[1]).getAllByRole('cell')[5]).toHaveTextContent('$0.00')
-  expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent('—')
-  expect(within(rows[2]).getAllByRole('cell')[5]).not.toHaveTextContent('$0.00')
-  expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent(
-    'Incomplete'
-  )
-  expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent('—')
-  expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent(
-    'Incomplete'
-  )
-  expect(
-    screen.queryByText('Estimate', { exact: true })
-  ).not.toBeInTheDocument()
-})
+it.each([
+  ['en', 'Incomplete'],
+  ['zhCN', '不完整'],
+  ['zhTW', '不完整'],
+])(
+  'shows incomplete cost data in %s without implying that calculation is running',
+  async (language, label) => {
+    const instance = createInstance()
+    await instance.init({
+      lng: language,
+      fallbackLng: 'en',
+      resources: { en, zhCN, zhTW },
+      keySeparator: false,
+      interpolation: { escapeValue: false },
+    })
+    render(
+      <I18nextProvider i18n={instance}>
+        <DepartmentUsageRankingTreeTable
+          ranking={state({
+            rows: [
+              row({ cost_usd: '0.000000', cost_status: 'calculated' }),
+              row({
+                dept_id: 2,
+                dept_name: 'Department 2',
+                cost_usd: null,
+                known_cost_usd: '1.000000',
+                cost_status: 'partial',
+              }),
+              row({
+                dept_id: 3,
+                dept_name: 'Department 3',
+                cost_usd: null,
+                cost_status: 'unavailable',
+              }),
+              row({
+                dept_id: 4,
+                dept_name: 'Department 4',
+                cost_usd: '1.000000',
+                cost_status: 'estimated',
+              }),
+            ],
+          })}
+          onSelectDepartment={vi.fn()}
+        />
+      </I18nextProvider>
+    )
+    const rows = screen.getAllByRole('row')
+    expect(within(rows[1]).getAllByRole('cell')[5]).toHaveTextContent('$0.00')
+    expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent('—')
+    expect(within(rows[2]).getAllByRole('cell')[5]).not.toHaveTextContent(
+      '$0.00'
+    )
+    expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent(label)
+    expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent('—')
+    expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent(label)
+    expect(within(rows[4]).getAllByRole('cell')[5]).toHaveTextContent(
+      /^(?:US)?\$1\.00$/
+    )
+    expect(
+      screen.queryByText('未完成', { exact: true })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Incomplete cost', { exact: true })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Estimate', { exact: true })
+    ).not.toBeInTheDocument()
+  }
+)
 
 it('keeps estimated costs and their popover reasons without an estimate label in the table', async () => {
   render(

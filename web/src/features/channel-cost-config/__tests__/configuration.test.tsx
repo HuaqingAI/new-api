@@ -43,7 +43,12 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getCostBinding, type CostPeriod, type CostResource } from '../api'
+import {
+  getCostBinding,
+  type CostPeriod,
+  type CostPolicy,
+  type CostResource,
+} from '../api'
 import { ChannelCostPage } from '../binding-page'
 import { ChannelCostDrawer } from '../channel-cost-drawer'
 import { CostDateInput } from '../components/cost-date-input'
@@ -142,7 +147,7 @@ function mountCostSurface(surface: CostSurface) {
   return mount(<ChannelCostPage channelId={45} embedded />)
 }
 
-function mockPaginatedCostData(total: number) {
+function mockPaginatedCostData(total: number, bindings: CostPolicy[] = []) {
   return vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     const params = config?.params
     let page = 1
@@ -167,7 +172,7 @@ function mockPaginatedCostData(total: number) {
       }
     }
     if (url === '/api/channel-cost-resources/501') {
-      return { data: { success: true, data: { resource, bindings: [] } } }
+      return { data: { success: true, data: { resource, bindings } } }
     }
     if (url === '/api/channel-cost-resources') {
       return {
@@ -507,6 +512,68 @@ it('right-aligns resource monthly amounts with their column header', async () =>
   })
   expect(header).toHaveClass('text-right')
   expect(screen.getByRole('cell', { name: '$200' })).toHaveClass('text-right')
+})
+
+it.each([false, true])(
+  'shows the bound channel ID and name in resource details (embedded: %s)',
+  async (embedded) => {
+    const binding: CostPolicy = {
+      id: 1,
+      channel_id: 45,
+      cost_mode: 'subscription',
+      subscription_resource_id: 501,
+      effective_from_date: '2026-12-01',
+      effective_to_date: null,
+      record_status: 'active',
+    }
+    mockPaginatedCostData(0, [
+      binding,
+      {
+        ...binding,
+        id: 2,
+        effective_from_date: '2026-11-01',
+        effective_to_date: '2026-12-01',
+        record_status: 'superseded',
+      },
+    ])
+    const { client } = mount(
+      <CostResourceDetailPage resourceId={501} embedded={embedded} />
+    )
+    await waitFor(() => {
+      const links = screen.getAllByRole('link', {
+        name: '#45 OpenAI subscription',
+      })
+      expect(links).toHaveLength(2)
+      for (const link of links) {
+        expect(link).toBeVisible()
+        expect(link).toHaveAttribute('href', '/channels/45/cost')
+      }
+    })
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+  }
+)
+
+it('keeps the bound channel ID and link when its name cannot be loaded', async () => {
+  const get = mockPaginatedCostData(0, [
+    {
+      id: 1,
+      channel_id: 404,
+      cost_mode: 'subscription',
+      subscription_resource_id: 501,
+      effective_from_date: '2026-12-01',
+      effective_to_date: null,
+      record_status: 'active',
+    },
+  ])
+  const { client } = mount(<CostResourceDetailPage resourceId={501} />)
+  await screen.findByRole('link', { name: '#404' })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(get).toHaveBeenCalledWith('/api/channel/404/cost-policy')
+  expect(screen.getByRole('link', { name: '#404' })).toHaveAttribute(
+    'href',
+    '/channels/404/cost'
+  )
+  expect(screen.getByLabelText('Name')).toHaveValue(resource.name)
 })
 
 it.each([

@@ -342,7 +342,7 @@ func usageCostAmounts(cost *usageCostDepartment, calculation usageCostCalculatio
 
 func (s *UsageAggregationService) calculateUsageCosts(from, asOf int64, departments []entmodel.Department) (usageCostCalculation, error) {
 	result := usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
-	ctx, cancel := context.WithTimeout(s.db.Statement.Context, 10*time.Second)
+	ctx, cancel := context.WithTimeout(s.db.Statement.Context, time.Minute)
 	defer cancel()
 	db, logDB := s.db.WithContext(ctx), s.logDB.WithContext(ctx)
 	configuration, err := model.LoadCostConfiguration(db, from, asOf)

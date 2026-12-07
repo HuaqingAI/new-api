@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -51,6 +51,7 @@ import { FormNavigationGuard } from '@/features/system-settings/components/form-
 
 import {
   costQueryKeys,
+  getCostBinding,
   getCostResource,
   listResourcePeriods,
   updateCostResource,
@@ -79,6 +80,23 @@ export function CostResourceDetailPage(props: {
     queryFn: () => listResourcePeriods(props.resourceId, page),
   })
   const data = resourceQuery.data
+  const channelIds = new Set(
+    data?.bindings.map((binding) => binding.channel_id)
+  )
+  const channelQueries = useQueries({
+    queries: [...channelIds].map((channelId) => ({
+      queryKey: costQueryKeys.binding(channelId),
+      queryFn: () => getCostBinding(channelId),
+      retry: false,
+      meta: { errorToast: false },
+    })),
+  })
+  const channelNames = new Map<number, string>()
+  for (const query of channelQueries) {
+    if (query.data) {
+      channelNames.set(query.data.channel_id, query.data.channel_name)
+    }
+  }
   let periodRevision = data?.resource.revision ?? '0'
   if (
     periods.data &&
@@ -136,15 +154,20 @@ export function CostResourceDetailPage(props: {
                   {
                     id: 'channel',
                     header: t('Channel'),
-                    cell: (binding) => (
-                      <Link
-                        to='/channels/$channelId/cost'
-                        params={{ channelId: String(binding.channel_id) }}
-                        className='text-primary hover:underline'
-                      >
-                        #{binding.channel_id}
-                      </Link>
-                    ),
+                    cell: (binding) => {
+                      const channelName = channelNames.get(binding.channel_id)
+                      return (
+                        <Link
+                          to='/channels/$channelId/cost'
+                          params={{ channelId: String(binding.channel_id) }}
+                          className='text-primary hover:underline'
+                        >
+                          {channelName
+                            ? `#${binding.channel_id} ${channelName}`
+                            : `#${binding.channel_id}`}
+                        </Link>
+                      )
+                    },
                   },
                   {
                     id: 'from',

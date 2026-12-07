@@ -2,17 +2,20 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestChannelHasSensitiveChanges(t *testing.T) {
@@ -87,11 +90,13 @@ func TestChannelHasSensitiveChanges(t *testing.T) {
 		updated.Balance = 99
 		updated.UsedQuota = 100
 		updated.ResponseTime = 200
+		updated.CostMode = model.CostModeSubscription
 
 		assert.False(t, channelHasSensitiveChanges(&updated, origin, map[string]any{
 			"balance":       updated.Balance,
 			"used_quota":    updated.UsedQuota,
 			"response_time": updated.ResponseTime,
+			"cost_mode":     updated.CostMode,
 		}))
 	})
 }
@@ -104,6 +109,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		Balance:            44.5,
 		BalanceUpdatedTime: 55,
 		UsedQuota:          66,
+		CostMode:           model.CostModeSubscription,
 		Models:             "gpt-4o",
 		Group:              "default",
 	}}
@@ -115,6 +121,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		"balance":              channel.Balance,
 		"balance_updated_time": channel.BalanceUpdatedTime,
 		"used_quota":           channel.UsedQuota,
+		"cost_mode":            channel.CostMode,
 		"models":               channel.Models,
 		"group":                channel.Group,
 	})
@@ -125,6 +132,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 	assert.Zero(t, channel.Balance)
 	assert.Zero(t, channel.BalanceUpdatedTime)
 	assert.Zero(t, channel.UsedQuota)
+	assert.Empty(t, channel.CostMode)
 	assert.Equal(t, "gpt-4o", channel.Models)
 	assert.Equal(t, "default", channel.Group)
 }
@@ -201,4 +209,137 @@ func TestChannelFieldsAreClassified(t *testing.T) {
 		assert.Truef(t, classified(name),
 			"channel field %q is not classified; add it to channelSensitiveFields, channelNonSensitiveFields, channelOperationalFields, or channelReadOnlyFields in channel_authz.go", name)
 	}
+}
+
+func TestChannelResponsesIncludeCurrentCostMode(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.ChannelCostPolicy{}, &model.SystemTask{}))
+	assert.False(t, db.Migrator().HasColumn(&model.Channel{}, "cost_mode"))
+	const group, tag = "cost-metadata-contract", "cost-mode-tag"
+	channels := make([]model.Channel, 8)
+	for i := range channels {
+		channels[i] = model.Channel{Name: fmt.Sprintf("cost-mode-%d", i), Type: 1, Key: "sk-cost-metadata-secret", Models: "test-model", Group: group, Tag: common.GetPointer(tag)}
+	}
+	require.NoError(t, db.Create(&channels).Error)
+	ids := make([]int, len(channels))
+	for i := range channels {
+		ids[i] = channels[i].Id
+	}
+	t.Cleanup(func() {
+		require.NoError(t, db.Where("channel_id IN ?", ids).Delete(&model.ChannelCostPolicy{}).Error)
+		_, err := model.BatchDeleteChannels(ids)
+		require.NoError(t, err)
+	})
+	at := time.Now().Unix()
+	future := at + 86400
+	policies := []model.ChannelCostPolicy{
+		{ChannelID: ids[1], CostMode: model.CostModeSubscription, EffectiveFrom: at, RecordStatus: "active"},
+		{ChannelID: ids[2], CostMode: model.CostModeSubscription, EffectiveFrom: at - 86400, EffectiveTo: &at, RecordStatus: "active"},
+		{ChannelID: ids[3], CostMode: model.CostModeSubscription, EffectiveFrom: future, RecordStatus: "active"},
+		{ChannelID: ids[4], CostMode: model.CostModeSubscription, EffectiveFrom: at - 86400, RecordStatus: "superseded"},
+		{ChannelID: ids[5], CostMode: model.CostModeSubscription, EffectiveFrom: at - 86400, EffectiveTo: &at, RecordStatus: "active"},
+		{ChannelID: ids[5], CostMode: model.CostModeMetered, EffectiveFrom: at, RecordStatus: "active"},
+		{ChannelID: ids[6], CostMode: model.CostModeSubscription, EffectiveFrom: at - 86400, EffectiveTo: &future, RecordStatus: "active"},
+		{ChannelID: ids[6], CostMode: model.CostModeMetered, EffectiveFrom: future, RecordStatus: "active"},
+		{ChannelID: ids[7], CostMode: model.CostModeMetered, EffectiveFrom: at - 86400, RecordStatus: "active"},
+	}
+	require.NoError(t, db.Create(&policies).Error)
+	want := make(map[int]string, len(ids))
+	for _, id := range ids {
+		want[id] = model.CostModeMetered
+	}
+	want[ids[1]], want[ids[6]] = model.CostModeSubscription, model.CostModeSubscription
+	queries := 0
+	const callback = "test:channel-cost-mode-query"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "channel_cost_policies" {
+			queries++
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+	modes, err := model.LoadChannelCostModes(db, ids, at)
+	require.NoError(t, err)
+	assert.Equal(t, want, modes)
+	assert.Equal(t, 1, queries, "one policy read for all channels")
+	before, err := model.LoadChannelCostModes(db, ids, at-1)
+	require.NoError(t, err)
+	assert.Equal(t, model.CostModeMetered, before[ids[1]], "a policy is absent before its start")
+	assert.Equal(t, model.CostModeSubscription, before[ids[2]], "a policy remains effective before its exclusive end")
+	assert.Equal(t, model.CostModeSubscription, before[ids[5]])
+	after, err := model.LoadChannelCostModes(db, ids, future)
+	require.NoError(t, err)
+	assert.Equal(t, model.CostModeSubscription, after[ids[3]], "future subscription becomes effective at its start")
+	assert.Equal(t, model.CostModeMetered, after[ids[6]], "the next policy replaces subscription exactly at the boundary")
+	queries = 0
+	empty, err := model.LoadChannelCostModes(db, nil, at)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+	assert.Zero(t, queries)
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		handler gin.HandlerFunc
+		detail  bool
+	}{
+		{"list", "/api/channel/?group=" + group, GetAllChannels, false},
+		{"tag list", "/api/channel/?group=" + group + "&tag_mode=true", GetAllChannels, false},
+		{"search", "/api/channel/search?group=" + group + "&keyword=cost-mode", SearchChannels, false},
+		{"tag search", "/api/channel/search?group=" + group + "&keyword=cost-mode&tag_mode=true", SearchChannels, false},
+		{"detail", fmt.Sprintf("/api/channel/%d", ids[1]), GetChannel, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			ctx.Set("id", rootID)
+			ctx.Set("role", common.RoleAdminUser)
+			if tc.detail {
+				ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(ids[1])}}
+			}
+			queries = 0
+			tc.handler(ctx)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response struct {
+				Success bool           `json:"success"`
+				Data    map[string]any `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success, recorder.Body.String())
+			assert.Equal(t, 1, queries, "cost metadata must use a single batch read")
+			items := []any{response.Data}
+			if !tc.detail {
+				require.Contains(t, response.Data, "items")
+				items = response.Data["items"].([]any)
+				require.Len(t, items, len(channels))
+			}
+			for _, item := range items {
+				channel := item.(map[string]any)
+				id := int(channel["id"].(float64))
+				assert.Equal(t, want[id], channel["cost_mode"])
+				assert.Empty(t, channel["key"])
+				assert.NotContains(t, channel, "subscription_resource_id")
+				assert.NotContains(t, channel, "monthly_amount_usd")
+			}
+			assert.NotContains(t, recorder.Body.String(), "sk-cost-metadata-secret")
+		})
+	}
+
+	// An ordinary routing edit may echo the response field. A forged value must
+	// neither require sensitive-write permission nor change the cost policy.
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", rootID)
+	ctx.Set("role", common.RoleAdminUser)
+	ctx.Request = httptest.NewRequest(http.MethodPut, "/api/channel/", strings.NewReader(fmt.Sprintf(`{"id":%d,"name":"cost-mode-edited","cost_mode":"metered"}`, ids[1])))
+	UpdateChannel(ctx)
+	var edited struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &edited))
+	require.True(t, edited.Success, recorder.Body.String())
+	modes, err = model.LoadChannelCostModes(db, []int{ids[1]}, at)
+	require.NoError(t, err)
+	assert.Equal(t, model.CostModeSubscription, modes[ids[1]])
 }

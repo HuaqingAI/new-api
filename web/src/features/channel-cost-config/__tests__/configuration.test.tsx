@@ -32,6 +32,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { DatePicker } from '@/components/date-picker'
 import { Button } from '@/components/ui/button'
+import { channelsQueryKeys } from '@/features/channels/lib/channel-actions'
 import {
   getCustomRangeState,
   resolveEnterpriseUsageRange,
@@ -895,7 +896,14 @@ it.each(['subscription', 'metered'] as const)(
         },
       },
     })
-    mountCostSurface('binding')
+    const { client } = mountCostSurface('binding')
+    const listKey = channelsQueryKeys.list({
+      keyword: 'subscription',
+      p: 2,
+      tag_mode: true,
+    })
+    client.setQueryData(listKey, { success: true, data: { items: [] } })
+    expect(client.getQueryState(listKey)?.isInvalidated).toBe(false)
     const user = userEvent.setup()
     const resourceSelect = await screen.findByRole('combobox', {
       name: 'Paid resource',
@@ -934,8 +942,31 @@ it.each(['subscription', 'metered'] as const)(
         }
       )
     )
+    await waitFor(() =>
+      expect(client.getQueryState(listKey)?.isInvalidated).toBe(true)
+    )
   }
 )
+
+it('invalidates channel lists when a binding save may have succeeded before the connection failed', async () => {
+  mockPaginatedCostData(1)
+  const put = vi
+    .spyOn(api, 'put')
+    .mockRejectedValue(new Error('Connection lost after saving the binding'))
+  const { client } = mountCostSurface('binding')
+  const listKey = channelsQueryKeys.list({ p: 1 })
+  client.setQueryData(listKey, { success: true, data: { items: [] } })
+  expect(client.getQueryState(listKey)?.isInvalidated).toBe(false)
+  await screen.findByRole('combobox', { name: 'Paid resource' })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Cost mode' }))
+  await user.click(await screen.findByRole('option', { name: 'Metered' }))
+  await user.click(screen.getByRole('button', { name: 'Save binding' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(client.getQueryState(listKey)?.isInvalidated).toBe(true)
+  )
+})
 
 it('validates actual period boundaries and USD precision before submitting', () => {
   const input = {

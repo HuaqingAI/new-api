@@ -80,6 +80,8 @@ export const channelSchema = z.object({
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
   balance_detail: channelBalanceDetailSchema.nullish(),
+  /** Current effective cost mode, supplied by the channel list. */
+  cost_mode: z.enum(['metered', 'subscription']).optional(),
   models: z.string().default(''),
   group: z.string().default('default'),
   used_quota: z.number().default(0),

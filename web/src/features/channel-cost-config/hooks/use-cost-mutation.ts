@@ -20,6 +20,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { channelsQueryKeys } from '@/features/channels/lib/channel-actions'
 import { enterpriseUsageQueryKey } from '@/features/enterprise-usage/api'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -35,12 +36,14 @@ export function useCostMutation<TInput, TResult>(
     mutationFn,
     onSuccess: (result) => {
       void client.invalidateQueries({ queryKey: costQueryKeys.all })
+      void client.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       void client.invalidateQueries({ queryKey: enterpriseUsageQueryKey })
       toast.success(t('Saved successfully'))
       onSaved?.(result)
     },
     onError: (error) => {
       void client.invalidateQueries({ queryKey: costQueryKeys.all })
+      void client.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       handleServerError(error, t('Failed to save cost configuration'))
     },
   })

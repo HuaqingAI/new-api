@@ -85,6 +85,29 @@ type CostConfiguration struct {
 	Policies  []ChannelCostPolicy
 }
 
+// LoadChannelCostModes resolves current policies in one query. A channel with
+// no effective policy uses metered costs, including when its policy is future.
+func LoadChannelCostModes(db *gorm.DB, channelIDs []int, at int64) (map[int]string, error) {
+	modes := make(map[int]string, len(channelIDs))
+	for _, id := range channelIDs {
+		modes[id] = CostModeMetered
+	}
+	if len(channelIDs) == 0 {
+		return modes, nil
+	}
+	var policies []ChannelCostPolicy
+	err := db.Select("channel_id", "cost_mode").
+		Where("channel_id IN ? AND record_status = ? AND effective_from <= ? AND (effective_to IS NULL OR effective_to > ?)", channelIDs, "active", at, at).
+		Order("effective_from ASC, id ASC").Find(&policies).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, policy := range policies {
+		modes[policy.ChannelID] = policy.CostMode
+	}
+	return modes, nil
+}
+
 func GetCostRevision(db *gorm.DB) (int64, error) {
 	return readCostRevision(db, costRevisionKey)
 }

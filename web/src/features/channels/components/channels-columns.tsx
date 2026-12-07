@@ -191,6 +191,36 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
   )
 }
 
+function ChannelSubscriptionBadge(props: { channel: Channel }) {
+  const { t } = useTranslation()
+  const { setCurrentRow, setOpen } = useChannels()
+
+  return (
+    <Button
+      variant='ghost'
+      size='sm'
+      className='h-auto shrink-0 rounded-full p-0'
+      aria-label={t('Cost configuration')}
+      aria-haspopup='dialog'
+      title={t('Cost configuration')}
+      onClick={(event) => {
+        event.stopPropagation()
+        setCurrentRow(props.channel)
+        setOpen('cost-config')
+      }}
+    >
+      <StatusBadge
+        label={t('Subscription')}
+        variant='purple'
+        type='badge'
+        size='sm'
+        copyable={false}
+        className='shrink-0'
+      />
+    </Button>
+  )
+}
+
 /**
  * Priority cell component with inline editing
  */
@@ -790,6 +820,9 @@ export function useChannelsColumns(
                     className='font-medium'
                     maxWidth='max-w-full'
                   />
+                  {channel.cost_mode === 'subscription' && (
+                    <ChannelSubscriptionBadge channel={channel} />
+                  )}
                   {isPassThrough && (
                     <TooltipProvider delay={100}>
                       <Tooltip>

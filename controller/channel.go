@@ -87,6 +87,19 @@ func channelIDsFromChannels(channels []*model.Channel) []int {
 	return ids
 }
 
+func loadChannelCostModes(c *gin.Context, channels []*model.Channel) error {
+	modes, err := model.LoadChannelCostModes(model.DB.WithContext(c.Request.Context()), channelIDsFromChannels(channels), time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	for _, channel := range channels {
+		if channel != nil {
+			channel.CostMode = modes[channel.Id]
+		}
+	}
+	return nil
+}
+
 func closeActiveChannelWebSockets(channelIDs []int) {
 	service.CloseActiveWebSocketsForChannels(channelIDs, service.ChannelDisabledCloseReason)
 }
@@ -287,6 +300,10 @@ func GetAllChannels(c *gin.Context) {
 		}
 	}
 
+	if err := loadChannelCostModes(c, channelData); err != nil {
+		costAPIError(c, err)
+		return
+	}
 	for _, datum := range channelData {
 		clearChannelInfo(datum)
 	}
@@ -482,6 +499,10 @@ func SearchChannels(c *gin.Context) {
 
 	pagedData := channelData[startIdx:endIdx]
 
+	if err := loadChannelCostModes(c, pagedData); err != nil {
+		costAPIError(c, err)
+		return
+	}
 	for _, datum := range pagedData {
 		clearChannelInfo(datum)
 	}
@@ -510,6 +531,10 @@ func GetChannel(c *gin.Context) {
 		return
 	}
 	if channel != nil {
+		if err := loadChannelCostModes(c, []*model.Channel{channel}); err != nil {
+			costAPIError(c, err)
+			return
+		}
 		clearChannelInfo(channel)
 	}
 	c.JSON(http.StatusOK, gin.H{

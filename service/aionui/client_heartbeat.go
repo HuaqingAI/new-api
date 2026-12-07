@@ -144,7 +144,8 @@ func (s *ClientHeartbeatService) List(query ClientInstallationQuery) (dtoaionui.
 	if err != nil {
 		return dtoaionui.ClientInstallationListResponse{}, err
 	}
-	activeSince := s.now().UTC().Add(-ClientHeartbeatActiveWindow)
+	now := s.now().UTC()
+	activeSince := now.Add(-ClientHeartbeatActiveWindow)
 	dbQuery := s.db.Model(&aionuimodel.ClientInstallation{})
 	if query.Keyword != "" {
 		keyword := "%" + query.Keyword + "%"
@@ -169,8 +170,30 @@ func (s *ClientHeartbeatService) List(query ClientInstallationQuery) (dtoaionui.
 		return dtoaionui.ClientInstallationListResponse{}, err
 	}
 
+	userIDs := make([]int, 0, len(rows))
+	for _, row := range rows {
+		userIDs = append(userIDs, row.UserId)
+	}
+	usersByID := make(map[int]model.User, len(userIDs))
+	if len(userIDs) > 0 {
+		var users []model.User
+		if err := s.db.Unscoped().Select("id", "status", "deleted_at").Where("id IN ?", userIDs).Find(&users).Error; err != nil {
+			return dtoaionui.ClientInstallationListResponse{}, err
+		}
+		for _, user := range users {
+			usersByID[user.Id] = user
+		}
+	}
+
 	items := make([]dtoaionui.ClientInstallationItem, 0, len(rows))
 	for _, row := range rows {
+		userStatus := "enabled"
+		user, exists := usersByID[row.UserId]
+		if !exists || user.DeletedAt.Valid || user.Status == -1 {
+			userStatus = "deleted"
+		} else if user.Status == common.UserStatusDisabled {
+			userStatus = "disabled"
+		}
 		departments := []string{}
 		if err := common.UnmarshalJsonStr(row.DepartmentNamesJSON, &departments); err != nil {
 			return dtoaionui.ClientInstallationListResponse{}, fmt.Errorf("decode aionui client installation departments: %w", err)
@@ -184,6 +207,7 @@ func (s *ClientHeartbeatService) List(query ClientInstallationQuery) (dtoaionui.
 			Platform:         row.Platform,
 			LanIP:            row.LanIP,
 			UserId:           row.UserId,
+			UserStatus:       userStatus,
 			Username:         row.Username,
 			Email:            row.Email,
 			DisplayName:      row.DisplayName,
@@ -194,7 +218,7 @@ func (s *ClientHeartbeatService) List(query ClientInstallationQuery) (dtoaionui.
 		})
 	}
 
-	summary, err := s.summary(activeSince)
+	summary, err := s.summary(now)
 	if err != nil {
 		return dtoaionui.ClientInstallationListResponse{}, err
 	}
@@ -254,7 +278,8 @@ func (s *ClientHeartbeatService) currentUserSnapshot(userID int) (model.User, []
 	return user, departmentNames, nil
 }
 
-func (s *ClientHeartbeatService) summary(activeSince time.Time) (dtoaionui.ClientInstallationSummary, error) {
+func (s *ClientHeartbeatService) summary(now time.Time) (dtoaionui.ClientInstallationSummary, error) {
+	activeSince := now.Add(-ClientHeartbeatActiveWindow)
 	var totalInstallations int64
 	if err := s.db.Model(&aionuimodel.ClientInstallation{}).Count(&totalInstallations).Error; err != nil {
 		return dtoaionui.ClientInstallationSummary{}, err
@@ -272,8 +297,18 @@ func (s *ClientHeartbeatService) summary(activeSince time.Time) (dtoaionui.Clien
 	if err := s.db.Model(&aionuimodel.ClientInstallation{}).Where("last_heartbeat_at >= ?", activeSince).Distinct("user_id").Count(&activeUsers).Error; err != nil {
 		return dtoaionui.ClientInstallationSummary{}, err
 	}
+	// Client activity uses Beijing calendar days, independent of the server timezone.
+	beijingNow := now.In(time.FixedZone("Asia/Shanghai", 8*60*60))
+	todayStart := time.Date(beijingNow.Year(), beijingNow.Month(), beijingNow.Day(), 0, 0, 0, 0, beijingNow.Location()).UTC()
+	var todayActiveUsers int64
+	if err := s.db.Model(&aionuimodel.ClientInstallation{}).
+		Where("last_heartbeat_at >= ? AND last_heartbeat_at < ?", todayStart, todayStart.Add(24*time.Hour)).
+		Distinct("user_id").Count(&todayActiveUsers).Error; err != nil {
+		return dtoaionui.ClientInstallationSummary{}, err
+	}
 	return dtoaionui.ClientInstallationSummary{
 		ActiveUsers:         int(activeUsers),
+		TodayActiveUsers:    int(todayActiveUsers),
 		ActiveInstallations: int(activeInstallations),
 		TotalUsers:          int(totalUsers),
 		TotalInstallations:  int(totalInstallations),

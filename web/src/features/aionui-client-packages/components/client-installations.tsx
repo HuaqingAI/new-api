@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { MonitorSmartphone, Search, Users } from 'lucide-react'
+import { Search, Users } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +27,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { type AionUiClientPlatform, getClientInstallations } from '../api'
 import {
@@ -53,7 +55,8 @@ const PLATFORM_OPTIONS: AionUiClientPlatform[] = [
 ]
 
 export function ClientInstallations() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const columns = useClientInstallationColumns()
   const [draftFilters, setDraftFilters] =
     useState<ClientInstallationFilters>(INITIAL_FILTERS)
@@ -93,28 +96,19 @@ export function ClientInstallations() {
   })
   const metrics = [
     {
-      icon: Users,
-      label: t('Active users'),
+      label: t('Current active users'),
       value: summary?.active_users ?? 0,
-      active: true,
+      title: t('Recent successful heartbeat (90 minutes)'),
     },
     {
-      icon: MonitorSmartphone,
-      label: t('Active installations'),
-      value: summary?.active_installations ?? 0,
-      active: true,
+      label: t("Today's active users"),
+      value: summary?.today_active_users ?? 0,
+      title: t('Successful heartbeat today (UTC+8)'),
     },
     {
-      icon: Users,
       label: t('Total users'),
       value: summary?.total_users ?? 0,
-      active: false,
-    },
-    {
-      icon: MonitorSmartphone,
-      label: t('Total installations'),
-      value: summary?.total_installations ?? 0,
-      active: false,
+      title: undefined,
     },
   ]
 
@@ -125,35 +119,28 @@ export function ClientInstallations() {
 
   return (
     <section className='mt-6 space-y-4'>
-      <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
-        {metrics.map((metric) => {
-          const Icon = metric.icon
-          return (
-            <Card key={metric.label}>
-              <CardContent className='flex items-start justify-between gap-3 py-4'>
-                <div>
-                  <p
-                    className='text-muted-foreground text-sm'
-                    title={
-                      metric.active
-                        ? t('Recent successful heartbeat (90 minutes)')
-                        : undefined
-                    }
-                  >
-                    {metric.label}
-                  </p>
-                  <p className='mt-1 text-2xl font-semibold tabular-nums'>
-                    {metric.value}
-                  </p>
-                </div>
-                <Icon
-                  className='text-muted-foreground size-5'
-                  aria-hidden='true'
-                />
-              </CardContent>
-            </Card>
-          )
-        })}
+      <div className='grid gap-3 sm:grid-cols-3'>
+        {metrics.map((metric) => (
+          <Card key={metric.label}>
+            <CardContent className='flex items-start justify-between gap-3 py-4'>
+              <div>
+                <p
+                  className='text-muted-foreground text-sm'
+                  title={metric.title}
+                >
+                  {metric.label}
+                </p>
+                <p className='mt-1 text-2xl font-semibold tabular-nums'>
+                  {formatNumber(metric.value, locale)}
+                </p>
+              </div>
+              <Users
+                className='text-muted-foreground size-5'
+                aria-hidden='true'
+              />
+            </CardContent>
+          </Card>
+        ))}
       </div>
 
       <Card>

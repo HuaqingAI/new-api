@@ -33,6 +33,7 @@ type ClientInstallationItem struct {
 	Platform         string   `json:"platform"`
 	LanIP            string   `json:"lan_ip"`
 	UserId           int      `json:"user_id"`
+	UserStatus       string   `json:"user_status"`
 	Username         string   `json:"username"`
 	Email            string   `json:"email"`
 	DisplayName      string   `json:"display_name"`
@@ -44,6 +45,7 @@ type ClientInstallationItem struct {
 
 type ClientInstallationSummary struct {
 	ActiveUsers         int    `json:"active_users"`
+	TodayActiveUsers    int    `json:"today_active_users"`
 	ActiveInstallations int    `json:"active_installations"`
 	TotalUsers          int    `json:"total_users"`
 	TotalInstallations  int    `json:"total_installations"`

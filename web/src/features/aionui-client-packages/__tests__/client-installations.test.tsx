@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance, type i18n as I18n } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -41,6 +42,7 @@ const clientInstallationsResponse = {
         platform: 'windows_x64' as const,
         lan_ip: '192.168.1.20',
         user_id: 7,
+        user_status: 'enabled' as const,
         username: 'alice',
         email: 'alice@example.com',
         display_name: 'Alice Example',
@@ -54,22 +56,23 @@ const clientInstallationsResponse = {
     page: 1,
     page_size: 20,
     summary: {
-      active_users: 1,
-      active_installations: 1,
-      total_users: 1,
-      total_installations: 1,
+      active_users: 30,
+      today_active_users: 45,
+      active_installations: 31,
+      total_users: 106,
+      total_installations: 137,
       active_since: '2026-09-11T00:00:00Z',
     },
   },
 }
 
-function renderClientInstallations() {
+function renderClientInstallations(instance: I18n = i18n) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <I18nextProvider i18n={i18n}>
+      <I18nextProvider i18n={instance}>
         <ClientInstallations />
       </I18nextProvider>
     </QueryClientProvider>
@@ -77,18 +80,100 @@ function renderClientInstallations() {
 }
 
 describe('ClientInstallations', () => {
-  it('shows the four company-wide statistics and current client record', async () => {
+  it('shows current, today, and total users without installation counts', async () => {
     vi.mocked(getClientInstallations).mockResolvedValue(
       clientInstallationsResponse
     )
     renderClientInstallations()
 
     expect(await screen.findByText('Alice Example')).toBeInTheDocument()
-    expect(screen.getByText('Active installations')).toBeInTheDocument()
-    expect(screen.getByText('Total installations')).toBeInTheDocument()
+    for (const [label, count] of [
+      ['Current active users', '30'],
+      ["Today's active users", '45'],
+      ['Total users', '106'],
+    ]) {
+      expect(screen.getByText(label).parentElement).toHaveTextContent(count)
+    }
+    expect(screen.queryByText('Active users')).not.toBeInTheDocument()
+    expect(screen.queryByText('Active installations')).not.toBeInTheDocument()
+    expect(screen.queryByText('Total installations')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText("Yesterday's active users")
+    ).not.toBeInTheDocument()
     expect(screen.getByText('Client-reported LAN IP')).toBeInTheDocument()
     expect(screen.getByText('192.168.1.20')).toBeInTheDocument()
   })
+
+  it('updates user-count labels and number formatting when the language changes', async () => {
+    const instance = createInstance()
+    await instance.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      resources: {
+        en: { translation: { 'Current active users': 'Current active users' } },
+        vi: {
+          translation: { 'Current active users': 'Người dùng đang hoạt động' },
+        },
+      },
+    })
+    vi.mocked(getClientInstallations).mockResolvedValue({
+      ...clientInstallationsResponse,
+      data: {
+        ...clientInstallationsResponse.data,
+        summary: {
+          ...clientInstallationsResponse.data.summary,
+          active_users: 1234,
+        },
+      },
+    })
+    renderClientInstallations(instance)
+    await screen.findByText('Alice Example')
+    expect(
+      screen.getByText('Current active users').parentElement
+    ).toHaveTextContent('1,234')
+
+    await act(() => instance.changeLanguage('vi'))
+
+    expect(
+      screen.getByText('Người dùng đang hoạt động').parentElement
+    ).toHaveTextContent('1.234')
+  })
+
+  it.each([
+    ['enabled', null],
+    ['disabled', 'Disabled'],
+    ['deleted', 'Deleted'],
+  ] as const)(
+    'shows only the applicable account badge for a %s user',
+    async (userStatus, badge) => {
+      vi.mocked(getClientInstallations).mockResolvedValue({
+        ...clientInstallationsResponse,
+        data: {
+          ...clientInstallationsResponse.data,
+          items: [
+            {
+              ...clientInstallationsResponse.data.items[0],
+              user_status: userStatus,
+            },
+          ],
+        },
+      })
+      renderClientInstallations()
+
+      const row = await screen.findByRole('row', { name: /Alice Example/ })
+      expect(within(row).getByText('alice@example.com')).toBeInTheDocument()
+      expect(within(row).queryByText('Enabled')).not.toBeInTheDocument()
+      if (badge) {
+        expect(within(row).getByText(badge)).toBeInTheDocument()
+      }
+      if (badge !== 'Disabled') {
+        expect(within(row).queryByText('Disabled')).not.toBeInTheDocument()
+      }
+      if (badge !== 'Deleted') {
+        expect(within(row).queryByText('Deleted')).not.toBeInTheDocument()
+      }
+    }
+  )
 
   it('uses user, platform, and version filters in the installation query', async () => {
     vi.mocked(getClientInstallations).mockResolvedValue(

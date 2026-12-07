@@ -52,9 +52,27 @@ export function useClientInstallationColumns(): ColumnDef<AionUiClientInstallati
         meta: { mobileTitle: true },
         cell: ({ row }) => (
           <div className='min-w-0'>
-            <TruncatedCell className='font-medium'>
-              {row.original.display_name || row.original.username}
-            </TruncatedCell>
+            <div className='flex min-w-0 items-center gap-1'>
+              <TruncatedCell className='font-medium'>
+                {row.original.display_name || row.original.username}
+              </TruncatedCell>
+              {row.original.user_status === 'disabled' && (
+                <StatusBadge
+                  copyable={false}
+                  label={t('Disabled')}
+                  variant='warning'
+                  className='shrink-0 text-xs'
+                />
+              )}
+              {row.original.user_status === 'deleted' && (
+                <StatusBadge
+                  copyable={false}
+                  label={t('Deleted')}
+                  variant='danger'
+                  className='shrink-0 text-xs'
+                />
+              )}
+            </div>
             <TruncatedCell className='text-muted-foreground text-xs'>
               {row.original.email}
             </TruncatedCell>

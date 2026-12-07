@@ -87,6 +87,7 @@ export type AionUiClientInstallation = {
   platform: AionUiClientPlatform
   lan_ip: string
   user_id: number
+  user_status: 'enabled' | 'disabled' | 'deleted'
   username: string
   email: string
   display_name: string
@@ -106,6 +107,7 @@ export type ClientInstallationListResponse = {
     page_size: number
     summary: {
       active_users: number
+      today_active_users: number
       active_installations: number
       total_users: number
       total_installations: number

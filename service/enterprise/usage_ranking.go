@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	"github.com/QuantumNous/new-api/types"
 )
 
 var ErrInvalidUsageDepartmentHierarchy = errors.New("enterprise usage department hierarchy invalid")
@@ -19,6 +20,7 @@ type UsageDepartmentRankingQuery struct {
 }
 
 type UsageDepartmentRankingItem struct {
+	Cost             *types.UsageCostAmounts
 	DeptId           int
 	DeptName         string
 	ParentId         *int
@@ -32,6 +34,7 @@ type UsageDepartmentRankingItem struct {
 }
 
 type UsageDepartmentRankingResult struct {
+	CostContext      *types.UsageCostContext
 	StructureVersion string
 	DataThrough      int64
 	IsPartial        bool

@@ -92,6 +92,24 @@ export type DepartmentUsageRankingItem = {
   completion_tokens: number
   quota: number
   user_count: number
+  cost_usd?: string | null
+  metered_cost_usd?: string | null
+  subscription_cost_usd?: string | null
+  known_cost_usd?: string
+  cost_status?: 'calculated' | 'estimated' | 'partial' | 'unavailable'
+  cost_reason_codes?: string[]
+}
+
+export type DepartmentCostContext = {
+  id: string
+  as_of: number
+  expires_at: number
+  timezone: string
+  algorithm_version: string
+  coverage_status: string
+  idle_cost_usd?: string
+  unassigned_cost_usd?: string
+  accrued_subscription_cost_usd?: string
 }
 
 export type DepartmentUsageRankingResponse = {
@@ -106,6 +124,7 @@ export type DepartmentUsageRankingResponse = {
   items: DepartmentUsageRankingItem[]
   data_through: number
   is_partial: boolean
+  cost_context?: DepartmentCostContext | null
 }
 
 export type DepartmentUsageRankingBranchStatus =
@@ -129,6 +148,7 @@ export type DepartmentUsageRankingState = {
   isLoading: boolean
   error: Error | null
   notice: string | null
+  costContext?: DepartmentCostContext | null
   bulkStatus: 'idle' | 'running' | 'complete' | 'partial' | 'stopped'
   progress: { completed: number; running: number; failed: number }
   canExpandAll: boolean

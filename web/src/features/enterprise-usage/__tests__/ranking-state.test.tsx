@@ -83,7 +83,12 @@ function deferred<T>() {
 }
 
 function setup(
-  initial = { from: 100, to: 200, enabled: true },
+  initial: {
+    from: number
+    to: number
+    enabled: boolean
+    includeCost?: boolean
+  } = { from: 100, to: 200, enabled: true },
   gcTime?: number,
   strictMode = false
 ) {
@@ -92,7 +97,9 @@ function setup(
   })
   const wrapper = (props: { children: ReactNode }) => {
     const provider = (
-      <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        {props.children}
+      </QueryClientProvider>
     )
     return strictMode ? <StrictMode>{provider}</StrictMode> : provider
   }
@@ -113,6 +120,117 @@ afterEach(() => {
 })
 
 describe('department usage ranking navigation', () => {
+  it('uses the root cost context for every branch and gets a new context on refresh', async () => {
+    let contexts = 0
+    const requests: {
+      parent_id?: number
+      cost_context_id?: string
+      include_cost?: boolean
+    }[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const params = config?.params as (typeof requests)[number]
+      requests.push(params)
+      const id =
+        params.parent_id === undefined
+          ? `ctx-${++contexts}`
+          : params.cost_context_id
+      const data = response(
+        params.parent_id ?? null,
+        params.parent_id ? [department(2, 1)] : [department(1, null, true)]
+      )
+      return {
+        data: {
+          success: true,
+          data: {
+            ...data,
+            items: data.items.map((item) => ({
+              ...item,
+              cost_usd: '1.000000',
+              cost_status: 'estimated',
+            })),
+            cost_context: {
+              id,
+              as_of: 200,
+              expires_at: 500,
+              timezone: 'Asia/Shanghai',
+              algorithm_version: 'daily-resource-quota-v1',
+              coverage_status: 'unverified',
+            },
+          },
+        },
+      }
+    })
+    const hook = setup({ from: 100, to: 200, enabled: true, includeCost: true })
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(1))
+    act(() => hook.result.current.toggle(1))
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    expect(requests[1]).toMatchObject({
+      include_cost: true,
+      cost_context_id: 'ctx-1',
+      parent_id: 1,
+    })
+    await act(async () => hook.result.current.refresh())
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    expect(hook.result.current.costContext?.id).toBe('ctx-2')
+    expect(requests.at(-1)?.cost_context_id).toBe('ctx-2')
+    hook.client.clear()
+  })
+
+  it('renews an expired cost context once and restores the expanded branch', async () => {
+    let contexts = 0
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const params = config?.params as {
+        parent_id?: number
+        cost_context_id?: string
+      }
+      if (params.cost_context_id === 'ctx-1') {
+        return {
+          data: {
+            success: false,
+            code: 'COST_CONTEXT_EXPIRED',
+            message: 'Expired',
+          },
+        }
+      }
+      const id =
+        params.parent_id === undefined
+          ? `ctx-${++contexts}`
+          : params.cost_context_id
+      const data = response(
+        params.parent_id ?? null,
+        params.parent_id ? [department(2, 1)] : [department(1, null, true)]
+      )
+      return {
+        data: {
+          success: true,
+          data: {
+            ...data,
+            items: data.items.map((item) => ({
+              ...item,
+              cost_usd: '0.000000',
+              cost_status: 'estimated',
+            })),
+            cost_context: {
+              id,
+              as_of: 200,
+              expires_at: 500,
+              timezone: 'Asia/Shanghai',
+              algorithm_version: 'daily-resource-quota-v1',
+              coverage_status: 'unverified',
+            },
+          },
+        },
+      }
+    })
+    const hook = setup({ from: 100, to: 200, enabled: true, includeCost: true })
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(1))
+    act(() => hook.result.current.toggle(1))
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    expect(contexts).toBe(2)
+    expect(hook.result.current.costContext?.id).toBe('ctx-2')
+    expect(hook.result.current.error).toBeNull()
+    hook.client.clear()
+  })
   it('reentering after a canceled first mount loads without a manual retry', async () => {
     const firstRequest = deferred<void>()
     const adapter = vi.fn<AxiosAdapter>(async (config) => {
@@ -168,7 +286,9 @@ describe('department usage ranking navigation', () => {
       parentId: 1,
       signal: firstController.signal,
     })
-    const canceled = expect(first).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    const canceled = expect(first).rejects.toMatchObject({
+      code: 'ERR_CANCELED',
+    })
     await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1))
 
     firstController.abort()
@@ -644,8 +764,8 @@ describe('department usage ranking navigation', () => {
     let failed = false
     vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
       const parent = (config?.params as { parent_id?: number })?.parent_id
-      if (parent === undefined)
-        {return {
+      if (parent === undefined) {
+        return {
           data: {
             success: true,
             data: response(null, [
@@ -653,7 +773,8 @@ describe('department usage ranking navigation', () => {
               department(2, null, true),
             ]),
           },
-        }}
+        }
+      }
       if (parent === 2) return sibling.promise
       if (parent === 1 && !failed) {
         failed = true
@@ -693,13 +814,14 @@ describe('department usage ranking navigation', () => {
     const parents: number[] = []
     vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
       const parent = (config?.params as { parent_id?: number })?.parent_id
-      if (parent === undefined)
-        {return {
+      if (parent === undefined) {
+        return {
           data: {
             success: true,
             data: response(null, [department(1, null, true)]),
           },
-        }}
+        }
+      }
       parents.push(parent)
       if (refresh && parent === 1) throw new Error('Refresh unavailable')
       const items = parent === 1 ? [department(2, 1, true)] : [department(3, 2)]
@@ -726,13 +848,14 @@ describe('department usage ranking navigation', () => {
     const parents: number[] = []
     vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
       const parent = (config?.params as { parent_id?: number })?.parent_id
-      if (parent === undefined)
-        {return {
+      if (parent === undefined) {
+        return {
           data: {
             success: true,
             data: response(null, [department(1, null, true)]),
           },
-        }}
+        }
+      }
       parents.push(parent)
       let items = parent === 1 ? [department(2, 1, true)] : [department(3, 2)]
       if (empty && parent === 1) items = []

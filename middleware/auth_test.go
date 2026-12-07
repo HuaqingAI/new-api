@@ -410,6 +410,11 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	root := createMiddlewarePATUser(t, "route-rule-root", rootLegacy)
 	require.NoError(t, model.DB.Model(root).Update("role", common.RoleRootUser).Error)
 	rootScoped, _ := createMiddlewareScopedToken(t, root.Id, 0, "option:read")
+	rootBillingRead, rootBillingReadRecord := createMiddlewareScopedToken(t, root.Id, 0, "billing:read")
+	rootBillingWrite, _ := createMiddlewareScopedToken(t, root.Id, 0, "billing:write")
+	adminBillingWrite, _ := createMiddlewareScopedToken(t, admin.Id, 0, "billing:write")
+	usageRead, _ := createMiddlewareScopedToken(t, admin.Id, 0, "enterprise_usage:read")
+	expiredBillingRead, _ := createMiddlewareScopedToken(t, root.Id, time.Now().Unix()-1, "billing:read")
 	member := createMiddlewarePATUser(t, "route-rule-enterprise-member", "")
 	memberBudget, _ := createMiddlewareScopedToken(t, member.Id, 0, "enterprise_budget:read")
 	memberAgent, _ := createMiddlewareScopedToken(t, member.Id, 0, "agent_platform:read")
@@ -434,6 +439,16 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/aionui/client-packages", AdminAuth(), ok)
 	router.POST("/api/aionui/client-packages", AdminAuth(), ok)
 	router.POST("/api/subscription/self/reorder", UserAuth(), ok)
+	router.GET("/api/channel-cost-resources", RootAuth(), ok)
+	router.POST("/api/channel-cost-resources", RootAuth(), ok)
+	router.GET("/api/channel-cost-resources/:resource_id", RootAuth(), ok)
+	router.PUT("/api/channel-cost-resources/:resource_id", RootAuth(), ok)
+	router.PUT("/api/channel-cost-resources/:resource_id/policy", RootAuth(), ok)
+	router.GET("/api/channel-cost-resources/:resource_id/periods", RootAuth(), ok)
+	router.POST("/api/channel-cost-resources/:resource_id/periods", RootAuth(), ok)
+	router.PUT("/api/channel-cost-resources/:resource_id/periods/:period_id", RootAuth(), ok)
+	router.PUT("/api/channel/:id/cost-policy", AdminAuth(), RootAuth(), ok)
+	router.GET("/api/enterprise/usage/department-ranking", UserAuth(), EnterpriseAdmin(), ok)
 
 	for _, test := range []struct {
 		name, path, token, code, reason string
@@ -460,6 +475,23 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "agent scope cannot read client releases", path: "/api/aionui/client-packages", token: agentRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "read scope cannot upload client releases", method: http.MethodPost, path: "/api/aionui/client-packages", token: clientRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "wallet scope can reorder personal subscriptions", method: http.MethodPost, path: "/api/subscription/self/reorder", token: walletWrite, status: http.StatusOK},
+		{name: "root billing read can list cost resources", path: "/api/channel-cost-resources", token: rootBillingRead, status: http.StatusOK},
+		{name: "root billing read can view a cost resource", path: "/api/channel-cost-resources/501", token: rootBillingRead, status: http.StatusOK},
+		{name: "root billing read can view cost periods", path: "/api/channel-cost-resources/501/periods", token: rootBillingRead, status: http.StatusOK},
+		{name: "root billing write can create a cost resource", method: http.MethodPost, path: "/api/channel-cost-resources", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root billing write can update a cost resource", method: http.MethodPut, path: "/api/channel-cost-resources/501", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root billing write can update a renewal rule", method: http.MethodPut, path: "/api/channel-cost-resources/501/policy", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root billing write can create a cost period", method: http.MethodPost, path: "/api/channel-cost-resources/501/periods", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root billing write can revise a cost period", method: http.MethodPut, path: "/api/channel-cost-resources/501/periods/1", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root billing write can change a channel cost binding", method: http.MethodPut, path: "/api/channel/51/cost-policy", token: rootBillingWrite, status: http.StatusOK},
+		{name: "root read scope cannot write a cost binding", method: http.MethodPut, path: "/api/channel/51/cost-policy", token: rootBillingRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "root write scope cannot read cost resources", path: "/api/channel-cost-resources", token: rootBillingWrite, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "unrelated root scope cannot read cost resources", path: "/api/channel-cost-resources", token: rootScoped, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "billing scope cannot elevate an administrator to root", method: http.MethodPut, path: "/api/channel/51/cost-policy", token: adminBillingWrite, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "billing scope cannot create resources without root", method: http.MethodPost, path: "/api/channel-cost-resources", token: adminBillingWrite, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "expired root cost token remains rejected", path: "/api/channel-cost-resources", token: expiredBillingRead, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED", reason: "expired"},
+		{name: "enterprise usage scope can read the department cost ranking", path: "/api/enterprise/usage/department-ranking", token: usageRead, status: http.StatusOK},
+		{name: "enterprise budget scope cannot read the department cost ranking", path: "/api/enterprise/usage/department-ranking", token: enterpriseRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "enterprise account rename requires a browser session", method: http.MethodPut, path: "/api/enterprise/departments/1/members/2/username", token: enterpriseWrite, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "legacy token cannot rename an enterprise account", method: http.MethodPut, path: "/api/enterprise/departments/1/members/2/username", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "DingTalk credentials require a browser session", path: "/api/enterprise/dingtalk/config", token: rootScoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
@@ -494,6 +526,9 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 			}
 		})
 	}
+	_, err = model.DeleteUserAccessToken(root.Id, rootBillingReadRecord.Id)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, "/api/channel-cost-resources", rootBillingRead).Code, "a revoked cost token cannot be replayed")
 
 	// The token grant never widens the account: revoking the Casbin permission
 	// rejects a token that still carries the scope.

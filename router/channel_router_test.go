@@ -4,9 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -58,6 +61,43 @@ func TestChannelStatusRoutesRegisterWithoutConflict(t *testing.T) {
 	require.NotPanics(t, func() {
 		registerChannelRoutes(api)
 	})
+}
+
+func TestChannelRootRoutesAcceptBothPathForms(t *testing.T) {
+	// Register the complete application tree, including relay routes: a small
+	// /channel + /channel-cost-resources tree does not reproduce the failure.
+	engine := newAccessTokenScopeTestEngine(t)
+	require.True(t, engine.RedirectTrailingSlash, "the fix must not depend on disabling global redirects")
+	registered := make(map[string]string)
+	for _, route := range engine.Routes() {
+		registered[route.Method+" "+route.Path] = route.Handler
+	}
+	for _, test := range []struct {
+		method     string
+		permission authz.Permission
+		handler    gin.HandlerFunc
+	}{
+		{http.MethodGet, authz.ChannelRead, controller.GetAllChannels},
+		{http.MethodPost, authz.ChannelSensitiveWrite, controller.AddChannel},
+		{http.MethodPut, authz.ChannelWrite, controller.UpdateChannel},
+	} {
+		for _, suffix := range []string{"", "/"} {
+			t.Run(test.method+" /api/channel"+suffix, func(t *testing.T) {
+				assertChannelRoutePermission(t, test.method, suffix, test.permission, test.handler)
+				path := "/api/channel" + suffix
+				key := test.method + " " + path
+				assert.Equal(t, runtime.FuncForPC(reflect.ValueOf(test.handler).Pointer()).Name(), registered[key], "both forms must dispatch to the same channel controller")
+				rule, ok := middleware.AccessTokenRouteRule(key)
+				require.True(t, ok)
+				assert.Equal(t, "scope", rule.Kind())
+				assert.Equal(t, service.AccessTokenScopeOf(test.permission), rule.Scope())
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, httptest.NewRequest(test.method, path+"?page=1", nil))
+				assert.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
+				assert.Empty(t, response.Header().Get("Location"), "neither form should rely on a redirect")
+			})
+		}
+	}
 }
 
 func assertChannelRoutePermission(t *testing.T, method string, path string, permission authz.Permission, handler any) {

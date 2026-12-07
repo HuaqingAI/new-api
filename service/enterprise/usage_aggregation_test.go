@@ -60,6 +60,237 @@ func newUsageAggregationTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
+	t.Helper()
+	db := newUsageAggregationTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+	oldLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = oldLogConsume })
+	seedUsageTestDepartment(t, db, 1, "Company")
+	seedUsageTestDepartment(t, db, 11, "Engineering")
+	seedUsageTestDepartment(t, db, 12, "Operations")
+	require.NoError(t, db.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12}).Update("parent_id", 1).Error)
+	require.NoError(t, db.Create(&[]entmodel.UserDepartment{
+		{UserId: 101, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive},
+		{UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive},
+	}).Error)
+	from, err := model.ParseCostDate("2026-11-01")
+	require.NoError(t, err)
+	return db, from
+}
+
+func TestUsageCostsShareOneResourceAcrossChannelsAndFreezeTreeExpansion(t *testing.T) {
+	db, from := newUsageCostTestDB(t)
+	to := from + 86400
+	resource := int64(1)
+	require.NoError(t, db.Create(&[]model.SubscriptionCostResource{
+		{ID: 1, Name: "Shared", IdentityFingerprint: "shared", Status: "active"},
+		{ID: 2, Name: "Unused", IdentityFingerprint: "unused", Status: "archived"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.SubscriptionCostPeriod{
+		{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 6_000_000, PaymentStatus: "confirmed", RecordStatus: "active"},
+		{ResourceID: 2, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 2_000_000, PaymentStatus: "confirmed", RecordStatus: "active"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.ChannelCostPolicy{
+		{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
+		{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100},
+		{UserId: 101, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 300, Quota: 300},
+		{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 500_000},
+	}).Error)
+	service := NewUsageAggregationService(db)
+	_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
+	require.NoError(t, err)
+	query := UsageDepartmentRankingQuery{From: from, To: to}
+	root, err := service.GetDepartmentRankingWithCost(query, 999, true, "")
+	require.NoError(t, err)
+	require.Len(t, root.Items, 1)
+	require.NotNil(t, root.Items[0].Cost.CostUSD)
+	assert.Equal(t, "7.000000", *root.Items[0].Cost.CostUSD)
+	assert.Equal(t, "1.000000", *root.Items[0].Cost.MeteredCostUSD)
+	assert.Equal(t, "6.000000", *root.Items[0].Cost.SubscriptionCostUSD)
+	assert.Equal(t, "2.000000", *root.CostContext.IdleCostUSD)
+	assert.Equal(t, "8.000000", *root.CostContext.AccruedSubscriptionCostUSD)
+	assert.Equal(t, "unverified", root.CostContext.CoverageStatus)
+	parent := 1
+	query.ParentId = &parent
+	branch, err := service.GetDepartmentRankingWithCost(query, 999, false, root.CostContext.ID)
+	require.NoError(t, err)
+	require.Len(t, branch.Items, 2)
+	assert.Equal(t, "4.000000", *branch.Items[0].Cost.CostUSD)
+	assert.Equal(t, "3.000000", *branch.Items[1].Cost.CostUSD)
+	assert.Nil(t, branch.CostContext.IdleCostUSD, "ordinary administrators must not receive global resource totals")
+
+	// A late log changes a new report but cannot change an already-expanded
+	// branch's frozen denominator or turn its old root amount inconsistent.
+	require.NoError(t, db.Create(&model.Log{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 500, Quota: 600}).Error)
+	frozen, err := service.GetDepartmentRankingWithCost(query, 999, true, root.CostContext.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "4.000000", *frozen.Items[0].Cost.CostUSD)
+	_, err = service.GetDepartmentRankingWithCost(query, 1000, true, root.CostContext.ID)
+	assert.ErrorIs(t, err, ErrUsageCostContextExpired)
+	query.ParentId = nil
+	refreshed, err := service.GetDepartmentRankingWithCost(query, 999, true, "")
+	require.NoError(t, err)
+	assert.Nil(t, refreshed.Items[0].Cost.CostUSD)
+	assert.Contains(t, refreshed.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
+	assert.Equal(t, "0.000000", refreshed.Items[0].Cost.KnownCostUSD, "mismatching source and department usage cannot produce a verified allocation")
+	require.NoError(t, db.Model(&entmodel.UsageCostQueryContext{}).Where("id = ?", root.CostContext.ID).Update("expires_at", 1).Error)
+	_, err = service.GetDepartmentRankingWithCost(query, 999, true, root.CostContext.ID)
+	assert.ErrorIs(t, err, ErrUsageCostContextExpired)
+}
+
+func TestUsageCostsUseDailyHistoricalBindingsAndMemberships(t *testing.T) {
+	db, from := newUsageCostTestDB(t)
+	middle, to := from+86400, from+2*86400
+	first, second := int64(1), int64(2)
+	require.NoError(t, db.Create(&[]model.SubscriptionCostResource{
+		{ID: 1, Name: "First", IdentityFingerprint: "first", Status: "active"},
+		{ID: 2, Name: "Second", IdentityFingerprint: "second", Status: "active"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.SubscriptionCostPeriod{
+		{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 20_000_000, PaymentStatus: "confirmed", RecordStatus: "active"},
+		{ResourceID: 2, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, PaymentStatus: "confirmed", RecordStatus: "active"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.ChannelCostPolicy{
+		{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &first, EffectiveFrom: from, EffectiveTo: &middle, RecordStatus: "active"},
+		{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &second, EffectiveFrom: middle, RecordStatus: "active"},
+		{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &first, EffectiveFrom: from, RecordStatus: "active"},
+	}).Error)
+	require.NoError(t, db.Model(&entmodel.UserDepartment{}).Where("user_id = ?", 101).Update("left_at", middle).Error)
+	require.NoError(t, db.Create(&entmodel.UserDepartment{UserId: 101, DepartmentId: 12, JoinedAt: middle, Status: constant.EnterpriseMembershipStatusActive}).Error)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: middle + 100, Quota: 100},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: middle + 200, Quota: 900},
+	}).Error)
+	service := NewUsageAggregationService(db)
+	for _, day := range []int64{from, middle} {
+		_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: day, WindowEnd: day + 86400})
+		require.NoError(t, err)
+	}
+	parent := 1
+	report, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to, ParentId: &parent}, 999, true, "")
+	require.NoError(t, err)
+	byID := make(map[int]string)
+	for _, item := range report.Items {
+		require.NotNil(t, item.Cost.CostUSD)
+		byID[item.DeptId] = *item.Cost.CostUSD
+	}
+	assert.Equal(t, "10.000000", byID[11])
+	assert.Equal(t, "15.000000", byID[12])
+	assert.Equal(t, "5.000000", *report.CostContext.IdleCostUSD)
+	assert.Equal(t, "30.000000", *report.CostContext.AccruedSubscriptionCostUSD)
+}
+
+func TestUsageCostsMarkWholeSharedPoolUnknownForUnsupportedTasks(t *testing.T) {
+	db, from := newUsageCostTestDB(t)
+	to := from + 86400
+	resource := int64(1)
+	require.NoError(t, db.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "shared", Status: "active"}).Error)
+	require.NoError(t, db.Create(&model.SubscriptionCostPeriod{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 6_000_000, PaymentStatus: "confirmed", RecordStatus: "active"}).Error)
+	require.NoError(t, db.Create(&[]model.ChannelCostPolicy{
+		{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
+		{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"is_task":true}`},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 300, Quota: 100, Other: `{"is_task":true}`},
+	}).Error)
+	service := NewUsageAggregationService(db)
+	_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
+	require.NoError(t, err)
+	parent := 1
+	report, err := service.GetDepartmentRankingWithCost(UsageDepartmentRankingQuery{From: from, To: to, ParentId: &parent}, 999, true, "")
+	require.NoError(t, err)
+	require.Len(t, report.Items, 2)
+	for _, item := range report.Items {
+		assert.Nil(t, item.Cost.CostUSD)
+		assert.Equal(t, "partial", item.Cost.CostStatus)
+		assert.Contains(t, item.Cost.CostReasonCodes, "RESOURCE_DENOMINATOR_INCOMPLETE")
+	}
+}
+
+func TestUsageCostsPreservePartialDayRoundingAndSourceBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		amount, alice, bob int64
+		hours              int64
+		secondDepartment   bool
+		changedMembership  bool
+		missingPeriod      bool
+		disabledLogging    bool
+		want               [3]string // company, Engineering, Operations; empty means unknown
+		idle               string
+	}{
+		{name: "half day accrues half the fee", amount: 10_000_000, alice: 20, bob: 80, hours: 12, want: [3]string{"5.000000", "1.000000", "4.000000"}, idle: "0.000000"},
+		{name: "multiple departments split rather than duplicate cost", amount: 10_000_000, alice: 20, bob: 80, hours: 24, secondDepartment: true, want: [3]string{"10.000000", "1.000000", "9.000000"}, idle: "0.000000"},
+		{name: "zero weight stays idle despite active users", amount: 10_000_000, hours: 24, want: [3]string{"0.000000", "0.000000", "0.000000"}, idle: "10.000000"},
+		{name: "micro dollar remainder goes to stable user", amount: 1, alice: 1, bob: 1, hours: 24, want: [3]string{"0.000001", "0.000001", "0.000000"}, idle: "0.000000"},
+		{name: "missing period cannot fall back to metered", alice: 20, bob: 80, hours: 24, missingPeriod: true},
+		{name: "historical membership changes invalidate mismatching department columns", amount: 10_000_000, alice: 20, bob: 80, hours: 24, changedMembership: true, want: [3]string{"10.000000", "", ""}},
+		{name: "disabled consumption logging is incomplete", amount: 10_000_000, alice: 20, bob: 80, hours: 24, disabledLogging: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, from := newUsageCostTestDB(t)
+			to, cutoff := from+86400, from+tc.hours*3600
+			resource := int64(1)
+			require.NoError(t, db.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "shared", Status: "active"}).Error)
+			if !tc.missingPeriod {
+				require.NoError(t, db.Create(&model.SubscriptionCostPeriod{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: tc.amount, PaymentStatus: "confirmed", RecordStatus: "active"}).Error)
+			}
+			require.NoError(t, db.Create(&model.ChannelCostPolicy{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"}).Error)
+			if tc.secondDepartment {
+				require.NoError(t, db.Create(&entmodel.UserDepartment{UserId: 101, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive}).Error)
+			}
+			require.NoError(t, db.Create(&[]model.Log{
+				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: int(tc.alice)},
+				{UserId: 102, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: int(tc.bob)},
+			}).Error)
+			service := NewUsageAggregationService(db)
+			_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: cutoff})
+			require.NoError(t, err)
+			if tc.changedMembership {
+				require.NoError(t, db.Model(&entmodel.UserDepartment{}).Where("user_id = ?", 101).Update("department_id", 12).Error)
+			}
+			if tc.disabledLogging {
+				common.LogConsumeEnabled = false
+			}
+			query := UsageDepartmentRankingQuery{From: from, To: to}
+			root, err := service.GetDepartmentRankingWithCost(query, 999, true, "")
+			require.NoError(t, err)
+			parent := 1
+			query.ParentId = &parent
+			branch, err := service.GetDepartmentRankingWithCost(query, 999, true, root.CostContext.ID)
+			require.NoError(t, err)
+			amounts := map[int]*string{1: root.Items[0].Cost.CostUSD}
+			for _, item := range branch.Items {
+				amounts[item.DeptId] = item.Cost.CostUSD
+			}
+			for index, departmentID := range []int{1, 11, 12} {
+				if tc.want[index] == "" {
+					assert.Nil(t, amounts[departmentID], "department %d", departmentID)
+				} else {
+					require.NotNil(t, amounts[departmentID], "department %d", departmentID)
+					assert.Equal(t, tc.want[index], *amounts[departmentID], "department %d", departmentID)
+				}
+			}
+			if tc.idle == "" {
+				assert.Nil(t, root.CostContext.IdleCostUSD)
+			} else {
+				require.NotNil(t, root.CostContext.IdleCostUSD)
+				assert.Equal(t, tc.idle, *root.CostContext.IdleCostUSD)
+			}
+			assert.Equal(t, tc.hours < 24, root.CostContext.IncludesPartialDay)
+		})
+	}
+}
+
 func seedUsageTestUser(t *testing.T, db *gorm.DB, userId int, username string) {
 	t.Helper()
 	require.NoError(t, db.Create(&model.User{

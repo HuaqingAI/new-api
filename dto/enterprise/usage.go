@@ -1,5 +1,7 @@
 package enterprise
 
+import "github.com/QuantumNous/new-api/types"
+
 type DepartmentUsageSummaryQuery struct {
 	TenantId           *int    `form:"tenant_id"`
 	DepartmentId       *int    `form:"department_id,omitempty"`
@@ -38,13 +40,16 @@ type DepartmentUsageOverviewQuery struct {
 }
 
 type DepartmentUsageRankingQuery struct {
-	TenantId *int  `form:"tenant_id"`
-	ParentId *int  `form:"parent_id"`
-	From     int64 `form:"from"`
-	To       int64 `form:"to"`
+	TenantId      *int   `form:"tenant_id"`
+	ParentId      *int   `form:"parent_id"`
+	From          int64  `form:"from"`
+	To            int64  `form:"to"`
+	IncludeCost   bool   `form:"include_cost"`
+	CostContextID string `form:"cost_context_id"`
 }
 
 type DepartmentUsageRankingItem struct {
+	*types.UsageCostAmounts
 	DeptId           int    `json:"dept_id"`
 	DeptName         string `json:"dept_name"`
 	ParentId         *int   `json:"parent_id"`
@@ -58,6 +63,7 @@ type DepartmentUsageRankingItem struct {
 }
 
 type DepartmentUsageRankingResponse struct {
+	CostContext      *types.UsageCostContext      `json:"cost_context,omitempty"`
 	TenantId         int                          `json:"tenant_id"`
 	ParentId         *int                         `json:"parent_id"`
 	From             int64                        `json:"from"`

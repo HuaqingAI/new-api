@@ -79,7 +79,7 @@ import type {
 describe('Enterprise usage overview dashboard', () => {
   test('resolves default and preset-backed time windows into exact query params', () => {
     const now = new Date('2026-05-29T12:00:00.000Z')
-    const current = dayjs(now)
+    const current = dayjs(now).tz('Asia/Shanghai')
 
     const today = resolveEnterpriseUsageRange({}, now)
     assert.equal(today.preset, 'today')
@@ -124,9 +124,10 @@ describe('Enterprise usage overview dashboard', () => {
     assert.equal(custom.customToDate, '2025-05-28')
     assert.equal(
       custom.rangeLabel,
-      `${dayjs(custom.from * 1000).format('YYYY-MM-DD')} ~ ${dayjs(
-        custom.to * 1000
-      )
+      `${dayjs(custom.from * 1000)
+        .tz('Asia/Shanghai')
+        .format('YYYY-MM-DD')} ~ ${dayjs(custom.to * 1000)
+        .tz('Asia/Shanghai')
         .subtract(1, 'second')
         .format('YYYY-MM-DD')}`
     )

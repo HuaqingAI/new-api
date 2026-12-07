@@ -71,6 +71,9 @@ import { Route as AuthenticatedUsageLogsAuditRouteImport } from './routes/_authe
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedWalletIndexRouteImport } from './routes/_authenticated/wallet/index'
 import { Route as PricingModelIdIndexRouteImport } from './routes/pricing/$modelId/index'
+import { Route as AuthenticatedChannelsChannelIdCostRouteImport } from './routes/_authenticated/channels/$channelId/cost'
+import { Route as AuthenticatedChannelsCostResourcesIndexRouteImport } from './routes/_authenticated/channels/cost-resources/index'
+import { Route as AuthenticatedChannelsCostResourcesResourceIdRouteImport } from './routes/_authenticated/channels/cost-resources/$resourceId'
 import { Route as AuthenticatedSystemSettingsAuthIndexRouteImport } from './routes/_authenticated/system-settings/auth/index'
 import { Route as AuthenticatedSystemSettingsAuthSectionRouteImport } from './routes/_authenticated/system-settings/auth/$section'
 import { Route as AuthenticatedSystemSettingsBillingIndexRouteImport } from './routes/_authenticated/system-settings/billing/index'
@@ -429,6 +432,24 @@ const PricingModelIdIndexRoute = PricingModelIdIndexRouteImport.update({
   path: '/pricing/$modelId/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedChannelsChannelIdCostRoute =
+  AuthenticatedChannelsChannelIdCostRouteImport.update({
+    id: '/channels/$channelId/cost',
+    path: '/channels/$channelId/cost',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedChannelsCostResourcesIndexRoute =
+  AuthenticatedChannelsCostResourcesIndexRouteImport.update({
+    id: '/channels/cost-resources/',
+    path: '/channels/cost-resources/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedChannelsCostResourcesResourceIdRoute =
+  AuthenticatedChannelsCostResourcesResourceIdRouteImport.update({
+    id: '/channels/cost-resources/$resourceId',
+    path: '/channels/cost-resources/$resourceId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsAuthIndexRoute =
   AuthenticatedSystemSettingsAuthIndexRouteImport.update({
     id: '/auth/',
@@ -599,6 +620,8 @@ export interface FileRoutesByFullPath {
   '/users/': typeof AuthenticatedUsersIndexRoute
   '/wallet/': typeof AuthenticatedWalletIndexRoute
   '/pricing/$modelId/': typeof PricingModelIdIndexRoute
+  '/channels/$channelId/cost': typeof AuthenticatedChannelsChannelIdCostRoute
+  '/channels/cost-resources/$resourceId': typeof AuthenticatedChannelsCostResourcesResourceIdRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/system-settings/billing/$section': typeof AuthenticatedSystemSettingsBillingSectionRoute
   '/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
@@ -608,6 +631,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/security/$section': typeof AuthenticatedSystemSettingsSecuritySectionRoute
   '/system-settings/site/$section': typeof AuthenticatedSystemSettingsSiteSectionRoute
   '/docs/tutorials/$toolId/$systemId': typeof DocsTutorialsToolIdSystemIdRoute
+  '/channels/cost-resources/': typeof AuthenticatedChannelsCostResourcesIndexRoute
   '/system-settings/auth/': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/system-settings/billing/': typeof AuthenticatedSystemSettingsBillingIndexRoute
   '/system-settings/content/': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -678,6 +702,8 @@ export interface FileRoutesByTo {
   '/users': typeof AuthenticatedUsersIndexRoute
   '/wallet': typeof AuthenticatedWalletIndexRoute
   '/pricing/$modelId': typeof PricingModelIdIndexRoute
+  '/channels/$channelId/cost': typeof AuthenticatedChannelsChannelIdCostRoute
+  '/channels/cost-resources/$resourceId': typeof AuthenticatedChannelsCostResourcesResourceIdRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/system-settings/billing/$section': typeof AuthenticatedSystemSettingsBillingSectionRoute
   '/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
@@ -687,6 +713,7 @@ export interface FileRoutesByTo {
   '/system-settings/security/$section': typeof AuthenticatedSystemSettingsSecuritySectionRoute
   '/system-settings/site/$section': typeof AuthenticatedSystemSettingsSiteSectionRoute
   '/docs/tutorials/$toolId/$systemId': typeof DocsTutorialsToolIdSystemIdRoute
+  '/channels/cost-resources': typeof AuthenticatedChannelsCostResourcesIndexRoute
   '/system-settings/auth': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/system-settings/billing': typeof AuthenticatedSystemSettingsBillingIndexRoute
   '/system-settings/content': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -761,6 +788,8 @@ export interface FileRoutesById {
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
   '/_authenticated/wallet/': typeof AuthenticatedWalletIndexRoute
   '/pricing/$modelId/': typeof PricingModelIdIndexRoute
+  '/_authenticated/channels/$channelId/cost': typeof AuthenticatedChannelsChannelIdCostRoute
+  '/_authenticated/channels/cost-resources/$resourceId': typeof AuthenticatedChannelsCostResourcesResourceIdRoute
   '/_authenticated/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/_authenticated/system-settings/billing/$section': typeof AuthenticatedSystemSettingsBillingSectionRoute
   '/_authenticated/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
@@ -770,6 +799,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/security/$section': typeof AuthenticatedSystemSettingsSecuritySectionRoute
   '/_authenticated/system-settings/site/$section': typeof AuthenticatedSystemSettingsSiteSectionRoute
   '/docs/tutorials/$toolId/$systemId': typeof DocsTutorialsToolIdSystemIdRoute
+  '/_authenticated/channels/cost-resources/': typeof AuthenticatedChannelsCostResourcesIndexRoute
   '/_authenticated/system-settings/auth/': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/_authenticated/system-settings/billing/': typeof AuthenticatedSystemSettingsBillingIndexRoute
   '/_authenticated/system-settings/content/': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -843,6 +873,8 @@ export interface FileRouteTypes {
     | '/users/'
     | '/wallet/'
     | '/pricing/$modelId/'
+    | '/channels/$channelId/cost'
+    | '/channels/cost-resources/$resourceId'
     | '/system-settings/auth/$section'
     | '/system-settings/billing/$section'
     | '/system-settings/content/$section'
@@ -852,6 +884,7 @@ export interface FileRouteTypes {
     | '/system-settings/security/$section'
     | '/system-settings/site/$section'
     | '/docs/tutorials/$toolId/$systemId'
+    | '/channels/cost-resources/'
     | '/system-settings/auth/'
     | '/system-settings/billing/'
     | '/system-settings/content/'
@@ -922,6 +955,8 @@ export interface FileRouteTypes {
     | '/users'
     | '/wallet'
     | '/pricing/$modelId'
+    | '/channels/$channelId/cost'
+    | '/channels/cost-resources/$resourceId'
     | '/system-settings/auth/$section'
     | '/system-settings/billing/$section'
     | '/system-settings/content/$section'
@@ -931,6 +966,7 @@ export interface FileRouteTypes {
     | '/system-settings/security/$section'
     | '/system-settings/site/$section'
     | '/docs/tutorials/$toolId/$systemId'
+    | '/channels/cost-resources'
     | '/system-settings/auth'
     | '/system-settings/billing'
     | '/system-settings/content'
@@ -1004,6 +1040,8 @@ export interface FileRouteTypes {
     | '/_authenticated/users/'
     | '/_authenticated/wallet/'
     | '/pricing/$modelId/'
+    | '/_authenticated/channels/$channelId/cost'
+    | '/_authenticated/channels/cost-resources/$resourceId'
     | '/_authenticated/system-settings/auth/$section'
     | '/_authenticated/system-settings/billing/$section'
     | '/_authenticated/system-settings/content/$section'
@@ -1013,6 +1051,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/security/$section'
     | '/_authenticated/system-settings/site/$section'
     | '/docs/tutorials/$toolId/$systemId'
+    | '/_authenticated/channels/cost-resources/'
     | '/_authenticated/system-settings/auth/'
     | '/_authenticated/system-settings/billing/'
     | '/_authenticated/system-settings/content/'
@@ -1483,6 +1522,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PricingModelIdIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/channels/$channelId/cost': {
+      id: '/_authenticated/channels/$channelId/cost'
+      path: '/channels/$channelId/cost'
+      fullPath: '/channels/$channelId/cost'
+      preLoaderRoute: typeof AuthenticatedChannelsChannelIdCostRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/channels/cost-resources/': {
+      id: '/_authenticated/channels/cost-resources/'
+      path: '/channels/cost-resources'
+      fullPath: '/channels/cost-resources/'
+      preLoaderRoute: typeof AuthenticatedChannelsCostResourcesIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/channels/cost-resources/$resourceId': {
+      id: '/_authenticated/channels/cost-resources/$resourceId'
+      path: '/channels/cost-resources/$resourceId'
+      fullPath: '/channels/cost-resources/$resourceId'
+      preLoaderRoute: typeof AuthenticatedChannelsCostResourcesResourceIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/system-settings/auth/': {
       id: '/_authenticated/system-settings/auth/'
       path: '/auth'
@@ -1736,6 +1796,9 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedUsageLogsIndexRoute: typeof AuthenticatedUsageLogsIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
   AuthenticatedWalletIndexRoute: typeof AuthenticatedWalletIndexRoute
+  AuthenticatedChannelsChannelIdCostRoute: typeof AuthenticatedChannelsChannelIdCostRoute
+  AuthenticatedChannelsCostResourcesResourceIdRoute: typeof AuthenticatedChannelsCostResourcesResourceIdRoute
+  AuthenticatedChannelsCostResourcesIndexRoute: typeof AuthenticatedChannelsCostResourcesIndexRoute
   AuthenticatedOauthPluginKeyCallbackRoute: typeof AuthenticatedOauthPluginKeyCallbackRoute
 }
 
@@ -1787,6 +1850,12 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedUsageLogsIndexRoute: AuthenticatedUsageLogsIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
   AuthenticatedWalletIndexRoute: AuthenticatedWalletIndexRoute,
+  AuthenticatedChannelsChannelIdCostRoute:
+    AuthenticatedChannelsChannelIdCostRoute,
+  AuthenticatedChannelsCostResourcesResourceIdRoute:
+    AuthenticatedChannelsCostResourcesResourceIdRoute,
+  AuthenticatedChannelsCostResourcesIndexRoute:
+    AuthenticatedChannelsCostResourcesIndexRoute,
   AuthenticatedOauthPluginKeyCallbackRoute:
     AuthenticatedOauthPluginKeyCallbackRoute,
 }

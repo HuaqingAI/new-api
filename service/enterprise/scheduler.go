@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 
 	"github.com/bytedance/gopkg/util/gopool"
 )
@@ -74,6 +75,9 @@ func runEnterpriseMaintenanceTasksOnce(ctx context.Context) {
 	}
 	if _, err := RunUsageAggregationTaskOnce(ctx); err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("enterprise usage aggregation task failed: %v", err))
+	}
+	if _, err := model.GeneratePlannedCostPeriods(model.DB.WithContext(ctx), common.GetTimestamp()); err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("subscription cost renewal planning failed: %v", err))
 	}
 	if result, err := NewUsageReportService(nil).RunDueReports(ctx); err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("enterprise usage report task failed: %v", err))

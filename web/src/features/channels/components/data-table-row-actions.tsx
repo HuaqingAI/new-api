@@ -33,6 +33,7 @@ import {
   Trash2,
   RefreshCw,
   Loader2,
+  Calculator,
 } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -354,6 +355,18 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           )}
 
           <DropdownMenuSeparator />
+
+          <DropdownMenuItem
+            onClick={() => {
+              setCurrentRow(channel)
+              setOpen('cost-config')
+            }}
+          >
+            {t('Cost configuration')}
+            <DropdownMenuShortcut>
+              <Calculator size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
 
           {/* Delete */}
           <DropdownMenuItem

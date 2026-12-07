@@ -111,6 +111,7 @@ func Migrate(db *gorm.DB) error {
 		&GovernanceNotificationDelivery{},
 		&UsageSnapshot{},
 		&UsageScopeSnapshot{},
+		&UsageCostQueryContext{},
 		&UsageReportJob{},
 		&DingTalkIdentity{},
 		&DingTalkSyncTask{},

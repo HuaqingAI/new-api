@@ -39,6 +39,8 @@ export function departmentRankingQueryKey(params: {
   tenantId?: number
   parentId?: number
   structureVersion?: string
+  includeCost?: boolean
+  costContextId?: string
 }) {
   const scope = [
     ...enterpriseUsageQueryKey,
@@ -49,9 +51,16 @@ export function departmentRankingQueryKey(params: {
     'subtree',
     'quota',
     'desc',
+    ...(params.includeCost ? ['cost'] : []),
   ] as const
   if (params.parentId === undefined) return [...scope, 'root'] as const
-  return [...scope, 'branch', params.structureVersion, params.parentId] as const
+  return [
+    ...scope,
+    'branch',
+    params.structureVersion,
+    params.parentId,
+    ...(params.costContextId ? [params.costContextId] : []),
+  ] as const
 }
 
 export async function getDepartmentUsageRanking(params: {
@@ -60,6 +69,8 @@ export async function getDepartmentUsageRanking(params: {
   tenantId?: number
   parentId?: number
   signal?: AbortSignal
+  includeCost?: boolean
+  costContextId?: string
 }): Promise<ApiResponse<DepartmentUsageRankingResponse>> {
   const response = await api.get('/api/enterprise/usage/department-ranking', {
     params: {
@@ -67,6 +78,10 @@ export async function getDepartmentUsageRanking(params: {
       from: params.from,
       to: params.to,
       ...(params.parentId === undefined ? {} : { parent_id: params.parentId }),
+      ...(params.includeCost ? { include_cost: true } : {}),
+      ...(params.costContextId
+        ? { cost_context_id: params.costContextId }
+        : {}),
     },
     signal: params.signal,
     // Query keys and the branch queue deduplicate reads within their own

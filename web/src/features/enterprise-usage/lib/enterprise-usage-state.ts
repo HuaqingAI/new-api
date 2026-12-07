@@ -21,7 +21,7 @@ import z from 'zod'
 import { findDepartmentNode } from '@/features/enterprise-organization/lib/tree-utils'
 import type { DepartmentTreeNode } from '@/features/enterprise-organization/types'
 import dayjs from '@/lib/dayjs'
-import { formatDateStr, formatNumber, formatQuota } from '@/lib/format'
+import { formatNumber, formatQuota } from '@/lib/format'
 
 import type {
   DepartmentUsageLogEntryLink,
@@ -183,7 +183,7 @@ export function resolveEnterpriseUsageRange(
   search: EnterpriseUsageSearch,
   now: Date = new Date()
 ): ResolvedEnterpriseUsageRange {
-  const current = dayjs(now)
+  const current = dayjs(now).tz('Asia/Shanghai')
 
   const today = {
     preset: 'today' as const,
@@ -356,28 +356,29 @@ function parseDateInputToUnix(
   dayOffset = 0
 ): number | null {
   if (!value) return null
-  const parsed = dayjs(value)
-  if (!parsed.isValid()) return null
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const parsed = dayjs.tz(value, 'Asia/Shanghai')
+  if (!parsed.isValid() || parsed.format('YYYY-MM-DD') !== value) return null
   const boundary = endOfDay ? parsed.endOf('day') : parsed.startOf('day')
   return boundary.add(dayOffset, 'day').unix()
 }
 
 export function formatDateInputValue(unixSeconds: number): string {
-  return dayjs(unixSeconds * 1000).format('YYYY-MM-DD')
+  return dayjs(unixSeconds * 1000)
+    .tz('Asia/Shanghai')
+    .format('YYYY-MM-DD')
 }
 
 function formatRangeEndInputValue(unixSeconds: number): string {
   return dayjs(unixSeconds * 1000)
+    .tz('Asia/Shanghai')
     .subtract(1, 'day')
     .format('YYYY-MM-DD')
 }
 
 function buildRangeLabel(from: number, to: number): string {
-  return `${formatDateStr(new Date(from * 1000))} ~ ${formatDateStr(
-    new Date(
-      dayjs(to * 1000)
-        .subtract(1, 'second')
-        .valueOf()
-    )
-  )}`
+  return `${dayjs.unix(from).tz('Asia/Shanghai').format('YYYY-MM-DD')} ~ ${dayjs
+    .unix(to - 1)
+    .tz('Asia/Shanghai')
+    .format('YYYY-MM-DD')}`
 }

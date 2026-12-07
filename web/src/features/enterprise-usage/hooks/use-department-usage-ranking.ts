@@ -30,6 +30,7 @@ export function useDepartmentUsageRanking(params: {
   from: number
   to: number
   enabled?: boolean
+  includeCost?: boolean
 }): DepartmentUsageRankingState {
   const client = useQueryClient()
   const tenantId = params.tenantId ?? 0
@@ -39,11 +40,17 @@ export function useDepartmentUsageRanking(params: {
         tenantId,
         from: params.from,
         to: params.to,
+        includeCost: params.includeCost,
       }),
-    [client, tenantId, params.from, params.to]
+    [client, tenantId, params.from, params.to, params.includeCost]
   )
   const root = useQuery({
-    ...departmentRankingOptions({ tenantId, from: params.from, to: params.to }),
+    ...departmentRankingOptions({
+      tenantId,
+      from: params.from,
+      to: params.to,
+      includeCost: params.includeCost,
+    }),
     enabled: params.enabled !== false,
   })
   const snapshot = useSyncExternalStore(
@@ -57,9 +64,15 @@ export function useDepartmentUsageRanking(params: {
       .filter((row) => row.expanded)
       .map((row) => ({
         ...departmentRankingOptions(
-          { tenantId, from: params.from, to: params.to },
+          {
+            tenantId,
+            from: params.from,
+            to: params.to,
+            includeCost: params.includeCost,
+          },
           row.dept_id,
-          root.data?.structure_version
+          root.data?.structure_version,
+          root.data?.cost_context?.id
         ),
         enabled: false,
         notifyOnChangeProps: [] as const,

@@ -43,12 +43,18 @@ type DatePickerProps = {
   selected: Date | undefined
   onSelect: (date: Date | undefined) => void
   placeholder?: string
+  allowFuture?: boolean
+  id?: string
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
 }
 
 export function DatePicker({
   selected,
   onSelect,
   placeholder,
+  allowFuture = false,
+  ...controlProps
 }: DatePickerProps) {
   const { t, i18n } = useTranslation()
   const placeholderText = placeholder ?? t('Pick a date')
@@ -59,6 +65,7 @@ export function DatePicker({
       <PopoverTrigger
         render={
           <Button
+            {...controlProps}
             variant='outline'
             data-empty={!selected}
             className='data-[empty=true]:text-muted-foreground w-[240px] justify-start text-start font-normal'
@@ -76,11 +83,17 @@ export function DatePicker({
         <Calendar
           mode='single'
           captionLayout='dropdown'
+          defaultMonth={allowFuture ? selected : undefined}
+          endMonth={
+            allowFuture
+              ? new Date(new Date().getFullYear() + 10, 11, 31)
+              : undefined
+          }
           selected={selected}
           onSelect={onSelect}
           locale={calendarLocale}
           disabled={(date: Date) =>
-            date > new Date() || date < new Date('1900-01-01')
+            (!allowFuture && date > new Date()) || date < new Date('1900-01-01')
           }
         />
       </PopoverContent>

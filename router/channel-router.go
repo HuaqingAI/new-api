@@ -40,6 +40,17 @@ func joinPaths(absolutePath, relativePath string) string {
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
+	channelRoute.PUT("/:id/cost-policy", middleware.RootAuth(), middleware.DisableCache(), controller.PutChannelCostPolicy)
+
+	costResources := apiRouter.Group("/channel-cost-resources", middleware.RootAuth(), middleware.DisableCache())
+	costResources.GET("", controller.ListCostResources)
+	costResources.POST("", controller.CreateCostResource)
+	costResources.GET("/:resource_id", controller.GetCostResource)
+	costResources.PUT("/:resource_id", controller.UpdateCostResource)
+	costResources.PUT("/:resource_id/policy", controller.UpdateCostResource)
+	costResources.GET("/:resource_id/periods", controller.ListCostPeriods)
+	costResources.POST("/:resource_id/periods", controller.SaveCostPeriod)
+	costResources.PUT("/:resource_id/periods/:period_id", controller.SaveCostPeriod)
 
 	channelRoute.POST("/:id/key",
 		middleware.RootAuth(),
@@ -55,8 +66,12 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 }
 
 var channelPermissionRoutes = []permissionRoute{
+	{method: http.MethodGet, path: "/:id/cost-policy", permission: authz.ChannelRead, handler: controller.GetChannelCostPolicy},
 	{method: http.MethodGet, path: "/priority/order", permission: authz.ChannelRead, handler: controller.GetChannelPriorityOrder},
 	{method: http.MethodPost, path: "/priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderChannelPriority},
+	// Keep both roots explicit: the complete relay tree can suppress Gin's
+	// trailing-slash redirect for /api/channel when prefix routes coexist.
+	{method: http.MethodGet, path: "", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},
 	{method: http.MethodGet, path: "/models", permission: authz.ChannelRead, handler: controller.ChannelListModels},
@@ -69,7 +84,9 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/update_balance", permission: authz.ChannelOperate, handler: controller.UpdateAllChannelsBalance},
 	{method: http.MethodGet, path: "/update_balance/:id", permission: authz.ChannelOperate, handler: controller.UpdateChannelBalance},
 	{method: http.MethodGet, path: "/update_balance/task/:task_id", permission: authz.ChannelOperate, handler: controller.GetChannelBalanceTask},
+	{method: http.MethodPost, path: "", permission: authz.ChannelSensitiveWrite, handler: controller.AddChannel},
 	{method: http.MethodPost, path: "/", permission: authz.ChannelSensitiveWrite, handler: controller.AddChannel},
+	{method: http.MethodPut, path: "", permission: authz.ChannelWrite, handler: controller.UpdateChannel},
 	{method: http.MethodPut, path: "/", permission: authz.ChannelWrite, handler: controller.UpdateChannel},
 	{method: http.MethodPost, path: "/status/batch", permission: authz.ChannelOperate, handler: controller.BatchUpdateChannelStatus},
 	{method: http.MethodPost, path: "/:id/status", permission: authz.ChannelOperate, handler: controller.UpdateChannelStatus},

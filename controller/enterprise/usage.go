@@ -160,14 +160,30 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetDepartmentRanking(entservice.UsageDepartmentRankingQuery{
+	query := entservice.UsageDepartmentRankingQuery{
 		TenantId: tenantId,
 		ParentId: req.ParentId,
 		From:     req.From,
 		To:       req.To,
-	})
+	}
+	if len(req.CostContextID) > 64 || req.CostContextID != "" && !req.IncludeCost {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	service := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context()))
+	var result entservice.UsageDepartmentRankingResult
+	var err error
+	if req.IncludeCost {
+		result, err = service.GetDepartmentRankingWithCost(query, c.GetInt("id"), c.GetInt("role") == common.RoleRootUser, req.CostContextID)
+	} else {
+		result, err = service.GetDepartmentRanking(query)
+	}
 	if err != nil {
 		switch {
+		case errors.Is(err, entservice.ErrUsageCostContextExpired):
+			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_EXPIRED"})
+		case errors.Is(err, entservice.ErrUsageCostQueryLimit), errors.Is(err, model.ErrCostConflict):
+			common.ApiErrorT(c, err.Error())
 		case errors.Is(err, entservice.ErrInvalidUsageSummaryQuery):
 			common.ApiErrorT(c, "Invalid parameters")
 		case errors.Is(err, entservice.ErrDepartmentNotFound):
@@ -182,6 +198,7 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 	items := make([]dtoenterprise.DepartmentUsageRankingItem, 0, len(result.Items))
 	for _, item := range result.Items {
 		items = append(items, dtoenterprise.DepartmentUsageRankingItem{
+			UsageCostAmounts: item.Cost,
 			DeptId:           item.DeptId,
 			DeptName:         item.DeptName,
 			ParentId:         item.ParentId,
@@ -195,6 +212,7 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 		})
 	}
 	common.ApiSuccess(c, dtoenterprise.DepartmentUsageRankingResponse{
+		CostContext:      result.CostContext,
 		TenantId:         tenantId,
 		ParentId:         req.ParentId,
 		From:             req.From,

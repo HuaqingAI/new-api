@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { lazy, Suspense } from 'react'
+
 import { CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG } from '../constants'
 import { useChannels } from './channels-provider'
 import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
@@ -30,11 +32,30 @@ import { TagBatchEditDialog } from './dialogs/tag-batch-edit-dialog'
 import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
 import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
 
+const ChannelCostDrawer = lazy(() =>
+  import('@/features/channel-cost-config/channel-cost-drawer').then(
+    (module) => ({
+      default: module.ChannelCostDrawer,
+    })
+  )
+)
+
 export function ChannelsDialogs() {
   const { open, setOpen, currentRow, upstream } = useChannels()
 
   return (
     <>
+      {open === 'cost-config' && currentRow && (
+        <Suspense fallback={null}>
+          <ChannelCostDrawer
+            key={currentRow.id}
+            channelId={currentRow.id}
+            channelName={currentRow.name}
+            open
+            onOpenChange={(value) => !value && setOpen(null)}
+          />
+        </Suspense>
+      )}
       {open === 'inference-status' &&
         currentRow &&
         [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(currentRow.type) && (

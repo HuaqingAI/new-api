@@ -23,7 +23,10 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  getServerErrorSources,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import { departmentRankingQueryKey, getDepartmentUsageRanking } from '../api'
 import type {
@@ -36,6 +39,7 @@ export type DepartmentUsageRankingScope = {
   tenantId?: number
   from: number
   to: number
+  includeCost?: boolean
 }
 
 type RankingSnapshot = Pick<
@@ -43,6 +47,7 @@ type RankingSnapshot = Pick<
   | 'rows'
   | 'error'
   | 'notice'
+  | 'costContext'
   | 'bulkStatus'
   | 'progress'
   | 'canExpandAll'
@@ -52,6 +57,7 @@ type RankingSnapshot = Pick<
 type BranchRequest = {
   parentId: number
   version: string
+  costContextId?: string
   generation: number
   force: boolean
   promise: Promise<DepartmentUsageRankingResponse>
@@ -68,22 +74,46 @@ type ExpansionTask = {
 }
 
 class RankingStructureChanged extends Error {}
+class RankingCostContextExpired extends Error {}
 
 export function departmentRankingOptions(
   scope: DepartmentUsageRankingScope,
   parentId?: number,
-  structureVersion?: string
+  structureVersion?: string,
+  costContextId?: string
 ) {
   return queryOptions({
     queryKey: departmentRankingQueryKey({
       ...scope,
       parentId,
       structureVersion,
+      costContextId,
     }),
     queryFn: async ({ signal }) => {
-      const response = requireServerSuccess(
-        await getDepartmentUsageRanking({ ...scope, parentId, signal })
-      ).data
+      let response: DepartmentUsageRankingResponse
+      try {
+        response = requireServerSuccess(
+          await getDepartmentUsageRanking({
+            ...scope,
+            parentId,
+            costContextId,
+            signal,
+          })
+        ).data
+      } catch (error) {
+        if (
+          getServerErrorSources(error).some(
+            (source) =>
+              source.code === 'COST_CONTEXT_EXPIRED' ||
+              source.message === 'COST_CONTEXT_EXPIRED' ||
+              source.message_key ===
+                'Cost calculation expired. Refresh the usage ranking.'
+          )
+        ) {
+          throw new RankingCostContextExpired()
+        }
+        throw error
+      }
       const invalid = () =>
         new Error('Invalid department usage ranking response')
       if (
@@ -115,6 +145,30 @@ export function departmentRankingOptions(
           throw invalid()
         }
         ids.add(item.dept_id)
+        if (
+          scope.includeCost &&
+          (!['calculated', 'estimated', 'partial', 'unavailable'].includes(
+            item.cost_status ?? ''
+          ) ||
+            (item.cost_usd !== null &&
+              (typeof item.cost_usd !== 'string' ||
+                !/^\d+\.\d{6}$/.test(item.cost_usd))))
+        ) {
+          throw invalid()
+        }
+      }
+      if (scope.includeCost && response.cost_context) {
+        if (
+          !response.cost_context.id ||
+          response.cost_context.timezone !== 'Asia/Shanghai' ||
+          !Number.isFinite(response.cost_context.as_of) ||
+          !Number.isFinite(response.cost_context.expires_at)
+        ) {
+          throw invalid()
+        }
+        if (costContextId && response.cost_context.id !== costContextId) {
+          throw new RankingCostContextExpired()
+        }
       }
       if (structureVersion && response.structure_version !== structureVersion) {
         throw new RankingStructureChanged()
@@ -138,6 +192,7 @@ export class DepartmentUsageRankingController {
   private enabled = true
   private generation = 0
   private rootVersion: string | undefined
+  private rootCostContextId: string | undefined
   private bulkStatus: RankingSnapshot['bulkStatus'] = 'idle'
   private task: ExpansionTask | null = null
   private error: Error | null = null
@@ -150,6 +205,7 @@ export class DepartmentUsageRankingController {
     private readonly scope: DepartmentUsageRankingScope
   ) {
     this.rootVersion = this.rootData()?.structure_version
+    this.rootCostContextId = this.rootData()?.cost_context?.id
     this.snapshot = this.buildSnapshot()
   }
 
@@ -169,13 +225,19 @@ export class DepartmentUsageRankingController {
   private branchData(parentId: number) {
     if (!this.rootVersion) return undefined
     return this.client.getQueryData(
-      departmentRankingOptions(this.scope, parentId, this.rootVersion).queryKey
+      departmentRankingOptions(
+        this.scope,
+        parentId,
+        this.rootVersion,
+        this.rootCostContextId
+      ).queryKey
     )
   }
 
   acceptRoot = () => {
     const data = this.rootData()
     if (!data) return
+    const contextChanged = this.rootCostContextId !== data.cost_context?.id
     if (this.rootVersion && this.rootVersion !== data.structure_version) {
       this.stopRequests()
       this.expanded.clear()
@@ -184,8 +246,18 @@ export class DepartmentUsageRankingController {
       this.bulkStatus = 'stopped'
       this.notice = 'Department structure changed. Expand departments again.'
     }
+    if (contextChanged) {
+      this.stopRequests()
+      this.removeBranchQueries()
+    }
     this.rootVersion = data.structure_version
+    this.rootCostContextId = data.cost_context?.id
     this.publish()
+    if (contextChanged) {
+      for (const id of this.expanded) {
+        void this.loadBranch(id).catch(() => undefined)
+      }
+    }
   }
 
   setEnabled = (enabled: boolean) => {
@@ -290,13 +362,13 @@ export class DepartmentUsageRankingController {
     this.publish()
   }
 
-  refresh = async () => {
+  refresh = async (recoveringContext = false) => {
     this.stopBulk()
     this.stopRequests()
-    this.recoveries = 0
+    if (!recoveringContext) this.recoveries = 0
     this.error = null
     this.notice = null
-    const generation = this.generation
+    let generation = this.generation
     try {
       await this.client.fetchQuery({
         ...departmentRankingOptions(this.scope),
@@ -304,6 +376,7 @@ export class DepartmentUsageRankingController {
       })
       if (generation !== this.generation || !this.enabled) return
       this.acceptRoot()
+      generation = this.generation
       let parents = (this.rootData()?.items ?? [])
         .filter((item) => this.expanded.has(item.dept_id))
         .map((item) => item.dept_id)
@@ -414,7 +487,8 @@ export class DepartmentUsageRankingController {
     const options = departmentRankingOptions(
       this.scope,
       parentId,
-      this.rootVersion
+      this.rootVersion,
+      this.rootCostContextId
     )
     const state = this.client.getQueryState(options.queryKey)
     if (
@@ -437,6 +511,7 @@ export class DepartmentUsageRankingController {
     const request: BranchRequest = {
       parentId,
       version: this.rootVersion,
+      costContextId: this.rootCostContextId,
       generation: this.generation,
       force,
       promise,
@@ -466,7 +541,8 @@ export class DepartmentUsageRankingController {
         ...departmentRankingOptions(
           this.scope,
           request.parentId,
-          request.version
+          request.version,
+          request.costContextId
         ),
         staleTime: request.force ? 0 : 60_000,
       })
@@ -475,6 +551,18 @@ export class DepartmentUsageRankingController {
       request.resolve(data)
     } catch (error) {
       request.reject(error)
+      if (
+        error instanceof RankingCostContextExpired &&
+        request.generation === this.generation
+      ) {
+        if (this.recoveries++ === 0) void this.refresh(true)
+        else {
+          this.error = new Error(
+            'Cost calculation expired. Refresh the usage ranking.'
+          )
+          this.publish()
+        }
+      }
       if (
         error instanceof RankingStructureChanged &&
         request.generation === this.generation
@@ -505,7 +593,8 @@ export class DepartmentUsageRankingController {
         queryKey: departmentRankingOptions(
           this.scope,
           request.parentId,
-          request.version
+          request.version,
+          request.costContextId
         ).queryKey,
         exact: true,
       })
@@ -575,7 +664,12 @@ export class DepartmentUsageRankingController {
       }
       if (expanded && this.rootVersion) {
         const state = this.client.getQueryState(
-          departmentRankingOptions(this.scope, id, this.rootVersion).queryKey
+          departmentRankingOptions(
+            this.scope,
+            id,
+            this.rootVersion,
+            this.rootCostContextId
+          ).queryKey
         )
         if (this.queued.has(id)) row.branchStatus = 'queued'
         else if (this.running.has(id)) row.branchStatus = 'loading'
@@ -599,6 +693,7 @@ export class DepartmentUsageRankingController {
     return {
       rows,
       error: this.error,
+      costContext: this.rootData()?.cost_context,
       notice: this.notice,
       bulkStatus: this.bulkStatus,
       progress: {

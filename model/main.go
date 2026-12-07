@@ -344,6 +344,9 @@ func migrateDB() error {
 
 	err := DB.AutoMigrate(
 		&Channel{},
+		&SubscriptionCostResource{},
+		&SubscriptionCostPeriod{},
+		&ChannelCostPolicy{},
 		&Token{},
 		&User{},
 		&UserSession{},

@@ -23,7 +23,9 @@ import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatUSDCost } from '@/lib/currency'
 
 import { DepartmentUsageRankingTreeTable } from '../components/DepartmentUsageRankingTreeTable'
 import { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
@@ -35,6 +37,106 @@ import type {
 } from '../types'
 
 const clients: QueryClient[] = []
+
+it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid'])(
+  'formats actual costs in USD for %s without converting missing values into zero',
+  (language) => {
+    const locale = toIntlLocale(language)
+    expect(formatUSDCost('1234.560000', locale)).toMatch(
+      /1[\s\u00a0\u202f,.]?234/
+    )
+    expect(formatUSDCost('0.000000', locale)).toMatch(/0[.,]00/)
+    expect(formatUSDCost('0.000001', locale, 6)).toMatch(/0[.,]000001/)
+    expect(formatUSDCost(null, locale)).toBe('—')
+    expect(formatUSDCost('invalid', locale)).toBe('—')
+  }
+)
+
+it('shows zero cost as money and incomplete costs as dashes without an estimate heading', () => {
+  render(
+    <DepartmentUsageRankingTreeTable
+      ranking={state({
+        rows: [
+          row({ cost_usd: '0.000000', cost_status: 'calculated' }),
+          row({
+            dept_id: 2,
+            dept_name: 'Department 2',
+            cost_usd: null,
+            known_cost_usd: '1.000000',
+            cost_status: 'partial',
+          }),
+          row({
+            dept_id: 3,
+            dept_name: 'Department 3',
+            cost_usd: null,
+            cost_status: 'unavailable',
+          }),
+        ],
+      })}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  const rows = screen.getAllByRole('row')
+  expect(within(rows[1]).getAllByRole('cell')[5]).toHaveTextContent('$0.00')
+  expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent('—')
+  expect(within(rows[2]).getAllByRole('cell')[5]).not.toHaveTextContent('$0.00')
+  expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent(
+    'Incomplete'
+  )
+  expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent('—')
+  expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent(
+    'Incomplete'
+  )
+  expect(
+    screen.queryByText('Estimate', { exact: true })
+  ).not.toBeInTheDocument()
+})
+
+it('keeps estimated costs and their popover reasons without an estimate label in the table', async () => {
+  render(
+    <DepartmentUsageRankingTreeTable
+      ranking={state({
+        rows: [
+          row({
+            cost_usd: '1.000000',
+            cost_status: 'estimated',
+            cost_reason_codes: ['OPEN_DAY'],
+          }),
+          row({
+            dept_id: 2,
+            dept_name: 'Department 2',
+            cost_usd: '2.000000',
+            cost_status: 'estimated',
+            cost_reason_codes: ['PLANNED_SUBSCRIPTION_PERIOD'],
+          }),
+        ],
+      })}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  expect(
+    screen.queryByText('Estimate', { exact: true })
+  ).not.toBeInTheDocument()
+  const headers = screen.getAllByRole('columnheader')
+  const header = headers[5]
+  expect(header).toHaveTextContent(/^Usage cost$/)
+  expect(headers[4]).toHaveTextContent('Quota ↓')
+  expect(headers[6]).toHaveTextContent('Active Usage Users')
+  const rows = screen.getAllByRole('row').slice(1)
+  expect(rows).toHaveLength(2)
+  expect(
+    rows.map((element) => within(element).getAllByRole('cell')[5].textContent)
+  ).toEqual(['$1.00', '$2.00'])
+  const user = userEvent.setup()
+  await user.click(
+    within(rows[0]).getByRole('button', { name: 'Usage cost details' })
+  )
+  const popover = await screen.findByRole('dialog')
+  expect(within(popover).getByText('Estimated cost')).toBeVisible()
+  expect(
+    within(popover).getByText('Current-day costs are estimates.')
+  ).toBeVisible()
+})
 
 function department(
   deptId: number,
@@ -200,7 +302,13 @@ it('opens five levels with the keyboard, preserves server sibling order and keep
     'Department 8',
     'Department 9',
   ])
-  expect(screen.getAllByRole('columnheader')).toHaveLength(7)
+  expect(screen.getAllByRole('columnheader')).toHaveLength(8)
+  expect(
+    screen
+      .getAllByRole('columnheader')
+      .slice(4, 7)
+      .map((header) => header.textContent)
+  ).toEqual(['Quota ↓', 'Usage cost', 'Active Usage Users'])
   const leaf = screen.getByText('Department 5', { exact: true }).closest('tr')
   expect(leaf).not.toBeNull()
   await user.click(
@@ -308,7 +416,7 @@ it('shows distinct root loading, empty, retry and stale-result states', async ()
   expect(failed.refresh).toHaveBeenCalledOnce()
 })
 
-it('renders a failed branch across all seven columns and retries only its parent', async () => {
+it('renders a failed branch across all eight columns and retries only its parent', async () => {
   const user = userEvent.setup()
   const ranking = state({
     rows: [
@@ -326,7 +434,7 @@ it('renders a failed branch across all seven columns and retries only its parent
     />
   )
   const error = screen.getByText('Branch unavailable')
-  expect(error.closest('td')).toHaveAttribute('colspan', '7')
+  expect(error.closest('td')).toHaveAttribute('colspan', '8')
   expect(error.closest('[aria-live]')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(ranking.retry).toHaveBeenCalledExactlyOnceWith(1)
@@ -358,10 +466,10 @@ it('keeps more than twenty zero-usage roots visible and confines a wide table to
   expect(screen.getAllByRole('row')).toHaveLength(26)
   expect(screen.getByText(longName, { exact: true })).toBeVisible()
   const table = screen.getByRole('table')
-  expect(table).toHaveClass('min-w-[1050px]')
+  expect(table).toHaveClass('min-w-[1150px]')
   expect(table.parentElement).toHaveClass('overflow-x-auto')
   const firstRow = screen.getAllByRole('row')[1]
-  expect(within(firstRow).getAllByRole('cell')).toHaveLength(7)
+  expect(within(firstRow).getAllByRole('cell')).toHaveLength(8)
   expect(within(firstRow).getAllByRole('cell', { name: '0' })).toHaveLength(4)
 })
 

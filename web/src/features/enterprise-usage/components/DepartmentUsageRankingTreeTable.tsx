@@ -39,10 +39,13 @@ import {
 import { TableCell, TableRow } from '@/components/ui/table'
 import { DepartmentTreeBulkActions } from '@/features/enterprise-organization/components/DepartmentTreeBulkActions'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatUSDCost } from '@/lib/currency'
+import dayjs from '@/lib/dayjs'
 import { formatNumber, formatQuota } from '@/lib/format'
 
 import type { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
 import type { DepartmentUsageRankingRow } from '../types'
+import { UsageCostCell } from './usage-cost-cell'
 
 export type DepartmentUsageRankingTreeTableProps = {
   ranking: ReturnType<typeof useDepartmentUsageRanking>
@@ -54,16 +57,17 @@ export function DepartmentUsageRankingTreeTable(
 ) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const ranking = props.ranking
   const columns: StaticDataTableColumn<DepartmentUsageRankingRow>[] = [
     { id: 'department', header: t('Department'), className: 'min-w-72' },
     { id: 'requests', header: t('Requests'), className: 'text-right' },
     { id: 'input', header: t('Prompt Tokens'), className: 'text-right' },
     { id: 'output', header: t('Completion Tokens'), className: 'text-right' },
     { id: 'quota', header: <>{t('Quota')} ↓</>, className: 'text-right' },
+    { id: 'cost', header: t('Usage cost'), className: 'text-right' },
     { id: 'users', header: t('Active Usage Users'), className: 'text-right' },
     { id: 'actions', header: t('Actions'), className: 'text-right' },
   ]
-  const ranking = props.ranking
 
   return (
     <Card className='min-w-0 overflow-hidden'>
@@ -90,6 +94,25 @@ export function DepartmentUsageRankingTreeTable(
           />
         </div>
         <DepartmentUsageExpansionStatus ranking={ranking} />
+        {ranking.costContext && ranking.costContext.as_of > 0 && (
+          <p className='text-muted-foreground text-xs'>
+            {t('Costs through {{time}} (Shanghai time)', {
+              time: dayjs
+                .unix(ranking.costContext.as_of)
+                .tz('Asia/Shanghai')
+                .format('YYYY-MM-DD HH:mm'),
+            })}
+          </p>
+        )}
+        {ranking.costContext?.idle_cost_usd !== undefined && (
+          <p className='text-muted-foreground text-xs'>
+            {t('Idle cost')}:{' '}
+            {formatUSDCost(ranking.costContext.idle_cost_usd, locale)}
+            {' · '}
+            {t('Unassigned cost')}:{' '}
+            {formatUSDCost(ranking.costContext.unassigned_cost_usd, locale)}
+          </p>
+        )}
         {ranking.notice ? (
           <p className='text-muted-foreground text-xs' role='status'>
             {t(ranking.notice)}
@@ -121,7 +144,7 @@ export function DepartmentUsageRankingTreeTable(
             columns={columns}
             data={ranking.rows}
             getRowKey={(row) => row.dept_id}
-            tableClassName='min-w-[1050px]'
+            tableClassName='min-w-[1150px]'
             renderRow={(row, index) => (
               <>
                 <TableRow>
@@ -142,6 +165,9 @@ export function DepartmentUsageRankingTreeTable(
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
                     {formatQuota(row.quota)}
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
+                    <UsageCostCell item={row} />
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
                     {formatNumber(row.user_count, locale)}
@@ -267,7 +293,7 @@ function DepartmentUsageBranchStatus(props: {
 
   return (
     <TableRow>
-      <TableCell colSpan={7} className='py-3'>
+      <TableCell colSpan={8} className='py-3'>
         <div
           className='flex items-center gap-3'
           aria-busy={loading || undefined}

@@ -17,19 +17,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { channelsReturnSearchSchema } from '@/features/channel-cost-config/lib/forms'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
 import { channelSchema, type Channel } from '../../types'
-import { ChannelsProvider } from '../channels-provider'
+import { ChannelRowActionsLayoutContext } from '../channel-row-actions-context'
+import { ChannelsProvider, useChannels } from '../channels-provider'
 import { DataTableRowActions } from '../data-table-row-actions'
 
 const originalAuth = useAuthStore.getState().auth
@@ -58,6 +67,84 @@ afterEach(() => {
   useAuthStore.setState({ auth: originalAuth })
   vi.restoreAllMocks()
 })
+
+function CostDrawerSelection() {
+  const channels = useChannels()
+  if (channels.open !== 'cost-config') return null
+  return (
+    <output aria-label='Cost drawer channel'>{channels.currentRow?.id}</output>
+  )
+}
+
+test.each(['table', 'card'] as const)(
+  'opens cost configuration above Delete in %s view without leaving the channel filters',
+  async (layout) => {
+    const channel = channelSchema.parse({
+      id: 45,
+      name: 'DeepSeek official',
+      type: 43,
+      key: '',
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+    })
+    const root = createRootRoute()
+    const channels = createRoute({
+      getParentRoute: () => root,
+      path: '/channels',
+      validateSearch: channelsReturnSearchSchema,
+      component: () => (
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ChannelRowActionsLayoutContext.Provider value={layout}>
+              <DataTableRowActions
+                row={{ original: channel } as Row<Channel>}
+              />
+              <CostDrawerSelection />
+            </ChannelRowActionsLayoutContext.Provider>
+          </TooltipProvider>
+        </ChannelsProvider>
+      ),
+    })
+    const client = new QueryClient()
+    const router = createRouter({
+      routeTree: root.addChildren([channels]),
+      history: createMemoryHistory({
+        initialEntries: [
+          '/channels?model=deepseek-chat&page=3&filter=official',
+        ],
+      }),
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Open menu' }))
+    const items = screen.getAllByRole('menuitem')
+    const names = items.map((item) => item.textContent)
+    expect(names.indexOf('Cost configuration')).toBe(
+      names.indexOf('Delete') - 1
+    )
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Cost configuration' })
+    )
+    expect(
+      await screen.findByLabelText('Cost drawer channel')
+    ).toHaveTextContent('45')
+    expect(router.state.location.pathname).toBe('/channels')
+    expect(router.state.location.search).toMatchObject({
+      model: 'deepseek-chat',
+      page: 3,
+      filter: 'official',
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    client.clear()
+  }
+)
 
 test.each([
   { name: 'a built-in channel', type: 1, plugin: '', shown: true },

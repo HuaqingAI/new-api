@@ -211,6 +211,17 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
 	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
+	// Financial configuration remains RootAuth-guarded; a billing scope never
+	// elevates the token owner's account or grants access to channel secrets.
+	"PUT /api/channel/:id/cost-policy":                                accessTokenScopeRule("billing:write"),
+	"GET /api/channel-cost-resources":                                 accessTokenScopeRule("billing:read"),
+	"POST /api/channel-cost-resources":                                accessTokenScopeRule("billing:write"),
+	"GET /api/channel-cost-resources/:resource_id":                    accessTokenScopeRule("billing:read"),
+	"PUT /api/channel-cost-resources/:resource_id":                    accessTokenScopeRule("billing:write"),
+	"PUT /api/channel-cost-resources/:resource_id/policy":             accessTokenScopeRule("billing:write"),
+	"GET /api/channel-cost-resources/:resource_id/periods":            accessTokenScopeRule("billing:read"),
+	"POST /api/channel-cost-resources/:resource_id/periods":           accessTokenScopeRule("billing:write"),
+	"PUT /api/channel-cost-resources/:resource_id/periods/:period_id": accessTokenScopeRule("billing:write"),
 
 	// router/authz-router.go
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
@@ -367,6 +378,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/enterprise/alerts/rules/:id":                         accessTokenScopeRule("enterprise_governance:write"),
 	"GET /api/enterprise/usage/department-summary":                    accessTokenScopeRule("enterprise_usage:read"),
 	"GET /api/enterprise/usage/department-overview":                   accessTokenScopeRule("enterprise_usage:read"),
+	"GET /api/enterprise/usage/department-ranking":                    accessTokenScopeRule("enterprise_usage:read"),
 	"GET /api/enterprise/usage/department-peers":                      accessTokenScopeRule("enterprise_usage:read"),
 	"GET /api/enterprise/usage/export":                                accessTokenScopeRule("enterprise_usage:read"),
 	"GET /api/enterprise/usage/department-detail":                     accessTokenScopeRule("enterprise_usage:read"),

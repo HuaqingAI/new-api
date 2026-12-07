@@ -105,6 +105,36 @@ export interface CurrencyFormatOptions {
   locale?: Intl.LocalesArgument | undefined
 }
 
+/** Accounting costs always use USD, independently of quota display settings. */
+export function formatUSDCost(
+  amount: string | null | undefined,
+  locale?: Intl.LocalesArgument,
+  fractionDigits = 2
+): string {
+  if (amount == null || !/^\d+(?:\.\d{1,6})?$/.test(amount)) return '—'
+  if (
+    !Number.isInteger(fractionDigits) ||
+    fractionDigits < 0 ||
+    fractionDigits > 6
+  ) {
+    return '—'
+  }
+  const value = Number(amount)
+  if (
+    !Number.isFinite(value) ||
+    !Number.isSafeInteger(Math.round(value * 10 ** fractionDigits))
+  ) {
+    return '—'
+  }
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(value)
+}
+
 type ResolvedCurrencyFormatOptions = Omit<
   Required<CurrencyFormatOptions>,
   'locale'

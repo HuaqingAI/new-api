@@ -316,6 +316,7 @@ export function EnterpriseUsageOverview() {
     to: resolvedRange.to,
     tenantId: search.tenant_id,
     enabled: normalizedSearch.dept_id === undefined,
+    includeCost: true,
   })
   const peersQuery = useDepartmentUsagePeers({
     departmentId: normalizedSearch.dept_id,

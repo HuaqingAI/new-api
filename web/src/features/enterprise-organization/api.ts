@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { QueryClient } from '@tanstack/react-query'
+
 import { api } from '@/lib/api'
 
 import type {
@@ -725,4 +727,17 @@ export async function renameDepartmentMember(
     payload
   )
   return res.data
+}
+
+export async function invalidateGovernanceQueries(
+  queryClient: QueryClient,
+  departmentId: number,
+  tenantId: number
+) {
+  await queryClient.invalidateQueries({
+    queryKey: governanceTimelineQueryKey(departmentId, tenantId),
+  })
+  await queryClient.invalidateQueries({
+    queryKey: governanceNotificationQueryKey(departmentId, tenantId),
+  })
 }

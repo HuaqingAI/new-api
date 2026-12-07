@@ -134,6 +134,7 @@ import {
   governanceNotificationQueryKey,
   governanceTimelineQueryKey,
   getUserDepartments,
+  invalidateGovernanceQueries,
   grantDepartmentOwner,
   quotaRequestQueryKey,
   quotaRequestQueryScopeKey,
@@ -162,6 +163,16 @@ import { DepartmentTree } from './components/DepartmentTree'
 import { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkActions'
 import { useDepartmentTree } from './hooks/use-department-tree'
 import {
+  createRenameUsernameSchema,
+  createBudgetSchema,
+  createAllocationSchema,
+  createDelegationSchema,
+  createQuotaRequestSchema,
+  createBudgetResizeSchema,
+  __testRenderApiMessage,
+  __testRenderUsernameMutationMessage,
+} from './lib/form-schemas'
+import {
   findDepartmentNode,
   getCollapsedDepartmentIds,
   getExpandableDepartmentIds,
@@ -173,6 +184,15 @@ import {
   formatEnterpriseUserPrimary,
   formatEnterpriseUserSecondary,
 } from './lib/user-display'
+import {
+  canManageBudgetLifecycle,
+  normalizeEnterpriseOrganizationSearch,
+  resolveDepartmentMemberSelection,
+  syncAllocationFormDraft,
+  resolveBudgetSelection,
+  type EnterpriseOrganizationSearch,
+  type EnterpriseOrganizationTaskSearch,
+} from './lib/workspace-state'
 import { QuotaAmountDisplay, QuotaAmountInput } from './quota-amount-controls'
 import {
   enterpriseBudgetStatusLabel,
@@ -195,7 +215,6 @@ import type {
   EffectiveDepartmentOwnerItem,
   DepartmentOwnerFactItem,
   DepartmentTreeNode,
-  EnterpriseBudgetErrorData,
   GovernanceNotificationItem,
   GovernanceTimelineItem,
   MembershipStatus,
@@ -206,39 +225,12 @@ import type {
 
 const enterpriseOrganizationRoute = '/_authenticated/enterprise-organization/'
 
-export function canManageBudgetLifecycle(role: number | null | undefined) {
-  return (role ?? 0) >= ROLE.ADMIN
-}
-
 function useCurrentAuthUser() {
   return (
     useAuthStore((state) => state.auth.user) ??
     useAuthStore.getState().auth.user
   )
 }
-
-export const enterpriseOrganizationSearchSchema = z.object({
-  dept_id: z.coerce.number().int().positive().optional().catch(undefined),
-  budget_id: z.coerce.number().int().positive().optional().catch(undefined),
-})
-
-export const enterpriseOrganizationTaskSearchSchema =
-  enterpriseOrganizationSearchSchema.extend({
-    member_user_id: z.coerce
-      .number()
-      .int()
-      .positive()
-      .optional()
-      .catch(undefined),
-  })
-
-export type EnterpriseOrganizationSearch = z.infer<
-  typeof enterpriseOrganizationSearchSchema
->
-
-export type EnterpriseOrganizationTaskSearch = z.infer<
-  typeof enterpriseOrganizationTaskSearchSchema
->
 
 type EnterpriseOrganizationTaskMode =
   | 'budgets'
@@ -247,319 +239,10 @@ type EnterpriseOrganizationTaskMode =
   | 'governance'
   | 'all'
 
-export function normalizeMemberSelection(params: {
-  members: DepartmentMemberItem[]
-  selectedUserId: number | null | undefined
-}) {
-  if (
-    params.selectedUserId != null &&
-    params.members.some((item) => item.user_id === params.selectedUserId)
-  ) {
-    return params.selectedUserId
-  }
-  return null
-}
-
-export function normalizeEnterpriseOrganizationSearch(params: {
-  departments: DepartmentTreeNode[]
-  search: EnterpriseOrganizationSearch
-  treeLoaded?: boolean
-}) {
-  if (!params.treeLoaded) {
-    return params.search
-  }
-
-  if (params.departments.length === 0) {
-    return {
-      ...params.search,
-      dept_id: undefined,
-      budget_id: undefined,
-    }
-  }
-
-  const resolved = resolveDepartmentSelection(
-    params.departments,
-    params.search.dept_id
-  )
-  const normalizedDepartmentId = resolved.normalizedDepartmentId ?? undefined
-  const shouldResetBudget =
-    params.search.dept_id !== normalizedDepartmentId ||
-    normalizedDepartmentId == null
-
-  return {
-    ...params.search,
-    dept_id: normalizedDepartmentId,
-    budget_id: shouldResetBudget ? undefined : params.search.budget_id,
-  }
-}
-
-export function resolveDepartmentMemberSelection(
-  members: DepartmentMemberItem[],
-  selectedMemberUserId: number | null | undefined
-) {
-  if (
-    selectedMemberUserId != null &&
-    members.some((item) => item.user_id === selectedMemberUserId)
-  ) {
-    return selectedMemberUserId
-  }
-  return null
-}
-
-export function createRenameUsernameSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    new_username: z
-      .string()
-      .trim()
-      .min(3, t('Username must be 3-20 characters'))
-      .max(20, t('Username must be 3-20 characters'))
-      .regex(
-        /^[a-z0-9]+(?:_[a-z0-9]+)*$/,
-        t(
-          'Username can only use lowercase letters, numbers, and single underscores'
-        )
-      ),
-  })
-}
-
-export function syncAllocationFormDraft(params: {
-  current: {
-    tenant_id: number
-    department_id: number
-    department_budget_id: number
-    target_user_id: number
-    committed_quota: number
-    reason: string
-  }
-  departmentId: number
-  selectedBudgetId: number | null
-  selectedMemberUserId: number | null
-  resetMode: 'department-change' | 'budget-change' | 'member-change'
-}) {
-  if (params.resetMode === 'department-change') {
-    return {
-      tenant_id: params.current.tenant_id,
-      department_id: params.departmentId,
-      department_budget_id: 0,
-      target_user_id: 0,
-      committed_quota: 0,
-      reason: '',
-    }
-  }
-
-  return {
-    tenant_id: params.current.tenant_id,
-    department_id: params.departmentId,
-    department_budget_id: params.selectedBudgetId ?? 0,
-    target_user_id: params.selectedMemberUserId ?? 0,
-    committed_quota: 0,
-    reason: '',
-  }
-}
-
 function parsePositiveInt(value: string) {
   const parsed = Number(value)
   if (!Number.isInteger(parsed) || parsed <= 0) return null
   return parsed
-}
-
-export function createBudgetSchema(t: (key: string) => string) {
-  return z
-    .object({
-      tenant_id: z.coerce.number().int().nonnegative(),
-      department_id: z.coerce.number().int().positive(),
-      type: z.enum(['balance', 'subscription']),
-      total_quota: z.coerce.number().int().nonnegative(),
-      cycle_quota: z.coerce.number().int().nonnegative(),
-      cycle_type: z.enum(['daily', 'weekly', 'monthly', 'custom']),
-      cycle_started_at: z.string().trim(),
-      custom_seconds: z.coerce.number().int().nonnegative(),
-      expires_at: z.string().trim(),
-    })
-    .superRefine((value, ctx) => {
-      if (value.type === 'balance' && value.total_quota <= 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['total_quota'],
-          message: t('Balance budget quota must be greater than 0'),
-        })
-      }
-      if (value.type === 'subscription') {
-        if (value.cycle_quota <= 0) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['cycle_quota'],
-            message: t(
-              'Subscription budget cycle quota must be greater than 0'
-            ),
-          })
-        }
-        if (!value.cycle_started_at) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['cycle_started_at'],
-            message: t('Subscription budget cycle start time is required'),
-          })
-        }
-        if (value.cycle_type === 'custom' && value.custom_seconds <= 0) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['custom_seconds'],
-            message: t('Custom cycle must be greater than 0 seconds'),
-          })
-        }
-      }
-    })
-}
-
-export function createAllocationSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    department_id: z.coerce.number().int().positive(),
-    department_budget_id: z.coerce.number().int().positive(),
-    target_user_id: z.coerce.number().int().positive(),
-    committed_quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Allocation quota must be greater than 0'),
-      }),
-    reason: z.string().trim().max(500).default(''),
-  })
-}
-
-export function createDelegationSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    source_department_id: z.coerce.number().int().positive(),
-    source_budget_id: z.coerce.number().int().positive(),
-    target_department_id: z.coerce.number().int().positive(),
-    target_budget_id: z.coerce.number().int().positive(),
-    committed_quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Delegation quota must be greater than 0'),
-      }),
-    reason: z.string().trim().max(500).default(''),
-  })
-}
-
-export function createQuotaRequestSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    department_id: z.coerce.number().int().positive(),
-    department_budget_id: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Choose a target budget pool'),
-      }),
-    budget_mode: z.enum(['department_budget', 'public_budget']),
-    requested_quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Requested quota must be greater than 0'),
-      }),
-    request_reason: z.string().trim().max(500).default(''),
-  })
-}
-
-export function createBudgetResizeSchema(t: (key: string) => string) {
-  return z.object({
-    quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Budget pool capacity must be greater than 0'),
-      }),
-  })
-}
-
-export function createQuotaRequestDecisionSchema(t: (key: string) => string) {
-  return z
-    .object({
-      action: z.enum(['approve', 'reject']),
-      approved_quota: z.coerce.number().int().nonnegative(),
-      approval_reason: z.string().trim().max(500).default(''),
-      rejected_reason: z.string().trim().max(500).default(''),
-    })
-    .superRefine((value, ctx) => {
-      if (value.action === 'approve') {
-        if (value.approved_quota <= 0) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['approved_quota'],
-            message: t('Approved quota must be greater than 0'),
-          })
-        }
-        if (!value.approval_reason) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['approval_reason'],
-            message: t('Approval reason is required'),
-          })
-        }
-      }
-      if (value.action === 'reject' && !value.rejected_reason) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['rejected_reason'],
-          message: t('Rejected requests must include a reject reason'),
-        })
-      }
-    })
-}
-
-export function __testRenderApiMessage(
-  result: { message?: string; data?: unknown } | null | undefined,
-  translator: (key: string) => string
-) {
-  if (!result) return translator('Request failed')
-  const maybeReason =
-    result.data && typeof result.data === 'object' && 'reason' in result.data
-      ? (result.data as EnterpriseBudgetErrorData).reason
-      : undefined
-  if (maybeReason) return translator(maybeReason)
-  if (result.message) return translator(result.message)
-  return translator('Request failed')
-}
-
-export function __testRenderUsernameMutationMessage(
-  result: { message?: string } | null | undefined,
-  translator: (key: string) => string
-) {
-  if (!result?.message) return translator('Request failed')
-  return translator(result.message)
-}
-
-export function resolveEnterpriseOrganizationSelection(
-  nodes: DepartmentTreeNode[],
-  departmentId: number | null | undefined
-) {
-  return resolveDepartmentSelection(nodes, departmentId)
-}
-
-export function resolveBudgetSelection(
-  availableBudgetIds: number[],
-  selectedBudgetId: number | null | undefined,
-  fallbackBudgetId: number | null | undefined
-) {
-  if (
-    selectedBudgetId != null &&
-    availableBudgetIds.includes(selectedBudgetId)
-  ) {
-    return selectedBudgetId
-  }
-  if (
-    fallbackBudgetId != null &&
-    availableBudgetIds.includes(fallbackBudgetId)
-  ) {
-    return fallbackBudgetId
-  }
-  return availableBudgetIds[0] ?? null
 }
 
 function statusVariant(status: MembershipStatus) {
@@ -2057,7 +1740,6 @@ function EnterpriseOrganizationTaskPageContent(props: {
             departmentId={props.currentDepartment.id}
             tenantId={props.currentDepartment.tenant_id ?? 0}
             departmentName={props.currentDepartment.name}
-            members={props.departmentMembers}
           />
           <DepartmentMemberContextCard
             currentDepartment={props.currentDepartment}
@@ -2316,8 +1998,9 @@ export function EnterpriseOrganizationWorkspace(props: {
     queryFn: async () => {
       if (!selectedMember?.user_id) return []
       const result = await getUserDepartments(selectedMember.user_id)
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
     enabled: Boolean(selectedMember?.user_id),
@@ -2345,7 +2028,6 @@ export function EnterpriseOrganizationWorkspace(props: {
         departmentId={props.currentDepartment.id}
         tenantId={props.currentDepartment.tenant_id ?? 0}
         departmentName={props.currentDepartment.name}
-        members={departmentMembers}
       />
       <DepartmentMemberContextCard
         currentDepartment={props.currentDepartment}
@@ -2397,8 +2079,8 @@ export { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkAction
 function DepartmentTreeSkeleton() {
   return (
     <div className='space-y-2 rounded-lg border p-4'>
-      {Array.from({ length: 6 }).map((_, index) => (
-        <Skeleton key={index} className='h-10 w-full' />
+      {['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((id) => (
+        <Skeleton key={id} className='h-10 w-full' />
       ))}
     </div>
   )
@@ -2659,8 +2341,9 @@ export function DepartmentMembersPanel({
     queryKey: departmentMembersQueryKey(departmentId, tenantId),
     queryFn: async () => {
       const result = await getDepartmentMembers(departmentId, tenantId)
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data ?? { items: [], total: 0 }
     },
   })
@@ -2677,8 +2360,9 @@ export function DepartmentMembersPanel({
         keyword: memberSearchKeyword,
         page_size: 8,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Failed to search users'))
+      }
       return result.data?.items ?? []
     },
     enabled: memberSearchKeyword.length >= 2,
@@ -2882,12 +2566,10 @@ export function DepartmentOwnersPanel({
   departmentId,
   tenantId,
   departmentName,
-  members,
 }: {
   departmentId: number
   tenantId: number
   departmentName: string
-  members: DepartmentMemberItem[]
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -2897,8 +2579,9 @@ export function DepartmentOwnersPanel({
     queryKey: departmentOwnersQueryKey(departmentId, tenantId),
     queryFn: async () => {
       const result = await getDepartmentOwners(departmentId, tenantId)
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return (
         result.data ?? {
           facts: [],
@@ -3023,13 +2706,9 @@ export function DepartmentOwnersPanel({
             {t('Local Deny')}
           </Button>
         </div>
-        <DepartmentOwnersEffectiveList
-          owners={data?.effective_owners ?? []}
-          members={members}
-        />
+        <DepartmentOwnersEffectiveList owners={data?.effective_owners ?? []} />
         <DepartmentOwnerFactsTable
           facts={data?.facts ?? []}
-          members={members}
           onRevokeGrant={(userId) => revokeGrantMutation.mutate(userId)}
           onRevokeDeny={(userId) => revokeDenyMutation.mutate(userId)}
         />
@@ -3067,10 +2746,8 @@ function OwnerResolutionBadge({
 
 function DepartmentOwnersEffectiveList({
   owners,
-  members,
 }: {
   owners: EffectiveDepartmentOwnerItem[]
-  members: DepartmentMemberItem[]
 }) {
   const { t } = useTranslation()
 
@@ -3097,9 +2774,7 @@ function DepartmentOwnersEffectiveList({
           key={`${owner.user_id}-${owner.role_fact_id}`}
           className='rounded-lg border p-3'
         >
-          <div className='font-medium'>
-            {formatOwnerUser(owner.user_id, members, t)}
-          </div>
+          <DepartmentOwnerUser user={owner} />
           <div className='mt-2 flex flex-wrap gap-2'>
             <Badge variant='secondary'>
               {ownerSourceLabel(owner.source, t)}
@@ -3118,12 +2793,10 @@ function DepartmentOwnersEffectiveList({
 
 function DepartmentOwnerFactsTable({
   facts,
-  members,
   onRevokeGrant,
   onRevokeDeny,
 }: {
   facts: DepartmentOwnerFactItem[]
-  members: DepartmentMemberItem[]
   onRevokeGrant: (userId: number) => void
   onRevokeDeny: (userId: number) => void
 }) {
@@ -3151,7 +2824,9 @@ function DepartmentOwnerFactsTable({
       <TableBody>
         {facts.map((fact) => (
           <TableRow key={fact.id}>
-            <TableCell>{formatOwnerUser(fact.user_id, members, t)}</TableCell>
+            <TableCell>
+              <DepartmentOwnerUser user={fact} />
+            </TableCell>
             <TableCell>{ownerSourceLabel(fact.source, t)}</TableCell>
             <TableCell>{ownerEffectLabel(fact.effect, t)}</TableCell>
             <TableCell>
@@ -3192,18 +2867,29 @@ function DepartmentOwnerFactsTable({
   )
 }
 
-function formatOwnerUser(
-  userId: number,
-  members: DepartmentMemberItem[],
-  t: (key: string, options?: Record<string, unknown>) => string
-) {
-  const member = members.find((item) => item.user_id === userId)
-  if (!member) return t('User #{{id}}', { id: userId })
-  return formatEnterpriseUserPrimary({
-    displayName: member.display_name,
-    username: member.username,
-    userId,
-  })
+function DepartmentOwnerUser(props: {
+  user: Pick<
+    EffectiveDepartmentOwnerItem,
+    'user_id' | 'username' | 'display_name'
+  >
+}) {
+  const { t } = useTranslation()
+  const identity = {
+    displayName: props.user.display_name,
+    username: props.user.username,
+    userId: props.user.user_id,
+  }
+
+  return (
+    <div className='flex min-w-[160px] flex-col gap-1'>
+      <span className='font-medium'>
+        {formatEnterpriseUserPrimary(identity)}
+      </span>
+      <span className='text-muted-foreground text-xs'>
+        {formatEnterpriseUserSecondary(identity, t)}
+      </span>
+    </div>
+  )
 }
 
 function ownerSourceLabel(source: string, t: (key: string) => string) {
@@ -3434,6 +3120,9 @@ export function DepartmentMemberContextCard({
         }),
         queryClient.invalidateQueries({
           queryKey: userDepartmentsQueryKey(selectedMember.user_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [...enterpriseOrganizationQueryKey, 'department-owners'],
         }),
         queryClient.invalidateQueries({
           queryKey: departmentBudgetQueryKey(
@@ -3716,8 +3405,9 @@ export function DepartmentBudgetPanel({
     queryKey: departmentBudgetQueryKey(departmentId, normalizedTenantId),
     queryFn: async () => {
       const result = await getDepartmentBudget(departmentId, formTenantId)
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.item ?? null
     },
   })
@@ -3733,8 +3423,9 @@ export function DepartmentBudgetPanel({
         departmentId,
         formTenantId || undefined
       )
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return (
         result.data ?? {
           can_submit: false,
@@ -3760,8 +3451,9 @@ export function DepartmentBudgetPanel({
         sort_by: sortBy,
         sort_order: sortOrder,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return (
         result.data ?? {
           items: [],
@@ -3788,8 +3480,9 @@ export function DepartmentBudgetPanel({
         sort_by: sortBy,
         sort_order: sortOrder,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return (
         result.data ?? {
           items: [],
@@ -3830,8 +3523,9 @@ export function DepartmentBudgetPanel({
         effectiveBudgetId,
         formTenantId || undefined
       )
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return (
         result.data ?? {
           budget: null,
@@ -3859,8 +3553,9 @@ export function DepartmentBudgetPanel({
         formTenantId,
         departmentId
       )
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
     enabled: Boolean(effectiveBudgetId),
@@ -3874,8 +3569,9 @@ export function DepartmentBudgetPanel({
         include_pending: true,
         limit: 100,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
   })
@@ -3886,8 +3582,9 @@ export function DepartmentBudgetPanel({
         departmentId,
         formTenantId || undefined
       )
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
   })
@@ -3900,8 +3597,9 @@ export function DepartmentBudgetPanel({
         page: 1,
         page_size: 20,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
   })
@@ -3914,8 +3612,9 @@ export function DepartmentBudgetPanel({
         page: 1,
         page_size: 20,
       })
-      if (!result.success)
+      if (!result.success) {
         throw new Error(result.message || t('Request failed'))
+      }
       return result.data?.items ?? []
     },
   })
@@ -4530,81 +4229,79 @@ export function DepartmentBudgetPanel({
   return (
     <div className='space-y-4'>
       {mode === 'budgets' || mode === 'all' ? (
-        <>
-          <div
-            className={cn(
-              'grid gap-4',
-              canManageCurrentBudgetLifecycle
-                ? 'xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]'
-                : 'xl:grid-cols-1'
-            )}
-          >
-            {canManageCurrentBudgetLifecycle ? (
-              <DepartmentBudgetCreateCard
-                form={form}
-                budgetType={budgetType}
-                cycleType={cycleType}
-                departmentName={departmentName}
-                createPending={createMutation.isPending}
-                onSubmit={(values) => createMutation.mutate(values)}
-              />
-            ) : null}
-            <div className='space-y-4'>
-              <DepartmentBudgetListCard
-                items={budgetListQuery.data?.items ?? []}
-                loading={budgetListQuery.isLoading}
-                selectedBudgetId={effectiveBudgetId}
-                includeDescendants={includeDescendants}
-                scopeDepartmentName={
-                  budgetListQuery.data?.scope_department_name ?? departmentName
+        <div
+          className={cn(
+            'grid gap-4',
+            canManageCurrentBudgetLifecycle
+              ? 'xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]'
+              : 'xl:grid-cols-1'
+          )}
+        >
+          {canManageCurrentBudgetLifecycle ? (
+            <DepartmentBudgetCreateCard
+              form={form}
+              budgetType={budgetType}
+              cycleType={cycleType}
+              departmentName={departmentName}
+              createPending={createMutation.isPending}
+              onSubmit={(values) => createMutation.mutate(values)}
+            />
+          ) : null}
+          <div className='space-y-4'>
+            <DepartmentBudgetListCard
+              items={budgetListQuery.data?.items ?? []}
+              loading={budgetListQuery.isLoading}
+              selectedBudgetId={effectiveBudgetId}
+              includeDescendants={includeDescendants}
+              scopeDepartmentName={
+                budgetListQuery.data?.scope_department_name ?? departmentName
+              }
+              sortBy={sortBy}
+              sortOrder={sortOrder}
+              onIncludeDescendantsChange={setIncludeDescendants}
+              onSelectBudget={onSelectedBudgetIdChange}
+              onSortByChange={setSortBy}
+              onSortOrderChange={setSortOrder}
+            />
+            <DepartmentBudgetOverviewCard
+              item={budgetQuery.data ?? null}
+              selectedBudget={budgetDetailQuery.data?.budget ?? null}
+              thresholds={
+                budgetDetailQuery.data?.thresholds ??
+                budgetListQuery.data?.thresholds ?? {
+                  warning: 80,
+                  critical: 95,
                 }
-                sortBy={sortBy}
-                sortOrder={sortOrder}
-                onIncludeDescendantsChange={setIncludeDescendants}
-                onSelectBudget={onSelectedBudgetIdChange}
-                onSortByChange={setSortBy}
-                onSortOrderChange={setSortOrder}
-              />
-              <DepartmentBudgetOverviewCard
-                item={budgetQuery.data ?? null}
-                selectedBudget={budgetDetailQuery.data?.budget ?? null}
-                thresholds={
-                  budgetDetailQuery.data?.thresholds ??
-                  budgetListQuery.data?.thresholds ?? {
-                    warning: 80,
-                    critical: 95,
-                  }
-                }
-                resizeForm={resizeForm}
-                onPause={
-                  canManageCurrentBudgetLifecycle
-                    ? (budgetId) => pauseBudgetMutation.mutate(budgetId)
-                    : undefined
-                }
-                onResume={
-                  canManageCurrentBudgetLifecycle
-                    ? (budgetId) => resumeBudgetMutation.mutate(budgetId)
-                    : undefined
-                }
-                onResize={
-                  canManageCurrentBudgetLifecycle
-                    ? (values) => resizeBudgetMutation.mutate(values)
-                    : undefined
-                }
-                lifecyclePending={
-                  pauseBudgetMutation.isPending ||
-                  resumeBudgetMutation.isPending ||
-                  resizeBudgetMutation.isPending
-                }
-              />
-              <DepartmentBudgetDetailTable
-                budget={budgetDetailQuery.data?.budget ?? null}
-                wallets={budgetDetailQuery.data?.wallets ?? []}
-                loading={budgetDetailQuery.isLoading}
-              />
-            </div>
+              }
+              resizeForm={resizeForm}
+              onPause={
+                canManageCurrentBudgetLifecycle
+                  ? (budgetId) => pauseBudgetMutation.mutate(budgetId)
+                  : undefined
+              }
+              onResume={
+                canManageCurrentBudgetLifecycle
+                  ? (budgetId) => resumeBudgetMutation.mutate(budgetId)
+                  : undefined
+              }
+              onResize={
+                canManageCurrentBudgetLifecycle
+                  ? (values) => resizeBudgetMutation.mutate(values)
+                  : undefined
+              }
+              lifecyclePending={
+                pauseBudgetMutation.isPending ||
+                resumeBudgetMutation.isPending ||
+                resizeBudgetMutation.isPending
+              }
+            />
+            <DepartmentBudgetDetailTable
+              budget={budgetDetailQuery.data?.budget ?? null}
+              wallets={budgetDetailQuery.data?.wallets ?? []}
+              loading={budgetDetailQuery.isLoading}
+            />
           </div>
-        </>
+        </div>
       ) : null}
       {mode === 'governance' || mode === 'all' ? (
         <GovernanceActivityCard
@@ -5617,19 +5314,6 @@ export function QuotaAllocationTable({
   )
 }
 
-export async function invalidateGovernanceQueries(
-  queryClient: ReturnType<typeof useQueryClient>,
-  departmentId: number,
-  tenantId: number
-) {
-  await queryClient.invalidateQueries({
-    queryKey: governanceTimelineQueryKey(departmentId, tenantId),
-  })
-  await queryClient.invalidateQueries({
-    queryKey: governanceNotificationQueryKey(departmentId, tenantId),
-  })
-}
-
 export function GovernanceActivityCard({
   timelineItems,
   notificationItems,
@@ -6299,6 +5983,14 @@ export function DepartmentBudgetListCard({
   onSortOrderChange: (order: 'asc' | 'desc') => void
 }) {
   const { t } = useTranslation()
+  let sortByLabel = t('Budget Status')
+  if (sortBy === 'usage_ratio') {
+    sortByLabel = t('Usage Ratio')
+  } else if (sortBy === 'remaining') {
+    sortByLabel = t('Remaining Quota')
+  } else if (sortBy === 'type') {
+    sortByLabel = t('Budget Type')
+  }
 
   return (
     <Card>
@@ -6345,15 +6037,7 @@ export function DepartmentBudgetListCard({
               }
             >
               <SelectTrigger>
-                <SelectValue>
-                  {sortBy === 'usage_ratio'
-                    ? t('Usage Ratio')
-                    : sortBy === 'remaining'
-                      ? t('Remaining Quota')
-                      : sortBy === 'type'
-                        ? t('Budget Type')
-                        : t('Budget Status')}
-                </SelectValue>
+                <SelectValue>{sortByLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='usage_ratio'>{t('Usage Ratio')}</SelectItem>
@@ -6386,9 +6070,8 @@ export function DepartmentBudgetListCard({
           </div>
         </div>
 
-        {loading ? (
-          <Skeleton className='h-40 w-full' />
-        ) : items.length === 0 ? (
+        {loading ? <Skeleton className='h-40 w-full' /> : null}
+        {!loading && items.length === 0 ? (
           <Empty className='min-h-[220px] border'>
             <EmptyHeader>
               <EmptyMedia variant='icon'>
@@ -6402,7 +6085,8 @@ export function DepartmentBudgetListCard({
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : (
+        ) : null}
+        {!loading && items.length > 0 ? (
           <Table>
             <TableHeader>
               <TableRow>
@@ -6462,7 +6146,7 @@ export function DepartmentBudgetListCard({
               })}
             </TableBody>
           </Table>
-        )}
+        ) : null}
       </CardContent>
     </Card>
   )

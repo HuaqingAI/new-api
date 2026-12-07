@@ -36,16 +36,10 @@ import {
 import { DepartmentTree } from './components/DepartmentTree'
 import {
   BudgetDelegationTable,
-  __testRenderApiMessage,
-  __testRenderUsernameMutationMessage,
-  createQuotaRequestDecisionSchema,
-  createQuotaRequestSchema,
   DepartmentMemberContextCard,
   DepartmentSummaryCard,
   DepartmentBudgetPanel,
   BudgetDelegationOption,
-  enterpriseOrganizationTaskSearchSchema,
-  enterpriseOrganizationSearchSchema,
   EnterpriseOrganizationContent,
   EnterpriseOrganizationWorkspace,
   DepartmentTreeBulkActions,
@@ -57,17 +51,18 @@ import {
   GovernanceActivityCard,
   QuotaRequestTable,
   QuotaAllocationTable,
-  canManageBudgetLifecycle,
-  createBudgetResizeSchema,
+} from './index'
+import {
+  createRenameUsernameSchema,
   createBudgetSchema,
   createAllocationSchema,
   createDelegationSchema,
-  createRenameUsernameSchema,
-  normalizeEnterpriseOrganizationSearch,
-  resolveDepartmentMemberSelection,
-  resolveBudgetSelection,
-  syncAllocationFormDraft,
-} from './index'
+  createQuotaRequestSchema,
+  createBudgetResizeSchema,
+  createQuotaRequestDecisionSchema,
+  __testRenderApiMessage,
+  __testRenderUsernameMutationMessage,
+} from './lib/form-schemas'
 import {
   getAncestorDepartmentIds,
   getCollapsedDepartmentIds,
@@ -81,6 +76,15 @@ import {
   formatEnterpriseUserPrimary,
   formatEnterpriseUserSecondary,
 } from './lib/user-display'
+import {
+  canManageBudgetLifecycle,
+  enterpriseOrganizationTaskSearchSchema,
+  enterpriseOrganizationSearchSchema,
+  normalizeEnterpriseOrganizationSearch,
+  resolveDepartmentMemberSelection,
+  resolveBudgetSelection,
+  syncAllocationFormDraft,
+} from './lib/workspace-state'
 import {
   convertEnterpriseQuotaInputMode,
   formatEnterpriseQuotaAmount,

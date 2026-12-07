@@ -18,10 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import {
-  EnterpriseOrganizationBudgetsPage,
-  enterpriseOrganizationTaskSearchSchema,
-} from '@/features/enterprise-organization'
+import { EnterpriseOrganizationBudgetsPage } from '@/features/enterprise-organization'
+import { enterpriseOrganizationTaskSearchSchema } from '@/features/enterprise-organization/lib/workspace-state'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute(

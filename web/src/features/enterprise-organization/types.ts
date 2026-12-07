@@ -101,6 +101,8 @@ export type DepartmentOwnerFactItem = {
   id: number
   tenant_id: number
   user_id: number
+  username: string
+  display_name: string
   department_id: number
   role: number
   source: string
@@ -114,6 +116,8 @@ export type DepartmentOwnerFactItem = {
 
 export type EffectiveDepartmentOwnerItem = {
   user_id: number
+  username: string
+  display_name: string
   department_id: number
   source: string
   effect: string

@@ -3,6 +3,7 @@ package enterprise
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -122,7 +123,20 @@ func ListDepartmentOwners(c *gin.Context) {
 		writeDepartmentRoleError(c, err)
 		return
 	}
-	common.ApiSuccess(c, mapDepartmentOwnersResponse(resolution))
+	userIDs := make([]int, 0, len(resolution.Facts)+len(resolution.EffectiveOwners))
+	for _, fact := range resolution.Facts {
+		userIDs = append(userIDs, fact.UserId)
+	}
+	for _, owner := range resolution.EffectiveOwners {
+		userIDs = append(userIDs, owner.UserId)
+	}
+	slices.Sort(userIDs)
+	identities, err := entservice.LoadCurrentUserIdentities(model.DB, slices.Compact(userIDs))
+	if err != nil {
+		writeDepartmentRoleError(c, err)
+		return
+	}
+	common.ApiSuccess(c, mapDepartmentOwnersResponse(resolution, identities))
 }
 
 func GrantDepartmentOwner(c *gin.Context) {
@@ -320,13 +334,15 @@ func mapDepartmentRole(role entmodel.DepartmentRole) dtoenterprise.DepartmentRol
 	}
 }
 
-func mapDepartmentOwnersResponse(resolution entservice.DepartmentOwnerResolution) dtoenterprise.DepartmentOwnersResponse {
+func mapDepartmentOwnersResponse(resolution entservice.DepartmentOwnerResolution, identities map[int]entservice.EnterpriseUserIdentity) dtoenterprise.DepartmentOwnersResponse {
 	facts := make([]dtoenterprise.DepartmentOwnerFactItem, 0, len(resolution.Facts))
 	for _, fact := range resolution.Facts {
 		facts = append(facts, dtoenterprise.DepartmentOwnerFactItem{
 			Id:                        fact.Id,
 			TenantId:                  fact.TenantId,
 			UserId:                    fact.UserId,
+			Username:                  identities[fact.UserId].Username,
+			DisplayName:               identities[fact.UserId].DisplayName,
 			DepartmentId:              fact.DepartmentId,
 			Role:                      fact.Role,
 			Source:                    fact.Source,
@@ -342,6 +358,8 @@ func mapDepartmentOwnersResponse(resolution entservice.DepartmentOwnerResolution
 	for _, owner := range resolution.EffectiveOwners {
 		effectiveOwners = append(effectiveOwners, dtoenterprise.EffectiveDepartmentOwnerItem{
 			UserId:                    owner.UserId,
+			Username:                  identities[owner.UserId].Username,
+			DisplayName:               identities[owner.UserId].DisplayName,
 			DepartmentId:              owner.DepartmentId,
 			Source:                    owner.Source,
 			Effect:                    owner.Effect,

@@ -52,6 +52,11 @@ func loadCurrentUsernames(db *gorm.DB, userIDs []int) (map[int]string, error) {
 	return out, nil
 }
 
+// LoadCurrentUserIdentities returns the current display identity for existing users.
+func LoadCurrentUserIdentities(db *gorm.DB, userIDs []int) (map[int]EnterpriseUserIdentity, error) {
+	return loadCurrentUserIdentities(db, userIDs)
+}
+
 func loadCurrentUserIdentities(db *gorm.DB, userIDs []int) (map[int]EnterpriseUserIdentity, error) {
 	if len(userIDs) == 0 {
 		return map[int]EnterpriseUserIdentity{}, nil

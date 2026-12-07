@@ -201,6 +201,7 @@
 - `POST /api/enterprise/departments/:id/admins`
 - `DELETE /api/enterprise/departments/:id/admins/:user_id`
 - `GET /api/enterprise/departments/:id/owners`
+  - `facts[]` 与 `effective_owners[]` 均返回当前 `username`、`display_name`，包括继承自上级部门且不在当前部门成员列表中的负责人；用户不存在或已删除时两个字段为空，保留 `user_id` 与原有权限解析结果。
 - `POST /api/enterprise/departments/:id/owners/grants`
 - `POST /api/enterprise/departments/:id/owners/denies`
 - `DELETE /api/enterprise/departments/:id/owners/grants/:user_id`

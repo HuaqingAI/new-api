@@ -23,6 +23,8 @@ type DepartmentOwnerFactItem struct {
 	Id                        int    `json:"id"`
 	TenantId                  int    `json:"tenant_id"`
 	UserId                    int    `json:"user_id"`
+	Username                  string `json:"username"`
+	DisplayName               string `json:"display_name"`
 	DepartmentId              int    `json:"department_id"`
 	Role                      int    `json:"role"`
 	Source                    string `json:"source"`
@@ -36,6 +38,8 @@ type DepartmentOwnerFactItem struct {
 
 type EffectiveDepartmentOwnerItem struct {
 	UserId                    int    `json:"user_id"`
+	Username                  string `json:"username"`
+	DisplayName               string `json:"display_name"`
 	DepartmentId              int    `json:"department_id"`
 	Source                    string `json:"source"`
 	Effect                    string `json:"effect"`

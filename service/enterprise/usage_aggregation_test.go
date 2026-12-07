@@ -3,6 +3,7 @@ package enterprise
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,6 +86,42 @@ func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
 	return db, from
 }
 
+func TestUsageCostQueryFailuresReportSpecificReasons(t *testing.T) {
+	for _, count := range []int{0, 1_000_000} {
+		assert.NoError(t, validateUsageCostLogVolume(count))
+	}
+	rowLimit := validateUsageCostLogVolume(1_000_001)
+	require.ErrorIs(t, rowLimit, ErrUsageCostLogRowLimit)
+	var queryError *UsageCostQueryError
+	require.ErrorAs(t, rowLimit, &queryError)
+	assert.Equal(t, "COST_LOG_ROW_LIMIT", queryError.Code)
+	assert.Equal(t, 1_000_000, queryError.Message.Params["limit"])
+	assert.ErrorContains(t, rowLimit, "1000000 consumption records")
+
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, fmt.Errorf("query failed: %w", context.DeadlineExceeded), errors.New("driver interrupted its query")} {
+		failure := usageCostQueryFailure(expired, cause)
+		require.ErrorIs(t, failure, ErrUsageCostQueryTimeout)
+		require.ErrorAs(t, failure, &queryError)
+		assert.Equal(t, "COST_QUERY_TIMEOUT", queryError.Code)
+		assert.Equal(t, 2, queryError.Message.Params["minutes"])
+		assert.NotErrorIs(t, failure, ErrUsageCostLogRowLimit)
+	}
+	assert.NoError(t, usageCostQueryFailure(expired, nil), "expiry after success must not create an error")
+	wrappedLimit := fmt.Errorf("scan rejected: %w", rowLimit)
+	assert.Same(t, wrappedLimit, usageCostQueryFailure(expired, wrappedLimit), "a known volume limit must retain its cause even if the deadline also expires")
+	for _, cause := range []error{model.ErrCostConflict, model.ErrCostInvalid, ErrUsageCostContextExpired, ErrInvalidUsageDepartmentHierarchy} {
+		assert.Same(t, cause, usageCostQueryFailure(expired, cause), "a known business failure must not become a timeout")
+	}
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	assert.ErrorIs(t, usageCostQueryFailure(canceled, context.DeadlineExceeded), context.DeadlineExceeded)
+	assert.NotErrorIs(t, usageCostQueryFailure(canceled, context.DeadlineExceeded), ErrUsageCostQueryTimeout)
+	databaseError := errors.New("query failed independently of the deadline")
+	assert.Same(t, databaseError, usageCostQueryFailure(context.Background(), databaseError))
+}
+
 func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(engine, func(t *testing.T) {
@@ -133,6 +170,43 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 			t.Logf("database=%s version=%s", engine, version)
 			from, err := model.ParseCostDate("2026-11-01")
 			require.NoError(t, err)
+			t.Run("cost query deadline budget", func(t *testing.T) {
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				model.DB, model.LOG_DB = tx, tx
+				t.Cleanup(func() {
+					require.NoError(t, tx.Rollback().Error)
+					model.DB, model.LOG_DB = db, db
+				})
+				seedUsageTestDepartment(t, tx, 1, "Company")
+				require.NoError(t, tx.Create(&model.Option{Key: UsageAggregationWatermarkOptionKey(0), Value: fmt.Sprint(from + 86400)}).Error)
+				var observed time.Time
+				const callback = "test:cost-query-deadline"
+				require.NoError(t, tx.Callback().Query().Before("gorm:query").Register(callback, func(query *gorm.DB) {
+					if query.Statement.Table == "channel_cost_policies" {
+						observed, _ = query.Statement.Context.Deadline()
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, tx.Callback().Query().Remove(callback)) })
+				query := UsageDepartmentRankingQuery{From: from, To: from + 86400}
+				started := time.Now()
+				_, err = NewUsageAggregationService(tx).GetDepartmentRankingWithCost(query, 999, true, "")
+				require.NoError(t, err)
+				require.False(t, observed.IsZero(), "the database calculation must have a deadline")
+				assert.WithinDuration(t, started.Add(2*time.Minute), observed, 3*time.Second, "cost queries receive the requested two-minute budget")
+				caller, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				callerDeadline, _ := caller.Deadline()
+				observed = time.Time{}
+				_, err = NewUsageAggregationService(tx.WithContext(caller)).GetDepartmentRankingWithCost(query, 999, true, "")
+				require.NoError(t, err)
+				assert.Equal(t, callerDeadline, observed, "the calculation must respect a shorter request deadline")
+				expired, expire := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				defer expire()
+				_, err = NewUsageAggregationService(tx.WithContext(expired)).GetDepartmentRankingWithCost(query, 999, true, "")
+				require.ErrorIs(t, err, ErrUsageCostQueryTimeout)
+				assert.NotErrorIs(t, err, ErrUsageCostLogRowLimit)
+			})
 
 			for _, tc := range []struct {
 				name                         string

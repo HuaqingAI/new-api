@@ -42,6 +42,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { formatNumber, formatQuota } from '@/lib/format'
+import {
+  getServerErrorMessage,
+  translateServerText,
+} from '@/lib/server-error-message'
 
 import type { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
 import type { DepartmentUsageRankingRow } from '../types'
@@ -127,7 +131,10 @@ export function DepartmentUsageRankingTreeTable(
           <ErrorState
             className='min-h-0 py-5'
             title={t('Unable to load department usage ranking')}
-            description={t(ranking.error.message)}
+            description={translateServerText(
+              t,
+              getServerErrorMessage(ranking.error)
+            )}
             onRetry={() => void ranking.refresh()}
           />
         ) : null}

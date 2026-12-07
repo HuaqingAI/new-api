@@ -179,7 +179,10 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 		result, err = service.GetDepartmentRanking(query)
 	}
 	if err != nil {
+		var costQueryError *entservice.UsageCostQueryError
 		switch {
+		case errors.As(err, &costQueryError):
+			common.ApiErrorStatus(c, http.StatusOK, costQueryError, gin.H{"code": costQueryError.Code})
 		case errors.Is(err, entservice.ErrUsageCostContextExpired):
 			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_EXPIRED"})
 		case errors.Is(err, entservice.ErrUsageCostQueryLimit), errors.Is(err, model.ErrCostConflict):

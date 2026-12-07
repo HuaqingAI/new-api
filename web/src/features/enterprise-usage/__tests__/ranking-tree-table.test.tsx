@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createInstance } from 'i18next'
+import i18next, { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -224,8 +224,15 @@ function state(
   }
 }
 
-function Fixture(props: { onSelect: (id: number | null) => void }) {
-  const ranking = useDepartmentUsageRanking({ from: 100, to: 200 })
+function Fixture(props: {
+  onSelect: (id: number | null) => void
+  includeCost?: boolean
+}) {
+  const ranking = useDepartmentUsageRanking({
+    from: 100,
+    to: 200,
+    includeCost: props.includeCost,
+  })
   return (
     <DepartmentUsageRankingTreeTable
       ranking={ranking}
@@ -448,6 +455,77 @@ it('shows distinct root loading, empty, retry and stale-result states', async ()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(failed.refresh).toHaveBeenCalledOnce()
 })
+
+it.each([
+  {
+    code: 'COST_QUERY_TIMEOUT',
+    key: 'Cost calculation timed out (maximum wait: {{minutes}} minutes). Select a shorter date range and try again.',
+    params: { minutes: 2 },
+    english:
+      'Cost calculation timed out (maximum wait: 2 minutes). Select a shorter date range and try again.',
+    chinese: '成本计算超时（最长等待 2 分钟）。请缩小日期范围后重试。',
+  },
+  {
+    code: 'COST_LOG_ROW_LIMIT',
+    key: 'The cost query exceeds the limit of {{limit}} consumption records. Select a shorter date range.',
+    params: { limit: 1000000 },
+    english:
+      'The cost query exceeds the limit of 1000000 consumption records. Select a shorter date range.',
+    chinese: '成本查询超过 1000000 条消费明细的上限。请缩小日期范围。',
+  },
+])(
+  'shows the specific $code reason and retranslates its parameters without refetching',
+  async (failure) => {
+    const previousLanguage = i18next.language
+    const previousBundles = new Map<string, unknown>()
+    for (const [language, resources] of Object.entries({ en, zhCN })) {
+      previousBundles.set(
+        language,
+        structuredClone(i18next.getResourceBundle(language, 'translation'))
+      )
+      i18next.removeResourceBundle(language, 'translation')
+      i18next.addResourceBundle(language, 'translation', resources.translation)
+    }
+    await i18next.changeLanguage('en')
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: false,
+        message: failure.english,
+        message_key: failure.key,
+        message_params: failure.params,
+        code: failure.code,
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    clients.push(client)
+    const view = render(
+      <I18nextProvider i18n={i18next}>
+        <QueryClientProvider client={client}>
+          <Fixture onSelect={vi.fn()} includeCost />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    try {
+      expect(await screen.findByText(failure.english)).toBeVisible()
+      await act(() => i18next.changeLanguage('zhCN'))
+      expect(await screen.findByText(failure.chinese)).toBeVisible()
+      expect(screen.queryByText(failure.english)).not.toBeInTheDocument()
+      expect(
+        screen.queryByText(/\{\{(?:minutes|limit)\}\}/)
+      ).not.toBeInTheDocument()
+      expect(get).toHaveBeenCalledTimes(1)
+    } finally {
+      view.unmount()
+      for (const [language, bundle] of previousBundles) {
+        i18next.removeResourceBundle(language, 'translation')
+        if (bundle) i18next.addResourceBundle(language, 'translation', bundle)
+      }
+      await i18next.changeLanguage(previousLanguage)
+    }
+  }
+)
 
 it('renders a failed branch across all eight columns and retries only its parent', async () => {
   const user = userEvent.setup()

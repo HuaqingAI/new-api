@@ -23,10 +23,64 @@ import (
 var ErrUsageCostContextExpired = errors.New("Cost calculation expired. Refresh the usage ranking.")
 var ErrUsageCostQueryLimit = errors.New("The cost query is too large. Select a shorter date range.")
 
+// UsageCostQueryError distinguishes the query safeguards in API responses.
+type UsageCostQueryError struct {
+	Code    string
+	Message *common.Message
+}
+
+func (e *UsageCostQueryError) Error() string { return e.Message.Error() }
+func (e *UsageCostQueryError) Unwrap() error { return e.Message }
+
+var (
+	ErrUsageCostQueryTimeout       = &UsageCostQueryError{Code: "COST_QUERY_TIMEOUT", Message: common.NewMessage("Cost calculation timed out (maximum wait: {{minutes}} minutes). Select a shorter date range and try again.", map[string]any{"minutes": int(usageCostQueryTimeout / time.Minute)})}
+	ErrUsageCostLogRowLimit        = &UsageCostQueryError{Code: "COST_LOG_ROW_LIMIT", Message: common.NewMessage("The cost query exceeds the limit of {{limit}} consumption records. Select a shorter date range.", map[string]any{"limit": usageCostMaxLogRows})}
+	ErrUsageCostDepartmentLimit    = &UsageCostQueryError{Code: "COST_DEPARTMENT_LIMIT", Message: common.NewMessage("The cost query exceeds the limit of {{limit}} departments. Contact the administrator.", map[string]any{"limit": 100_000})}
+	ErrUsageCostPoolLimit          = &UsageCostQueryError{Code: "COST_POOL_LIMIT", Message: common.NewMessage("The cost query exceeds the limit of {{limit}} daily cost pools. Select a shorter date range.", map[string]any{"limit": usageCostMaxPools})}
+	ErrUsageCostDepartmentDayLimit = &UsageCostQueryError{Code: "COST_DEPARTMENT_DAY_LIMIT", Message: common.NewMessage("The cost query exceeds the limit of {{limit}} department-day combinations. Select a shorter date range.", map[string]any{"limit": usageCostMaxDepartmentDays})}
+	ErrUsageCostMembershipLimit    = &UsageCostQueryError{Code: "COST_MEMBERSHIP_LIMIT", Message: common.NewMessage("The cost query exceeds the limit of {{limit}} historical department memberships. Select a shorter date range.", map[string]any{"limit": 100_000})}
+	ErrUsageCostResultSizeLimit    = &UsageCostQueryError{Code: "COST_RESULT_SIZE_LIMIT", Message: common.NewMessage("The cost query result exceeds {{limit}} MiB. Select a shorter date range.", map[string]any{"limit": 16})}
+)
+
 const usageCostContextLifetime = 5 * time.Minute
+const usageCostQueryTimeout = 2 * time.Minute
 const usageCostMaxLogRows = 1_000_000
 const usageCostMaxPools = 100_000
 const usageCostMaxDepartmentDays = 200_000
+
+func validateUsageCostLogVolume(count int) error {
+	if count > usageCostMaxLogRows {
+		return ErrUsageCostLogRowLimit
+	}
+	return nil
+}
+
+func usageCostQueryFailure(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var queryError *UsageCostQueryError
+	if errors.As(err, &queryError) {
+		return err
+	}
+	switch {
+	case errors.Is(err, ErrUsageCostQueryLimit),
+		errors.Is(err, model.ErrCostConflict),
+		errors.Is(err, model.ErrCostInvalid),
+		errors.Is(err, ErrUsageCostContextExpired),
+		errors.Is(err, ErrInvalidUsageSummaryQuery),
+		errors.Is(err, ErrDepartmentNotFound),
+		errors.Is(err, ErrInvalidUsageDepartmentHierarchy):
+		return err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ErrUsageCostQueryTimeout
+	}
+	return err
+}
 
 type usageCostSnapshot struct {
 	Context          types.UsageCostContext
@@ -103,7 +157,8 @@ type usageCostCalculation struct {
 
 // GetDepartmentRankingWithCost keeps the existing hourly usage metrics and
 // freezes all rows, rather than recalculating a denominator for each branch.
-func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepartmentRankingQuery, userID int, isRoot bool, contextID string) (UsageDepartmentRankingResult, error) {
+func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepartmentRankingQuery, userID int, isRoot bool, contextID string) (result UsageDepartmentRankingResult, err error) {
+	defer func() { err = usageCostQueryFailure(s.db.Statement.Context, err) }()
 	from, err := model.ParseCostDate(model.FormatCostDate(query.From))
 	if err != nil || from != query.From {
 		return UsageDepartmentRankingResult{}, ErrInvalidUsageSummaryQuery
@@ -166,7 +221,7 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 		return UsageDepartmentRankingResult{}, err
 	}
 	if len(departments) > 100_000 {
-		return UsageDepartmentRankingResult{}, ErrUsageCostQueryLimit
+		return UsageDepartmentRankingResult{}, ErrUsageCostDepartmentLimit
 	}
 	ids := make([]int, 0)
 	hasChildren := make(map[int]bool)
@@ -203,9 +258,6 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 	calculation := usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
 	if asOf > from {
 		calculation, err = s.calculateUsageCosts(from, asOf, settledBefore, departments)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return UsageDepartmentRankingResult{}, ErrUsageCostQueryLimit
-		}
 		if err != nil {
 			return UsageDepartmentRankingResult{}, err
 		}
@@ -268,7 +320,7 @@ func (s *UsageAggregationService) GetDepartmentRankingWithCost(query UsageDepart
 		return UsageDepartmentRankingResult{}, err
 	}
 	if len(data) > 16<<20 {
-		return UsageDepartmentRankingResult{}, ErrUsageCostQueryLimit
+		return UsageDepartmentRankingResult{}, ErrUsageCostResultSizeLimit
 	}
 	if err := s.db.Create(&entmodel.UsageCostQueryContext{ID: snapshot.Context.ID, UserID: userID, TenantID: query.TenantId, From: from, To: to, ExpiresAt: snapshot.Context.ExpiresAt, Data: string(data)}).Error; err != nil {
 		return UsageDepartmentRankingResult{}, err
@@ -361,10 +413,11 @@ func usageCostAmounts(cost *usageCostDepartment, calculation usageCostCalculatio
 	return result
 }
 
-func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore int64, departments []entmodel.Department) (usageCostCalculation, error) {
-	result := usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
-	ctx, cancel := context.WithTimeout(s.db.Statement.Context, time.Minute)
+func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore int64, departments []entmodel.Department) (result usageCostCalculation, err error) {
+	result = usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
+	ctx, cancel := context.WithTimeout(s.db.Statement.Context, usageCostQueryTimeout)
 	defer cancel()
+	defer func() { err = usageCostQueryFailure(ctx, err) }()
 	db, logDB := s.db.WithContext(ctx), s.logDB.WithContext(ctx)
 	configuration, err := model.LoadCostConfiguration(db, from, asOf)
 	if err != nil {
@@ -394,6 +447,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		result.Departments[department.Id] = &usageCostDepartment{Reasons: make(map[string]struct{})}
 	}
 	for _, department := range departments {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		seen := make(map[int]bool)
 		current := department.Id
 		for {
@@ -419,6 +475,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		resources[resource.ID] = resource
 	}
 	for _, policy := range configuration.Policies {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		policies[policy.ChannelID] = append(policies[policy.ChannelID], policy)
 		// Even an unused subscription binding must report a missing period;
 		// absence of a fee is not a zero-dollar subscription.
@@ -429,10 +488,13 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 			}
 			start := max(from, policy.EffectiveFrom)
 			for day := usageCostDayStart(start, location); day < end; day = time.Unix(day, 0).In(location).AddDate(0, 0, 1).Unix() {
+				if err := ctx.Err(); err != nil {
+					return result, err
+				}
 				key := usageCostPoolKey{Day: day, ResourceID: *policy.SubscriptionResourceID}
 				if pools[key] == nil {
 					if len(pools) >= usageCostMaxPools {
-						return result, ErrUsageCostQueryLimit
+						return result, ErrUsageCostPoolLimit
 					}
 					pools[key] = newUsageCostPool()
 				}
@@ -440,6 +502,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		}
 	}
 	for _, period := range configuration.Periods {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		if period.PeriodEnd <= period.PeriodStart || period.AmountUSDMicros < 0 {
 			result.GlobalIssue = true
 			result.Reasons["INVALID_COST_CONFIGURATION"] = struct{}{}
@@ -448,11 +513,14 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		start := max(from, period.PeriodStart)
 		end := min(asOf, period.PeriodEnd)
 		for day := usageCostDayStart(start, location); day < end; day = time.Unix(day, 0).In(location).AddDate(0, 0, 1).Unix() {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			key := usageCostPoolKey{Day: day, ResourceID: period.ResourceID}
 			pool := pools[key]
 			if pool == nil {
 				if len(pools) >= usageCostMaxPools {
-					return result, ErrUsageCostQueryLimit
+					return result, ErrUsageCostPoolLimit
 				}
 				pool = newUsageCostPool()
 				pools[key] = pool
@@ -523,6 +591,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		return scope
 	}
 	addCost := func(userID, channelID int, createdAt int64, costQuota int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		day := usageCostDayStart(createdAt, location)
 		scope := resolveMembershipScope(userID, createdAt)
 		key := usageCostPoolKey{Day: day, ChannelID: channelID}
@@ -569,7 +640,7 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		pool := pools[key]
 		if pool == nil {
 			if len(pools) >= usageCostMaxPools {
-				return ErrUsageCostQueryLimit
+				return ErrUsageCostPoolLimit
 			}
 			pool = newUsageCostPool()
 			pools[key] = pool
@@ -618,8 +689,11 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 	var taskLogs []usageCostTaskLog
 	for rows.Next() {
 		count++
-		if count > usageCostMaxLogRows {
-			return result, ErrUsageCostQueryLimit
+		if err := validateUsageCostLogVolume(count); err != nil {
+			return result, err
+		}
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
 		var row model.Log
 		if err := logDB.ScanRows(rows, &row); err != nil {
@@ -640,7 +714,7 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 			key := usageCostDepartmentDay{DepartmentID: departmentID, Day: day}
 			if departmentStats[key] == nil {
 				if len(departmentStats) >= usageCostMaxDepartmentDays {
-					return result, ErrUsageCostQueryLimit
+					return result, ErrUsageCostDepartmentDayLimit
 				}
 				departmentStats[key] = &usageCostDayStats{}
 			}
@@ -689,6 +763,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 		return result, model.ErrCostInvalid
 	}
 	for key, pool := range pools {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		if key.ResourceID != 0 {
 			if _, exists := resources[key.ResourceID]; !exists {
 				pool.Reasons["COST_RESOURCE_MISSING"] = struct{}{}
@@ -732,6 +809,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 			continue
 		}
 		for userKey, amount := range users {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			for destinationKey, share := range allocateUsageCostMicros(amount, pool.Destinations[userKey]) {
 				target := pool.Targets[destinationKey]
 				if target.DepartmentID == 0 {
@@ -776,6 +856,9 @@ func (s *UsageAggregationService) calculateUsageCosts(from, asOf, settledBefore 
 	if currentRevision != configuration.Revision || sha256.Sum256(currentMetadata) != fingerprint {
 		return result, model.ErrCostConflict
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	return result, nil
 }
 
@@ -783,7 +866,7 @@ func loadUsageCostMemberships(db *gorm.DB, from, to int64) ([]entmodel.UserDepar
 	var rows []entmodel.UserDepartment
 	err := db.Select("id", "tenant_id", "user_id", "department_id", "status", "joined_at", "left_at").Where("(joined_at = 0 OR joined_at < ?) AND (left_at = 0 OR left_at >= ?)", to, from).Order("id").Limit(100_001).Find(&rows).Error
 	if len(rows) > 100_000 {
-		return nil, ErrUsageCostQueryLimit
+		return nil, ErrUsageCostMembershipLimit
 	}
 	return rows, err
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +16,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestCostFactSourceIdentitySurvivesCredentialRotation(t *testing.T) {
@@ -586,6 +582,13 @@ func TestCostFactsNeverReadLegacyDatasetAsFundingFacts(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, legacy.ID, current.ID)
 	assert.NotEqual(t, legacy.FactVersion, current.FactVersion)
+	require.NoError(t, db.Model(&current).Update("paused", true).Error)
+	result, err := s.runCostFactsTask(context.Background(), nil, "preserve-legacy-test")
+	require.NoError(t, err)
+	assert.True(t, result.Paused)
+	var legacyWindows int64
+	require.NoError(t, db.Model(&entmodel.CostFactWindow{}).Where("dataset_id = ?", legacy.ID).Count(&legacyWindows).Error)
+	assert.Equal(t, int64(1), legacyWindows, "v2 background maintenance must not delete legacy windows")
 }
 
 func TestCostFundingEvidenceDoesNotGuessThroughConflicts(t *testing.T) {
@@ -626,155 +629,6 @@ func TestCostFundingEvidenceDoesNotGuessThroughConflicts(t *testing.T) {
 			require.Len(t, resolved, 1)
 			assert.Equal(t, tc.status, resolved[0].AttributionStatus)
 			assert.Equal(t, tc.owner, resolved[0].CostOwnerDepartmentID)
-		})
-	}
-}
-
-type costFactCleanupSnapshot struct {
-	Datasets []entmodel.CostFactDataset
-	Plans    []entmodel.CostFactPlan
-	Windows  []entmodel.CostFactWindow
-	Facts    []entmodel.CostHourFact
-	Refs     []entmodel.CostHourTaskRef
-	Events   []entmodel.CostFactSourceEvent
-}
-
-func loadCostFactCleanupSnapshot(t *testing.T, db *gorm.DB, datasetID int64) costFactCleanupSnapshot {
-	t.Helper()
-	var snapshot costFactCleanupSnapshot
-	require.NoError(t, db.Where("id = ?", datasetID).Find(&snapshot.Datasets).Error)
-	for _, destination := range []any{&snapshot.Plans, &snapshot.Windows, &snapshot.Facts, &snapshot.Refs, &snapshot.Events} {
-		require.NoError(t, db.Where("dataset_id = ?", datasetID).Order("id").Find(destination).Error)
-	}
-	return snapshot
-}
-
-func seedCostFactCleanupDataset(t *testing.T, db *gorm.DB, sourceID, version string, windows int) entmodel.CostFactDataset {
-	t.Helper()
-	const from = int64(1793462400)
-	dataset := entmodel.CostFactDataset{SourceStoreID: sourceID, FactVersion: version, State: "active", BootstrapFrom: from, BootstrapTo: from + int64(windows)*3600, LiveStart: from + int64(windows)*3600, CoverageRevision: 17, MetadataRevision: 4}
-	require.NoError(t, db.Create(&dataset).Error)
-	for i := range windows {
-		hour := from + int64(i)*3600
-		require.NoError(t, db.Create(&entmodel.CostFactWindow{DatasetID: dataset.ID, HourStart: hour, HourEnd: hour + 3600, State: "ready", SourceStatus: "source_archived", ActiveGeneration: "preserved-generation", RawRequestCount: "1", RawQuota: "23456", RawPromptTokens: "100", RawCompletionTokens: "20"}).Error)
-	}
-	require.NoError(t, db.Create(&entmodel.CostFactPlan{DatasetID: dataset.ID, Kind: "bootstrap", State: "completed", From: from, To: dataset.BootstrapTo, TotalHours: int64(windows), ReadyHours: int64(windows)}).Error)
-	require.NoError(t, db.Create(&entmodel.CostHourFact{DatasetID: dataset.ID, HourStart: from, Generation: "preserved-generation", BucketKey: "preserved-bucket", UserID: 101, ChannelID: 7, SegmentFrom: from, SegmentTo: from + 3600, DirectDepartmentIDs: "[11]", DirectDepartmentSetHash: "preserved-departments", RawRequestCount: "1", RawQuota: "23456", RawPromptTokens: "100", RawCompletionTokens: "20", NormalCount: 1, NormalPositiveQuota: "23456", BillingSource: "subscription", SubscriptionID: 101, SubscriptionSourceType: model.SubscriptionSourceTypeEnterprise, AllocationID: 101, DepartmentBudgetID: 11, BudgetScope: entmodel.DepartmentBudgetScopeDepartment, BudgetType: entmodel.DepartmentBudgetTypeBalance, CostOwnerDepartmentID: 11, AttributionStatus: CostFundingKnown}).Error)
-	require.NoError(t, db.Create(&entmodel.CostHourTaskRef{DatasetID: dataset.ID, HourStart: from, Generation: "preserved-generation", TaskKey: "preserved-task-key", TaskID: "preserved-task", UserID: 101, ChannelID: 7, FirstCreatedAt: from + 60, DirectDepartmentIDs: "[11]", InitialLogCount: 1}).Error)
-	require.NoError(t, db.Create(&entmodel.CostFactSourceEvent{DatasetID: dataset.ID, SourceStoreID: sourceID, RequestKey: "preserved-event", RequestHash: "preserved-hash", Kind: "source_import", State: "applied", Effect: "invalidate", RangeFrom: from, RangeTo: from + 3600, Cursor: from + 3600, Result: "preserved-result"}).Error)
-	return dataset
-}
-
-func TestCostFactLegacyWindowCleanupDatabaseMatrix(t *testing.T) {
-	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
-		t.Run(engine, func(t *testing.T) {
-			t.Setenv("COST_FACT_SOURCE_STORE_ID", "legacy-window-cleanup-"+engine)
-			var dialector gorm.Dialector
-			switch engine {
-			case "sqlite":
-				dialector = sqlite.Open(filepath.Join(t.TempDir(), "legacy-window-cleanup.db"))
-			case "mysql":
-				dsn := os.Getenv("TEST_USAGE_COST_MYSQL_DSN")
-				if dsn == "" {
-					t.Skip("TEST_USAGE_COST_MYSQL_DSN not configured")
-				}
-				dialector = mysql.Open(dsn)
-			case "postgres":
-				dsn := os.Getenv("TEST_USAGE_COST_POSTGRES_DSN")
-				if dsn == "" {
-					t.Skip("TEST_USAGE_COST_POSTGRES_DSN not configured")
-				}
-				dialector = postgres.Open(dsn)
-			}
-			db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-			require.NoError(t, err)
-			connection, err := db.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, connection.Close()) })
-			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
-			common.SetDatabaseTypes(common.DatabaseType(engine), common.DatabaseType(engine))
-			t.Cleanup(func() { common.SetDatabaseTypes(mainType, logType) })
-			require.NoError(t, entmodel.AutoMigrate(db))
-			for _, scenario := range []string{"bounded resumable cleanup", "no current dataset", "paused background cleanup", "case different version", "case different source"} {
-				t.Run(scenario, func(t *testing.T) {
-					tx := db.Begin()
-					require.NoError(t, tx.Error)
-					t.Cleanup(func() { require.NoError(t, tx.Rollback().Error) })
-					sourceID := entmodel.CostFactSourceStoreID()
-					legacySource, legacyVersion := sourceID, "hourly-facts-v1"
-					if scenario == "case different source" {
-						legacySource = strings.ToUpper(sourceID)
-					}
-					if scenario == "case different version" {
-						legacyVersion = strings.ToUpper(legacyVersion)
-					}
-					legacy := seedCostFactCleanupDataset(t, tx, legacySource, legacyVersion, 5)
-					s := &UsageAggregationService{db: tx, logDB: tx}
-					if scenario == "no current dataset" {
-						before := loadCostFactCleanupSnapshot(t, tx, legacy.ID)
-						deleted, err := s.collectLegacyCostFactWindows(context.Background(), entmodel.CostFactDataset{ID: legacy.ID + 100, SourceStoreID: sourceID, FactVersion: entmodel.CostFactVersion}, 2)
-						require.NoError(t, err)
-						assert.Zero(t, deleted)
-						assert.Equal(t, before, loadCostFactCleanupSnapshot(t, tx, legacy.ID))
-						return
-					}
-					current := seedCostFactCleanupDataset(t, tx, sourceID, entmodel.CostFactVersion, 3)
-					current.Paused = true
-					require.NoError(t, tx.Model(&current).Update("paused", true).Error)
-					legacyBefore := loadCostFactCleanupSnapshot(t, tx, legacy.ID)
-					currentBefore := loadCostFactCleanupSnapshot(t, tx, current.ID)
-					if strings.HasPrefix(scenario, "case different") {
-						deleted, err := s.collectLegacyCostFactWindows(context.Background(), current, 2)
-						require.NoError(t, err)
-						assert.Zero(t, deleted, "case-insensitive SQL matches do not authorize cleanup")
-						assert.Equal(t, legacyBefore, loadCostFactCleanupSnapshot(t, tx, legacy.ID))
-						assert.Equal(t, currentBefore, loadCostFactCleanupSnapshot(t, tx, current.ID))
-						return
-					}
-					if scenario == "paused background cleanup" {
-						result, err := s.runCostFactsTask(context.Background(), nil, "paused-cleanup-test")
-						require.NoError(t, err)
-						assert.True(t, result.Paused)
-						after := loadCostFactCleanupSnapshot(t, tx, legacy.ID)
-						assert.Less(t, len(after.Windows), len(legacyBefore.Windows), "cleanup must run before the current dataset's pause return")
-						legacyBefore.Windows, after.Windows = nil, nil
-						assert.Equal(t, legacyBefore, after)
-						assert.Equal(t, currentBefore, loadCostFactCleanupSnapshot(t, tx, current.ID))
-						return
-					}
-					other := seedCostFactCleanupDataset(t, tx, "another-source", "hourly-facts-v1", 2)
-					future := seedCostFactCleanupDataset(t, tx, sourceID, "hourly-facts-future", 2)
-					otherBefore := loadCostFactCleanupSnapshot(t, tx, other.ID)
-					futureBefore := loadCostFactCleanupSnapshot(t, tx, future.ID)
-					claim := legacyBefore.Windows[0]
-					require.NoError(t, tx.Model(&claim).Updates(map[string]any{"state": "building", "claim_owner": "legacy-worker", "claim_until": time.Now().Unix() + 3600}).Error)
-					claimed := loadCostFactCleanupSnapshot(t, tx, legacy.ID)
-					deleted, err := s.collectLegacyCostFactWindows(context.Background(), current, 2)
-					require.NoError(t, err)
-					assert.Zero(t, deleted, "an active legacy worker defers the entire cleanup batch")
-					assert.Equal(t, claimed, loadCostFactCleanupSnapshot(t, tx, legacy.ID))
-					require.NoError(t, tx.Model(&claim).Update("claim_until", time.Now().Unix()-1).Error)
-					remaining := 5
-					for _, wantDeleted := range []int64{2, 2, 1, 0} {
-						// Reconstructing the service discards all transient state: the
-						// database itself is the cleanup's restart checkpoint.
-						s = &UsageAggregationService{db: tx, logDB: tx}
-						deleted, err := s.collectLegacyCostFactWindows(context.Background(), current, 2)
-						require.NoError(t, err)
-						assert.Equal(t, wantDeleted, deleted)
-						remaining -= int(deleted)
-						after := loadCostFactCleanupSnapshot(t, tx, legacy.ID)
-						assert.Len(t, after.Windows, remaining)
-						after.Windows = nil
-						preserved := legacyBefore
-						preserved.Windows = nil
-						assert.Equal(t, preserved, after, "legacy dataset, plans, facts, task refs and events remain unchanged")
-					}
-					assert.Equal(t, currentBefore, loadCostFactCleanupSnapshot(t, tx, current.ID))
-					assert.Equal(t, otherBefore, loadCostFactCleanupSnapshot(t, tx, other.ID))
-					assert.Equal(t, futureBefore, loadCostFactCleanupSnapshot(t, tx, future.ID))
-				})
-			}
 		})
 	}
 }

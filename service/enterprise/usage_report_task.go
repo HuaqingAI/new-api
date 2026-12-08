@@ -273,14 +273,20 @@ func (s *UsageReportService) dispatchJobReport(ctx context.Context, job *entmode
 	}
 	job.Status = entmodel.UsageReportStatusRunning
 	job.ErrorReason = ""
-	windowStart, windowEnd := usageReportWindow(job.RangeType, now)
-	exportResult, err := NewUsageExportService(s.db).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
-		TenantId:           job.TenantId,
-		DepartmentId:       job.DepartmentId,
-		From:               windowStart,
-		To:                 windowEnd,
-		Sort:               UsageUserRankSortByQuota,
-		IncludeDescendants: job.IncludeDescendants,
+	windowStart, windowEnd, err := usageReportWindow(job.RangeType, now)
+	if err != nil {
+		return s.markJobFailure(job, now, err, advanceNextRun)
+	}
+	exportResult, err := NewUsageExportService(s.db.WithContext(ctx)).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
+		TenantId:              job.TenantId,
+		DepartmentId:          job.DepartmentId,
+		From:                  windowStart,
+		To:                    windowEnd,
+		Sort:                  UsageUserRankSortByQuota,
+		IncludeDescendants:    job.IncludeDescendants,
+		RequireCompleteWindow: true,
+		IncludeCost:           true,
+		CostReadMode:          UsageCostReadModeHourlyFacts,
 	})
 	if err != nil {
 		if markErr := s.markJobFailure(job, now, err, advanceNextRun); markErr != nil {
@@ -475,17 +481,22 @@ func computeUsageReportNextRunAt(frequency string, now int64) int64 {
 	}
 }
 
-func usageReportWindow(rangeType string, now int64) (int64, int64) {
-	current := time.Unix(now, 0).In(time.Local)
+func usageReportWindow(rangeType string, now int64) (int64, int64, error) {
+	// Hourly cost facts use Shanghai calendar days, regardless of server TZ.
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		return 0, 0, err
+	}
+	current := time.Unix(now, 0).In(location)
 	startOfDay := time.Date(current.Year(), current.Month(), current.Day(), 0, 0, 0, 0, current.Location())
 	end := startOfDay
 	switch rangeType {
 	case entmodel.UsageReportRangeToday:
-		return end.AddDate(0, 0, -1).Unix(), end.Unix()
+		return end.AddDate(0, 0, -1).Unix(), end.Unix(), nil
 	case entmodel.UsageReportRangeLast30Days:
-		return end.AddDate(0, 0, -30).Unix(), end.Unix()
+		return end.AddDate(0, 0, -30).Unix(), end.Unix(), nil
 	default:
-		return end.AddDate(0, 0, -7).Unix(), end.Unix()
+		return end.AddDate(0, 0, -7).Unix(), end.Unix(), nil
 	}
 }
 
@@ -591,8 +602,8 @@ func buildUsageReportSubject(scopeName string, rangeType string, windowStart int
 		"部门用量报告 %s %s (%s ~ %s)",
 		usageReportScopeName(scopeName),
 		usageReportRangeLabel(rangeType),
-		time.Unix(windowStart, 0).Format("2006-01-02"),
-		time.Unix(windowEnd-1, 0).Format("2006-01-02"),
+		model.FormatCostDate(windowStart),
+		model.FormatCostDate(windowEnd-1),
 	)
 }
 
@@ -670,8 +681,8 @@ func buildUsageReportEmailHTML(job *entmodel.UsageReportJob, windowStart int64, 
 		"<div><p>部门用量报告已生成。</p><p>范围：%s</p><p>报告范围：%s</p><p>统计周期：%s ~ %s</p><p>CSV 数据见附件：%s</p></div>",
 		html.EscapeString(scope),
 		html.EscapeString(usageReportRangeLabel(job.RangeType)),
-		time.Unix(windowStart, 0).Format("2006-01-02"),
-		time.Unix(windowEnd-1, 0).Format("2006-01-02"),
+		model.FormatCostDate(windowStart),
+		model.FormatCostDate(windowEnd-1),
 		html.EscapeString(fileName),
 	)
 }

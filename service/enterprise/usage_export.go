@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -49,17 +48,18 @@ const (
 )
 
 type DepartmentUsageExportQuery struct {
-	TenantId           int
-	DepartmentId       *int
-	From               int64
-	To                 int64
-	Sort               UsageUserRankSortField
-	IncludeDescendants bool
-	IncludeCost        bool
-	CostReadMode       string
-	CostContextID      string
-	UserID             int
-	IsRoot             bool
+	TenantId              int
+	DepartmentId          *int
+	From                  int64
+	To                    int64
+	Sort                  UsageUserRankSortField
+	IncludeDescendants    bool
+	RequireCompleteWindow bool
+	IncludeCost           bool
+	CostReadMode          string
+	CostContextID         string
+	UserID                int
+	IsRoot                bool
 }
 
 type DepartmentUsageExportRow struct {
@@ -318,7 +318,7 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 		ranking = detail.UserRanking
 		coverage = detail.UserRankingCoverage
 	}
-	if coverage == nil || coverage.State != "ready" {
+	if coverage == nil || coverage.State != "ready" || query.RequireCompleteWindow && coverage.TargetThrough < query.To {
 		return DepartmentUsageExportResult{}, ErrHourlyUsageNotReady
 	}
 
@@ -433,8 +433,8 @@ func buildDepartmentUsageExportFileName(scopeName string, from int64, to int64) 
 	if scopeName == "" {
 		scopeName = "全公司"
 	}
-	start := time.Unix(from, 0).Format("20060102")
-	end := time.Unix(to-1, 0).Format("20060102")
+	start := strings.ReplaceAll(model.FormatCostDate(from), "-", "")
+	end := strings.ReplaceAll(model.FormatCostDate(to-1), "-", "")
 	return fmt.Sprintf("部门用量-%s-%s-%s.csv", scopeName, start, end)
 }
 
@@ -472,7 +472,7 @@ func formatInt(value int) string {
 }
 
 func formatUnixDate(value int64) string {
-	return time.Unix(value, 0).Format("2006-01-02")
+	return model.FormatCostDate(value)
 }
 
 func formatInt64(value int64) string {

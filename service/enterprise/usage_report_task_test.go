@@ -1,17 +1,27 @@
 package enterprise
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func setupUsageReportServiceTest(t *testing.T, now time.Time, sender usageReportEmailSender) (*UsageReportService, *gorm.DB) {
@@ -164,23 +174,30 @@ func TestComputeUsageReportNextRunAtUsesFixedNineAMSchedule(t *testing.T) {
 }
 
 func TestUsageReportWindowUsesCompletedPreviousDays(t *testing.T) {
-	now := time.Date(2026, 9, 23, 9, 0, 0, 0, time.Local)
-	start, end := usageReportWindow(entmodel.UsageReportRangeToday, now.Unix())
-	require.Equal(t, time.Date(2026, 9, 22, 0, 0, 0, 0, time.Local).Unix(), start)
-	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, time.Local).Unix(), end)
+	location, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	now := time.Date(2026, 9, 23, 9, 0, 0, 0, location)
+	start, end, err := usageReportWindow(entmodel.UsageReportRangeToday, now.Unix())
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2026, 9, 22, 0, 0, 0, 0, location).Unix(), start)
+	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, location).Unix(), end)
 
-	start, end = usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
-	require.Equal(t, time.Date(2026, 9, 16, 0, 0, 0, 0, time.Local).Unix(), start)
-	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, time.Local).Unix(), end)
+	start, end, err = usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2026, 9, 16, 0, 0, 0, 0, location).Unix(), start)
+	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, location).Unix(), end)
 
-	start, end = usageReportWindow(entmodel.UsageReportRangeLast30Days, now.Unix())
-	require.Equal(t, time.Date(2026, 8, 24, 0, 0, 0, 0, time.Local).Unix(), start)
-	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, time.Local).Unix(), end)
+	start, end, err = usageReportWindow(entmodel.UsageReportRangeLast30Days, now.Unix())
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2026, 8, 24, 0, 0, 0, 0, location).Unix(), start)
+	require.Equal(t, time.Date(2026, 9, 23, 0, 0, 0, 0, location).Unix(), end)
 }
 
 func TestUsageReportEmailCopyUsesScopeNameAndReadableRange(t *testing.T) {
-	windowStart := time.Date(2026, 9, 16, 0, 0, 0, 0, time.Local).Unix()
-	windowEnd := time.Date(2026, 9, 23, 0, 0, 0, 0, time.Local).Unix()
+	location, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	windowStart := time.Date(2026, 9, 16, 0, 0, 0, 0, location).Unix()
+	windowEnd := time.Date(2026, 9, 23, 0, 0, 0, 0, location).Unix()
 
 	subject := buildUsageReportSubject("信息系统中心", entmodel.UsageReportRangeLast7Days, windowStart, windowEnd)
 	require.Equal(t, "部门用量报告 信息系统中心 最近7天 (2026-09-16 ~ 2026-09-22)", subject)
@@ -271,7 +288,8 @@ func TestRunDueReportsMarksSuccessAndFailureWithoutBlocking(t *testing.T) {
 	require.NoError(t, db.Create(&job).Error)
 
 	deptID := 1
-	windowStart, windowEnd := usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
+	windowStart, windowEnd, err := usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
+	require.NoError(t, err)
 	snapshot := entmodel.UsageSnapshot{
 		TenantId:         0,
 		DeptId:           &deptID,
@@ -355,7 +373,8 @@ func TestUsageReportServiceSendNowUsesSavedConfigWithoutAdvancingSchedule(t *tes
 	require.NoError(t, db.Create(&job).Error)
 	require.NoError(t, db.Model(&job).Update("enabled", false).Error)
 
-	windowStart, windowEnd := usageReportWindow(entmodel.UsageReportRangeToday, now.Unix())
+	windowStart, windowEnd, err := usageReportWindow(entmodel.UsageReportRangeToday, now.Unix())
+	require.NoError(t, err)
 	createUsageReportLogFixture(t, db, windowStart, 101, "manual_user", 420)
 	publishUsageRankingTestFacts(t, db, windowStart, windowEnd)
 
@@ -382,6 +401,143 @@ func TestUsageReportServiceSendNowRequiresSavedConfig(t *testing.T) {
 
 	_, err := service.SendNow(context.Background(), 0, nil)
 	require.ErrorIs(t, err, ErrUsageReportNotConfigured)
+}
+
+func TestUsageReportHourlyCostsDatabaseMatrix(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			var dialector gorm.Dialector
+			switch engine {
+			case "sqlite":
+				dialector = sqlite.Open(filepath.Join(t.TempDir(), "report-costs.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_USAGE_COST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_MYSQL_DSN not configured")
+				}
+				dialector = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_USAGE_COST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_POSTGRES_DSN not configured")
+				}
+				dialector = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			connection, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, connection.Close()) })
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			oldDB, oldLogDB, oldUnit, oldOptions := model.DB, model.LOG_DB, common.QuotaPerUnit, common.OptionMap
+			common.SetDatabaseTypes(common.DatabaseType(engine), common.DatabaseType(engine))
+			common.QuotaPerUnit, common.OptionMap = 500_000, map[string]string{}
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB, common.QuotaPerUnit, common.OptionMap = oldDB, oldLogDB, oldUnit, oldOptions
+				common.SetDatabaseTypes(mainType, logType)
+			})
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Log{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+			require.NoError(t, entmodel.AutoMigrate(db))
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			t.Cleanup(func() { require.NoError(t, tx.Rollback().Error) })
+			model.DB, model.LOG_DB = tx, tx
+			from, err := model.ParseCostDate("2026-11-01")
+			require.NoError(t, err)
+			to := from + 86400
+			now := time.Unix(to+10*3600, 0)
+			oldLocal := time.Local
+			time.Local = time.UTC
+			t.Cleanup(func() { time.Local = oldLocal })
+			seedUsageTestDepartment(t, tx, 1, "Company")
+			seedUsageTestDepartment(t, tx, 11, "Engineering")
+			seedUsageTestDepartment(t, tx, 12, "Operations")
+			require.NoError(t, tx.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12}).Update("parent_id", 1).Error)
+			require.NoError(t, tx.Create(&[]model.User{{Id: 101, Username: "alice", AffCode: "alice"}, {Id: 102, Username: "bob", AffCode: "bob"}, {Id: 103, Username: "unknown", AffCode: "unknown"}}).Error)
+			require.NoError(t, tx.Create(&[]entmodel.UserDepartment{{UserId: 101, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive}, {UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive}, {UserId: 103, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive}}).Error)
+			seedUsageCostFunding(t, tx)
+			require.NoError(t, tx.Create(&model.UserSubscription{Id: 303, UserId: 103, SourceType: model.SubscriptionSourceTypeEnterprise, SourceAllocationId: 303}).Error)
+			require.NoError(t, tx.Create(&entmodel.QuotaAllocation{Id: 303, DepartmentBudgetId: 11, DepartmentId: 11, TargetUserId: 103, WalletId: 303, BudgetTypeSnapshot: entmodel.DepartmentBudgetTypeBalance, BudgetScopeSnapshot: entmodel.DepartmentBudgetScopeDepartment}).Error)
+			require.NoError(t, tx.Create(&[]model.SubscriptionCostResource{{ID: 1, Name: "Shared", IdentityFingerprint: "report-shared", Status: "active"}, {ID: 2, Name: "Unpriced", IdentityFingerprint: "report-unpriced", Status: "active"}}).Error)
+			require.NoError(t, tx.Create(&model.SubscriptionCostPeriod{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, RecordStatus: "active", PaymentStatus: "confirmed"}).Error)
+			resource, unpriced := int64(1), int64(2)
+			require.NoError(t, tx.Create(&[]model.ChannelCostPolicy{{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"}, {ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"}, {ChannelID: 40, CostMode: model.CostModeSubscription, SubscriptionResourceID: &unpriced, EffectiveFrom: from, RecordStatus: "active"}}).Error)
+			require.NoError(t, tx.Create(&[]model.Log{
+				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 60, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":101}`},
+				{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 120, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":101}`},
+				{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 180, Quota: 1_500_000, Other: `{"billing_source":"subscription","subscription_id":102}`},
+				{UserId: 103, ChannelId: 40, Type: model.LogTypeConsume, CreatedAt: from + 240, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":303}`},
+			}).Error)
+			publishUsageRankingTestFacts(t, tx, from, to)
+			const callback = "test:report-never-reads-consumption-logs"
+			guard := func(query *gorm.DB) {
+				if query.Statement.Table == "logs" {
+					query.AddError(errors.New("report must only read hourly facts"))
+				}
+			}
+			require.NoError(t, tx.Callback().Query().Before("gorm:query").Register(callback, guard))
+			require.NoError(t, tx.Callback().Row().Before("gorm:row").Register(callback, guard))
+			t.Cleanup(func() {
+				require.NoError(t, tx.Callback().Query().Remove(callback))
+				require.NoError(t, tx.Callback().Row().Remove(callback))
+			})
+			sent := 0
+			var wantCosts map[string]string
+			service := NewUsageReportServiceForTest(tx, func() time.Time { return now }, func(subject string, _ string, content string, attachments []common.EmailAttachment) error {
+				sent++
+				assert.Contains(t, subject, "2026-11-01 ~ 2026-11-01")
+				assert.Contains(t, content, "2026-11-01 ~ 2026-11-01")
+				require.Len(t, attachments, 1)
+				records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(attachments[0].Content, []byte{0xef, 0xbb, 0xbf}))).ReadAll()
+				require.NoError(t, err)
+				require.NotEmpty(t, records)
+				assert.Equal(t, "成本", records[0][len(records[0])-1])
+				costs := make(map[string]string)
+				for _, row := range records[1:] {
+					assert.Equal(t, "2026-11-01", row[2])
+					assert.Equal(t, "2026-11-01", row[3])
+					costs[row[4]] = row[len(row)-1]
+				}
+				assert.Equal(t, wantCosts, costs, "reuse exact metered/subscription allocation and leave unknown costs blank")
+				return nil
+			})
+			for _, scope := range []struct {
+				department *int
+				costs      map[string]string
+			}{{costs: map[string]string{"101": "$3.500000", "102": "$7.500000", "103": ""}}, {department: intPtr(11), costs: map[string]string{"101": "$3.500000", "103": ""}}} {
+				wantCosts = scope.costs
+				job, err := service.SaveConfig(UsageReportConfigInput{DepartmentId: scope.department, IncludeDescendants: true, Receivers: []string{"test@example.invalid"}, Frequency: entmodel.UsageReportFrequencyDaily, RangeType: entmodel.UsageReportRangeToday, Enabled: boolPtr(true)})
+				require.NoError(t, err)
+				require.NoError(t, tx.Model(&entmodel.UsageReportJob{}).Where("id = ?", job.Id).Update("next_run_at", now.Unix()-1).Error)
+				result, err := service.RunDueReports(context.Background())
+				require.NoError(t, err)
+				assert.Equal(t, UsageReportDispatchResult{Processed: 1}, result)
+				var saved entmodel.UsageReportJob
+				require.NoError(t, tx.First(&saved, job.Id).Error)
+				manual, err := service.SendNow(context.Background(), 0, scope.department)
+				require.NoError(t, err)
+				assert.Equal(t, saved.NextRunAt, manual.NextRunAt)
+			}
+			assert.Equal(t, 4, sent)
+			canceled, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err = service.SendNow(canceled, 0, nil)
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 4, sent, "canceled generation must not send mail")
+			require.NoError(t, tx.Model(&model.Option{}).Where(map[string]any{"key": UsageAggregationWatermarkOptionKey(0)}).Update("value", strconv.FormatInt(from+3600, 10)).Error)
+			_, err = service.SendNow(context.Background(), 0, nil)
+			assert.ErrorIs(t, err, ErrHourlyUsageNotReady, "a complete-day report cannot silently export an incomplete watermark")
+			require.NoError(t, tx.Model(&model.Option{}).Where(map[string]any{"key": UsageAggregationWatermarkOptionKey(0)}).Update("value", strconv.FormatInt(to, 10)).Error)
+			require.NoError(t, tx.Model(&entmodel.CostFactWindow{}).Where("hour_start = ?", from).Update("state", "dirty").Error)
+			_, err = service.SendNow(context.Background(), 0, nil)
+			assert.ErrorIs(t, err, ErrHourlyUsageNotReady)
+			require.NoError(t, tx.Model(&entmodel.UsageReportJob{}).Where("scope_key = ?", "tenant").Update("next_run_at", now.Unix()-1).Error)
+			result, err := service.RunDueReports(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, UsageReportDispatchResult{Failed: 1}, result)
+			assert.Equal(t, 4, sent, "incomplete facts must not send mail or fall back to logs")
+		})
+	}
 }
 
 func TestRunDueReportsContinuesAcrossJobsAndJoinsMultipleReceivers(t *testing.T) {
@@ -423,7 +579,8 @@ func TestRunDueReportsContinuesAcrossJobsAndJoinsMultipleReceivers(t *testing.T)
 	require.NoError(t, failureJob.SetLastSnapshot(nil))
 	require.NoError(t, db.Create(&failureJob).Error)
 
-	windowStart, windowEnd := usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
+	windowStart, windowEnd, err := usageReportWindow(entmodel.UsageReportRangeLast7Days, now.Unix())
+	require.NoError(t, err)
 	for _, tenantID := range []int{0, 1} {
 		deptID := tenantID + 1
 		snapshot := entmodel.UsageSnapshot{

@@ -18,8 +18,16 @@ func setupUsageReportServiceTest(t *testing.T, now time.Time, sender usageReport
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.Option{}))
 	require.NoError(t, entmodel.Migrate(db))
+	oldLogDB := model.LOG_DB
+	oldOptions := common.OptionMap
+	model.LOG_DB = db
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		model.LOG_DB = oldLogDB
+		common.OptionMap = oldOptions
+	})
 	return NewUsageReportServiceForTest(db, func() time.Time { return now }, sender), db
 }
 
@@ -279,6 +287,7 @@ func TestRunDueReportsMarksSuccessAndFailureWithoutBlocking(t *testing.T) {
 	require.NoError(t, snapshot.SetUserIds([]int{101, 102}))
 	require.NoError(t, db.Create(&snapshot).Error)
 	createUsageReportLogFixture(t, db, windowStart, 101, "alice", 300)
+	publishUsageRankingTestFacts(t, db, windowStart, windowEnd)
 
 	result, err := service.RunDueReports(context.Background())
 	require.NoError(t, err)
@@ -307,6 +316,7 @@ func TestRunDueReportsMarksSuccessAndFailureWithoutBlocking(t *testing.T) {
 	require.NoError(t, failingDB.Create(&failingJob).Error)
 	require.NoError(t, failingDB.Create(&snapshot).Error)
 	createUsageReportLogFixture(t, failingDB, windowStart, 101, "alice", 300)
+	publishUsageRankingTestFacts(t, failingDB, windowStart, windowEnd)
 
 	failingResult, err := failingService.RunDueReports(context.Background())
 	require.NoError(t, err)
@@ -347,6 +357,7 @@ func TestUsageReportServiceSendNowUsesSavedConfigWithoutAdvancingSchedule(t *tes
 
 	windowStart, windowEnd := usageReportWindow(entmodel.UsageReportRangeToday, now.Unix())
 	createUsageReportLogFixture(t, db, windowStart, 101, "manual_user", 420)
+	publishUsageRankingTestFacts(t, db, windowStart, windowEnd)
 
 	result, err := service.SendNow(context.Background(), 0, nil)
 	require.NoError(t, err)
@@ -432,6 +443,8 @@ func TestRunDueReportsContinuesAcrossJobsAndJoinsMultipleReceivers(t *testing.T)
 		createUsageReportLogFixture(t, db, windowStart, 101+tenantID, "user"+string(rune('a'+tenantID)), 300)
 	}
 
+	publishUsageRankingTestFacts(t, db, windowStart, windowEnd)
+	require.NoError(t, NewUsageAggregationService(db).setWatermarkTx(db, 1, windowEnd))
 	result, err := service.RunDueReports(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Processed)

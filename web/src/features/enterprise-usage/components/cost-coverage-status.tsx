@@ -29,6 +29,7 @@ export function CostCoverageStatus(props: {
   coverage?: CostCoverage | null
   calculation?: CostCalculation | null
   onRetry: () => void
+  purpose?: 'cost' | 'usage'
 }) {
   const { t, i18n } = useTranslation()
   const coverage = props.coverage
@@ -36,8 +37,13 @@ export function CostCoverageStatus(props: {
   if (!coverage) return null
   const failedCalculation = props.calculation?.state === 'failed'
   if (coverage.state === 'ready' && !failedCalculation) return null
+  const usage = props.purpose === 'usage'
   let message = t('Preparing cost data')
-  if (coverage.state === 'not_scheduled') {
+  if (usage) {
+    message = t(
+      'Hourly usage data is not ready. Please try again after aggregation completes.'
+    )
+  } else if (coverage.state === 'not_scheduled') {
     message = t('Cost data has not been scheduled for this period.')
   } else if (coverage.state === 'waiting_usage') {
     message = t('Waiting for usage aggregation.')
@@ -64,25 +70,36 @@ export function CostCoverageStatus(props: {
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <p className='text-sm font-medium'>{message}</p>
-        {props.calculation?.retryable && (
+        {(usage || props.calculation?.retryable) && (
           <Button size='sm' variant='outline' onClick={props.onRetry}>
             {t('Retry')}
           </Button>
         )}
       </div>
       <p className='text-muted-foreground text-xs'>
-        {t('Cost data ready: {{ready}} of {{total}} hours', {
-          ready: formatNumber(coverage.ready_hours, locale),
-          total: formatNumber(coverage.required_hours, locale),
-        })}
+        {usage
+          ? t('Hourly usage data ready: {{ready}} of {{total}} hours', {
+              ready: formatNumber(coverage.ready_hours, locale),
+              total: formatNumber(coverage.required_hours, locale),
+            })
+          : t('Cost data ready: {{ready}} of {{total}} hours', {
+              ready: formatNumber(coverage.ready_hours, locale),
+              total: formatNumber(coverage.required_hours, locale),
+            })}
       </p>
       <Progress
         value={progress}
-        aria-label={t('Cost data preparation progress')}
+        aria-label={
+          usage
+            ? t('Hourly usage data preparation progress')
+            : t('Cost data preparation progress')
+        }
       />
-      <p className='text-muted-foreground text-xs'>
-        {t('Usage and quota remain available while cost data is prepared.')}
-      </p>
+      {!usage ? (
+        <p className='text-muted-foreground text-xs'>
+          {t('Usage and quota remain available while cost data is prepared.')}
+        </p>
+      ) : null}
     </div>
   )
 }

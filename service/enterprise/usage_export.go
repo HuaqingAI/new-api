@@ -282,18 +282,20 @@ func compareOptionalInt(left *int, right *int) int {
 
 func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExportQuery) (DepartmentUsageExportResult, error) {
 	ranking := []UsageDepartmentUserRankItem{}
+	var coverage *types.UsageCostCoverage
 	metricBasis := "tenant"
 	deptName := "全公司"
 	scopeName := deptName
 	disclaimer := usageTenantUserExportDisclaimer
 	if query.DepartmentId == nil {
-		tenantRanking, err := s.buildTenantUserRanking(query)
+		tenantRanking, _, _, state, err := s.aggregation.buildHourlyUsageUserRanking(UsageDetailQuery{TenantId: query.TenantId, From: query.From, To: query.To}, nil)
 		if err != nil {
 			return DepartmentUsageExportResult{}, err
 		}
 		ranking = tenantRanking
+		coverage = state
 	} else {
-		detail, err := s.aggregation.GetDepartmentDetail(UsageDetailQuery{
+		detail, err := s.aggregation.GetDepartmentUsageUsers(UsageDetailQuery{
 			TenantId:           query.TenantId,
 			DeptId:             query.DepartmentId,
 			From:               query.From,
@@ -303,7 +305,10 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 		if err != nil {
 			return DepartmentUsageExportResult{}, err
 		}
-		metricBasis = detail.Scope.MetricBasis
+		metricBasis = "direct"
+		if query.IncludeDescendants {
+			metricBasis = "subtree"
+		}
 		deptName = detail.DeptName
 		scopeName = detail.DeptName
 		if strings.TrimSpace(scopeName) == "" {
@@ -311,6 +316,10 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 		}
 		disclaimer = usageDepartmentUserExportDisclaimer
 		ranking = detail.UserRanking
+		coverage = detail.UserRankingCoverage
+	}
+	if coverage == nil || coverage.State != "ready" {
+		return DepartmentUsageExportResult{}, ErrHourlyUsageNotReady
 	}
 
 	if query.IncludeCost {
@@ -321,7 +330,7 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 			From:               query.From,
 			To:                 query.To,
 			IncludeDescendants: query.IncludeDescendants,
-		}, query.UserID, query.IsRoot, query.CostContextID, query.CostReadMode, ranking)
+		}, query.UserID, query.IsRoot, query.CostContextID, UsageCostReadModeHourlyFacts, ranking)
 		if err != nil {
 			return DepartmentUsageExportResult{}, err
 		}
@@ -333,8 +342,8 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 		row := DepartmentUsageExportRow{
 			MetricBasis:      metricBasis,
 			DeptName:         deptName,
-			WindowStart:      query.From,
-			WindowEnd:        query.To,
+			WindowStart:      query.From + (3600-query.From%3600)%3600,
+			WindowEnd:        coverage.TargetThrough,
 			UserId:           item.UserId,
 			Username:         item.Username,
 			DisplayName:      item.DisplayName,
@@ -417,28 +426,6 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 
 	csvWriter.Flush()
 	return csvWriter.Error()
-}
-
-func (s *UsageExportService) buildTenantUserRanking(query DepartmentUsageExportQuery) ([]UsageDepartmentUserRankItem, error) {
-	var logs []model.Log
-	if err := s.aggregation.logDB.
-		Select("user_id", "username", "quota", "prompt_tokens", "completion_tokens", "created_at").
-		Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, query.From, query.To).
-		Order("created_at ASC, id ASC").
-		Find(&logs).Error; err != nil {
-		return nil, err
-	}
-
-	userIDs := uniqueUsageUserIDs(logs)
-	memberships, _, err := s.aggregation.loadMembershipContext(query.TenantId, userIDs, query.From, query.To)
-	if err != nil {
-		return nil, err
-	}
-	ranking, _, _, err := buildUsageUserRankingItems(s.db, filterUsageLogsForTenant(query.TenantId, logs, memberships))
-	if err != nil {
-		return nil, err
-	}
-	return ranking, nil
 }
 
 func buildDepartmentUsageExportFileName(scopeName string, from int64, to int64) string {

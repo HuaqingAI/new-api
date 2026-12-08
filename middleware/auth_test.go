@@ -413,10 +413,14 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	rootBillingRead, rootBillingReadRecord := createMiddlewareScopedToken(t, root.Id, 0, "billing:read")
 	rootBillingWrite, _ := createMiddlewareScopedToken(t, root.Id, 0, "billing:write")
 	adminBillingWrite, _ := createMiddlewareScopedToken(t, admin.Id, 0, "billing:write")
-	usageRead, _ := createMiddlewareScopedToken(t, admin.Id, 0, "enterprise_usage:read")
+	usageRead, usageReadRecord := createMiddlewareScopedToken(t, admin.Id, 0, "enterprise_usage:read")
+	expiredUsage, _ := createMiddlewareScopedToken(t, admin.Id, time.Now().Unix()-1, "enterprise_usage:read")
+	rootOpsRead, _ := createMiddlewareScopedToken(t, root.Id, 0, "ops:read")
+	rootOpsWrite, _ := createMiddlewareScopedToken(t, root.Id, 0, "ops:write")
 	expiredBillingRead, _ := createMiddlewareScopedToken(t, root.Id, time.Now().Unix()-1, "billing:read")
 	member := createMiddlewarePATUser(t, "route-rule-enterprise-member", "")
 	memberBudget, _ := createMiddlewareScopedToken(t, member.Id, 0, "enterprise_budget:read")
+	memberUsage, _ := createMiddlewareScopedToken(t, member.Id, 0, "enterprise_usage:read")
 	memberAgent, _ := createMiddlewareScopedToken(t, member.Id, 0, "agent_platform:read")
 	_, err := service.NormalizeAccessTokenScopes(member.Id, common.RoleCommonUser, []string{"enterprise_budget:read"})
 	require.NoError(t, err, "delegated enterprise users can grant their own scoped tokens")
@@ -449,6 +453,21 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.PUT("/api/channel-cost-resources/:resource_id/periods/:period_id", RootAuth(), ok)
 	router.PUT("/api/channel/:id/cost-policy", AdminAuth(), RootAuth(), ok)
 	router.GET("/api/enterprise/usage/department-ranking", UserAuth(), EnterpriseAdmin(), ok)
+	usageSectionPaths := []string{
+		"/api/enterprise/usage/department-context",
+		"/api/enterprise/usage/department-trend",
+		"/api/enterprise/usage/department-model-distribution",
+		"/api/enterprise/usage/department-user-ranking",
+		"/api/enterprise/usage/department-children",
+		"/api/enterprise/usage/cost-coverage",
+	}
+	for _, path := range usageSectionPaths {
+		router.GET(path, UserAuth(), EnterpriseAdmin(), ok)
+	}
+	for _, path := range []string{"summary", "plans", "windows"} {
+		router.GET("/api/system-task/cost-facts/"+path, RootAuth(), ok)
+	}
+	router.POST("/api/system-task/cost-facts/requests", RootAuth(), ok)
 
 	for _, test := range []struct {
 		name, path, token, code, reason string
@@ -492,6 +511,12 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "expired root cost token remains rejected", path: "/api/channel-cost-resources", token: expiredBillingRead, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED", reason: "expired"},
 		{name: "enterprise usage scope can read the department cost ranking", path: "/api/enterprise/usage/department-ranking", token: usageRead, status: http.StatusOK},
 		{name: "enterprise budget scope cannot read the department cost ranking", path: "/api/enterprise/usage/department-ranking", token: enterpriseRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "operations read can view hourly aggregation status", path: "/api/system-task/cost-facts/summary", token: rootOpsRead, status: http.StatusOK},
+		{name: "operations read can view hourly aggregation plans", path: "/api/system-task/cost-facts/plans", token: rootOpsRead, status: http.StatusOK},
+		{name: "operations read can view hourly aggregation windows", path: "/api/system-task/cost-facts/windows", token: rootOpsRead, status: http.StatusOK},
+		{name: "operations write can request hourly aggregation", method: http.MethodPost, path: "/api/system-task/cost-facts/requests", token: rootOpsWrite, status: http.StatusOK},
+		{name: "operations read cannot change hourly aggregation", method: http.MethodPost, path: "/api/system-task/cost-facts/requests", token: rootOpsRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "usage read cannot manage hourly aggregation", path: "/api/system-task/cost-facts/summary", token: usageRead, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
 		{name: "enterprise account rename requires a browser session", method: http.MethodPut, path: "/api/enterprise/departments/1/members/2/username", token: enterpriseWrite, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "legacy token cannot rename an enterprise account", method: http.MethodPut, path: "/api/enterprise/departments/1/members/2/username", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "DingTalk credentials require a browser session", path: "/api/enterprise/dingtalk/config", token: rootScoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
@@ -525,6 +550,35 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 				assert.Contains(t, string(params), `"required_scope":"`)
 			}
 		})
+	}
+	for _, path := range usageSectionPaths {
+		for _, test := range []struct {
+			name, token, code string
+			status            int
+			denied            bool
+		}{
+			{name: "granted usage scope", token: usageRead, status: http.StatusOK},
+			{name: "unrelated scope", token: enterpriseRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED"},
+			{name: "scope cannot elevate a member", token: memberUsage, status: http.StatusOK, denied: true},
+			{name: "expired usage token", token: expiredUsage, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED"},
+		} {
+			t.Run(path+"/"+test.name, func(t *testing.T) {
+				response := middlewareBearerRequest(router, path, test.token)
+				assert.Equal(t, test.status, response.Code, response.Body.String())
+				if test.code != "" {
+					assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
+				}
+				if test.denied {
+					assert.Contains(t, response.Body.String(), `"success":false`)
+					assert.NotContains(t, response.Body.String(), `"id":`)
+				}
+			})
+		}
+	}
+	_, err = model.DeleteUserAccessToken(admin.Id, usageReadRecord.Id)
+	require.NoError(t, err)
+	for _, path := range usageSectionPaths {
+		assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, path, usageRead).Code, "revoked usage tokens cannot be replayed")
 	}
 	_, err = model.DeleteUserAccessToken(root.Id, rootBillingReadRecord.Id)
 	require.NoError(t, err)

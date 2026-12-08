@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Hourly usage data is not ready. Please try again after aggregation completes.',
   'Consumption logs cannot be deleted until their hourly cost facts are ready.',
   'Cost data preparation',
   'Pause history backfill',

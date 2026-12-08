@@ -367,6 +367,30 @@ func ExportDepartmentUsageCSV(c *gin.Context) {
 }
 
 func GetDepartmentUsageDetail(c *gin.Context) {
+	getDepartmentUsageView(c, "detail")
+}
+
+func GetDepartmentUsageContext(c *gin.Context) {
+	getDepartmentUsageView(c, "context")
+}
+
+func GetDepartmentUsageTrend(c *gin.Context) {
+	getDepartmentUsageView(c, "trend")
+}
+
+func GetDepartmentUsageModels(c *gin.Context) {
+	getDepartmentUsageView(c, "models")
+}
+
+func GetDepartmentUsageUsers(c *gin.Context) {
+	getDepartmentUsageView(c, "users")
+}
+
+func GetDepartmentUsageChildren(c *gin.Context) {
+	getDepartmentUsageView(c, "children")
+}
+
+func getDepartmentUsageView(c *gin.Context, view string) {
 	var req dtoenterprise.DepartmentUsageDetailQuery
 	if err := c.ShouldBindQuery(&req); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
@@ -386,7 +410,7 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 		return
 	}
 
-	result, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetDepartmentDetail(entservice.UsageDetailQuery{
+	query := entservice.UsageDetailQuery{
 		TenantId:           tenantId,
 		DeptId:             req.DeptId,
 		From:               req.From,
@@ -397,7 +421,24 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 		CostContextID:      req.CostContextID,
 		UserID:             c.GetInt("id"),
 		IsRoot:             c.GetInt("role") == common.RoleRootUser,
-	})
+	}
+	service := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context()))
+	var result entservice.UsageDepartmentDetailResult
+	var err error
+	switch view {
+	case "context":
+		result, err = service.GetDepartmentUsageContext(query)
+	case "trend":
+		result, err = service.GetDepartmentUsageTrend(query)
+	case "models":
+		result, err = service.GetDepartmentUsageModels(query)
+	case "users":
+		result, err = service.GetDepartmentUsageUsers(query)
+	case "children":
+		result, err = service.GetDepartmentUsageChildren(query)
+	default:
+		result, err = service.GetDepartmentDetail(query)
+	}
 	if err != nil {
 		writeUsageSummaryError(c, err)
 		return
@@ -429,20 +470,6 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 		})
 	}
 
-	trend := make([]dtoenterprise.DepartmentUsageTrendPoint, 0, len(result.Trend))
-	for _, point := range result.Trend {
-		trend = append(trend, dtoenterprise.DepartmentUsageTrendPoint{
-			WindowStart:      point.WindowStart,
-			WindowEnd:        point.WindowEnd,
-			RequestCount:     point.RequestCount,
-			PromptTokens:     point.PromptTokens,
-			CompletionTokens: point.CompletionTokens,
-			TokenCount:       point.TokenCount,
-			Quota:            point.Quota,
-			UserCount:        point.UserCount,
-		})
-	}
-
 	userOptions := make([]dtoenterprise.DepartmentUsageLogUserOption, 0, len(result.RecentLogsLink.UserOptions))
 	for _, item := range result.RecentLogsLink.UserOptions {
 		userOptions = append(userOptions, dtoenterprise.DepartmentUsageLogUserOption{
@@ -452,24 +479,25 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 		})
 	}
 
-	common.ApiSuccess(c, dtoenterprise.DepartmentUsageDetailResponse{
-		CostContext:       result.CostContext,
-		CostCoverage:      result.CostCoverage,
-		CostCalculation:   result.CostCalculation,
-		DeptId:            result.DeptId,
-		DeptName:          result.DeptName,
-		WindowStart:       result.WindowStart,
-		WindowEnd:         result.WindowEnd,
-		RequestCount:      result.RequestCount,
-		PromptTokens:      result.PromptTokens,
-		CompletionTokens:  result.CompletionTokens,
-		TokenCount:        result.TokenCount,
-		Quota:             result.Quota,
-		UserCount:         result.UserCount,
-		UserRanking:       userRanking,
-		ModelDistribution: modelDistribution,
-		Trend:             trend,
-		ChildDepartments:  mapDepartmentUsageSummaryItems(result.ChildDepartments),
+	response := dtoenterprise.DepartmentUsageDetailResponse{
+		CostContext:         result.CostContext,
+		CostCoverage:        result.CostCoverage,
+		CostCalculation:     result.CostCalculation,
+		UserRankingCoverage: result.UserRankingCoverage,
+		DeptId:              result.DeptId,
+		DeptName:            result.DeptName,
+		WindowStart:         result.WindowStart,
+		WindowEnd:           result.WindowEnd,
+		RequestCount:        result.RequestCount,
+		PromptTokens:        result.PromptTokens,
+		CompletionTokens:    result.CompletionTokens,
+		TokenCount:          result.TokenCount,
+		Quota:               result.Quota,
+		UserCount:           result.UserCount,
+		UserRanking:         userRanking,
+		ModelDistribution:   modelDistribution,
+		Trend:               mapDepartmentUsageTrendPoints(result.Trend),
+		ChildDepartments:    mapDepartmentUsageSummaryItems(result.ChildDepartments),
 		RecentLogsEntry: dtoenterprise.DepartmentUsageLogEntryLink{
 			Path:    result.RecentLogsLink.Path,
 			Section: result.RecentLogsLink.Section,
@@ -491,7 +519,25 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 			DataThrough:              result.Scope.DataThrough,
 			IsPartial:                result.Scope.IsPartial,
 		},
-	})
+	}
+	switch view {
+	case "trend":
+		common.ApiSuccess(c, dtoenterprise.DepartmentUsageTrendResponse{Trend: response.Trend, Scope: response.Scope})
+	case "models":
+		common.ApiSuccess(c, dtoenterprise.DepartmentUsageModelDistributionResponse{ModelDistribution: response.ModelDistribution})
+	case "users":
+		common.ApiSuccess(c, dtoenterprise.DepartmentUsageUserRankingResponse{
+			UserRanking: response.UserRanking, UserRankingCoverage: response.UserRankingCoverage,
+			CostContext: response.CostContext, CostCoverage: response.CostCoverage, CostCalculation: response.CostCalculation,
+		})
+	case "children":
+		common.ApiSuccess(c, dtoenterprise.DepartmentUsageChildrenResponse{
+			ChildDepartments: response.ChildDepartments,
+			CostContext:      response.CostContext, CostCoverage: response.CostCoverage, CostCalculation: response.CostCalculation,
+		})
+	default:
+		common.ApiSuccess(c, response)
+	}
 }
 
 func GetDepartmentUsageReportConfig(c *gin.Context) {
@@ -643,6 +689,8 @@ func writeUsageSummaryError(c *gin.Context, err error) {
 		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_EXPIRED"})
 	case errors.Is(err, entservice.ErrUsageCostContextStale):
 		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_STALE"})
+	case errors.Is(err, entservice.ErrHourlyUsageNotReady):
+		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "HOURLY_USAGE_NOT_READY"})
 	case errors.Is(err, entservice.ErrInvalidUsageSummaryQuery), errors.Is(err, entservice.ErrInvalidUsageDetailQuery):
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 	case errors.Is(err, entservice.ErrDepartmentNotFound):

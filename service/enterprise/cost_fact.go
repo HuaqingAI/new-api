@@ -99,10 +99,17 @@ func (s *UsageAggregationService) costFactTarget(query UsageDepartmentRankingQue
 }
 
 func (s *UsageAggregationService) GetUsageCostCoverage(query UsageDepartmentRankingQuery) (types.UsageCostCoverage, error) {
-	coverage := types.UsageCostCoverage{State: "not_scheduled", RequestedFrom: query.From, RequestedTo: query.To, FactVersion: entmodel.CostFactVersion, ContinuousReadyThrough: query.From, ReasonCodes: []string{}, UpdatedAt: time.Now().Unix()}
 	from, fromErr := model.ParseCostDate(model.FormatCostDate(query.From))
 	to, toErr := model.ParseCostDate(model.FormatCostDate(query.To))
-	if query.TenantId < 0 || fromErr != nil || toErr != nil || from != query.From || to != query.To || query.From <= 0 || query.To <= query.From || query.To-query.From > 366*86400 {
+	if fromErr != nil || toErr != nil || from != query.From || to != query.To {
+		return types.UsageCostCoverage{}, ErrInvalidUsageSummaryQuery
+	}
+	return s.getUsageFactCoverage(query)
+}
+
+func (s *UsageAggregationService) getUsageFactCoverage(query UsageDepartmentRankingQuery) (types.UsageCostCoverage, error) {
+	coverage := types.UsageCostCoverage{State: "not_scheduled", RequestedFrom: query.From, RequestedTo: query.To, FactVersion: entmodel.CostFactVersion, ContinuousReadyThrough: query.From, ReasonCodes: []string{}, UpdatedAt: time.Now().Unix()}
+	if query.TenantId < 0 || query.From <= 0 || query.To <= query.From || query.To-query.From > 366*86400 || query.From%3600 != 0 || query.To%3600 != 0 {
 		return coverage, ErrInvalidUsageSummaryQuery
 	}
 	var err error
@@ -286,6 +293,10 @@ func (s *UsageAggregationService) VerifyCostFactManifest(manifest []entmodel.Cos
 }
 
 func (s *UsageAggregationService) LoadCostFactRows(manifest []entmodel.CostFactWindow, visit func(entmodel.CostHourFact) error) error {
+	return s.loadCostFactRows(manifest, nil, nil, visit)
+}
+
+func (s *UsageAggregationService) loadCostFactRows(manifest []entmodel.CostFactWindow, userIDs []int, columns []string, visit func(entmodel.CostHourFact) error) error {
 	count := 0
 	for start := 0; start < len(manifest); start += 200 {
 		if err := s.db.Statement.Context.Err(); err != nil {
@@ -296,7 +307,14 @@ func (s *UsageAggregationService) LoadCostFactRows(manifest []entmodel.CostFactW
 		for _, window := range batch {
 			generations = append(generations, window.ActiveGeneration)
 		}
-		rows, err := s.db.Model(&entmodel.CostHourFact{}).Where("dataset_id = ? AND generation IN ?", batch[0].DatasetID, generations).Rows()
+		query := s.db.Model(&entmodel.CostHourFact{}).Where("dataset_id = ? AND generation IN ?", batch[0].DatasetID, generations)
+		if len(columns) > 0 {
+			query = query.Select(columns)
+		}
+		if len(userIDs) > 0 {
+			query = query.Where("user_id IN ?", userIDs)
+		}
+		rows, err := query.Rows()
 		if err != nil {
 			return err
 		}

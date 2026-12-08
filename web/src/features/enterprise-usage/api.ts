@@ -26,6 +26,7 @@ import type {
   DepartmentUsageRankingResponse,
   DepartmentUsagePeersResponse,
   DepartmentUsageReportConfigResponse,
+  DepartmentUsageSections,
   DepartmentUsageSummaryResponse,
   DepartmentUsageSummarySort,
   DepartmentUsageUserRankSort,
@@ -33,6 +34,46 @@ import type {
 } from './types'
 
 export const enterpriseUsageQueryKey = ['enterprise', 'usage'] as const
+
+export type DepartmentUsageSectionParams = {
+  deptId?: number
+  from: number
+  to: number
+  tenantId?: number
+  includeDescendants?: boolean
+  includeCost?: boolean
+}
+
+export async function getDepartmentUsageSection<
+  Section extends keyof DepartmentUsageSections,
+>(
+  section: Section,
+  params: DepartmentUsageSectionParams,
+  signal?: AbortSignal
+): Promise<ApiResponse<DepartmentUsageSections[Section]>> {
+  const response = await api.get(
+    `/api/enterprise/usage/department-${section}`,
+    {
+      signal,
+      disableDuplicate: true,
+      params: {
+        dept_id: params.deptId,
+        from: params.from,
+        to: params.to,
+        ...(params.tenantId === undefined
+          ? {}
+          : { tenant_id: params.tenantId }),
+        ...(params.includeDescendants === undefined
+          ? {}
+          : { include_descendants: params.includeDescendants }),
+        ...(params.includeCost
+          ? { include_cost: true, cost_read_mode: 'hourly_facts_v1' }
+          : {}),
+      },
+    }
+  )
+  return response.data
+}
 
 export function departmentRankingQueryKey(params: {
   from: number

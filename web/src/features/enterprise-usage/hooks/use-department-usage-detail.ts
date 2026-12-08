@@ -61,14 +61,18 @@ export function useDepartmentUsageDetail(params: {
   })
   const coverage = useUsageCostCoverage({
     ...params,
-    enabled: !!params.includeCost && typeof params.deptId === 'number',
+    enabled:
+      typeof params.deptId === 'number' &&
+      (!!params.includeCost || !!query.data?.user_ranking_coverage),
     scopeKey: `detail/${params.deptId}/${!!params.includeDescendants}`,
-    displayed: query.data?.cost_coverage,
+    displayed: query.data?.user_ranking_coverage ?? query.data?.cost_coverage,
     dataUpdatedAt: query.dataUpdatedAt,
     refresh: query.refetch,
   })
   return {
     ...query,
-    data: query.data ? { ...query.data, cost_coverage: coverage } : query.data,
+    data: query.data?.cost_coverage
+      ? { ...query.data, cost_coverage: coverage }
+      : query.data,
   }
 }

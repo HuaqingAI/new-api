@@ -119,11 +119,10 @@ func TestUsageCostViewsRetainUnavailableCostsBeforeFactsAreReady(t *testing.T) {
 		IncludeCost: true, CostReadMode: UsageCostReadModeHourlyFacts, UserID: 999,
 	})
 	require.NoError(t, err)
-	require.Len(t, detail.UserRanking, 1)
+	assert.Empty(t, detail.UserRanking, "missing hourly facts must not produce a ranking with invented zero usage")
+	require.NotNil(t, detail.UserRankingCoverage)
+	assert.NotEqual(t, "ready", detail.UserRankingCoverage.State)
 	assert.Equal(t, "not_started", detail.CostCalculation.State)
-	assert.Equal(t, "unavailable", detail.UserRanking[0].Cost.CostStatus)
-	assert.Nil(t, detail.UserRanking[0].Cost.CostUSD)
-	assert.Nil(t, detail.UserRanking[0].Cost.KnownCostUSD, "missing facts must not look like a zero cost")
 	for _, item := range detail.ChildDepartments {
 		assert.Equal(t, "unavailable", item.Cost.CostStatus)
 		assert.Nil(t, item.Cost.KnownCostUSD)

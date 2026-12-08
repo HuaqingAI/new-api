@@ -311,25 +311,50 @@ type DepartmentUsageLogEntryLink struct {
 }
 
 type DepartmentUsageDetailResponse struct {
-	CostContext       *types.UsageCostContext       `json:"cost_context,omitempty"`
-	CostCoverage      *types.UsageCostCoverage      `json:"cost_coverage,omitempty"`
-	CostCalculation   *types.UsageCostCalculation   `json:"cost_calculation,omitempty"`
-	DeptId            *int                          `json:"dept_id"`
-	DeptName          string                        `json:"dept_name"`
-	WindowStart       int64                         `json:"window_start"`
-	WindowEnd         int64                         `json:"window_end"`
-	RequestCount      int64                         `json:"request_count"`
-	PromptTokens      int64                         `json:"prompt_tokens"`
-	CompletionTokens  int64                         `json:"completion_tokens"`
-	TokenCount        int64                         `json:"token_count"`
-	Quota             int64                         `json:"quota"`
-	UserCount         int64                         `json:"user_count"`
-	UserRanking       []DepartmentUsageUserRankItem `json:"user_ranking"`
-	ModelDistribution []UsageModelDistributionItem  `json:"model_distribution"`
-	Trend             []DepartmentUsageTrendPoint   `json:"trend"`
-	ChildDepartments  []DepartmentUsageSummaryItem  `json:"child_departments"`
-	RecentLogsEntry   DepartmentUsageLogEntryLink   `json:"recent_logs_entry"`
-	Scope             DepartmentUsageDetailScope    `json:"scope"`
+	CostContext         *types.UsageCostContext       `json:"cost_context,omitempty"`
+	CostCoverage        *types.UsageCostCoverage      `json:"cost_coverage,omitempty"`
+	CostCalculation     *types.UsageCostCalculation   `json:"cost_calculation,omitempty"`
+	UserRankingCoverage *types.UsageCostCoverage      `json:"user_ranking_coverage,omitempty"`
+	DeptId              *int                          `json:"dept_id"`
+	DeptName            string                        `json:"dept_name"`
+	WindowStart         int64                         `json:"window_start"`
+	WindowEnd           int64                         `json:"window_end"`
+	RequestCount        int64                         `json:"request_count"`
+	PromptTokens        int64                         `json:"prompt_tokens"`
+	CompletionTokens    int64                         `json:"completion_tokens"`
+	TokenCount          int64                         `json:"token_count"`
+	Quota               int64                         `json:"quota"`
+	UserCount           int64                         `json:"user_count"`
+	UserRanking         []DepartmentUsageUserRankItem `json:"user_ranking"`
+	ModelDistribution   []UsageModelDistributionItem  `json:"model_distribution"`
+	Trend               []DepartmentUsageTrendPoint   `json:"trend"`
+	ChildDepartments    []DepartmentUsageSummaryItem  `json:"child_departments"`
+	RecentLogsEntry     DepartmentUsageLogEntryLink   `json:"recent_logs_entry"`
+	Scope               DepartmentUsageDetailScope    `json:"scope"`
+}
+
+type DepartmentUsageTrendResponse struct {
+	Trend []DepartmentUsageTrendPoint `json:"trend"`
+	Scope DepartmentUsageDetailScope  `json:"scope"`
+}
+
+type DepartmentUsageModelDistributionResponse struct {
+	ModelDistribution []UsageModelDistributionItem `json:"model_distribution"`
+}
+
+type DepartmentUsageUserRankingResponse struct {
+	UserRanking         []DepartmentUsageUserRankItem `json:"user_ranking"`
+	UserRankingCoverage *types.UsageCostCoverage      `json:"user_ranking_coverage,omitempty"`
+	CostContext         *types.UsageCostContext       `json:"cost_context,omitempty"`
+	CostCoverage        *types.UsageCostCoverage      `json:"cost_coverage,omitempty"`
+	CostCalculation     *types.UsageCostCalculation   `json:"cost_calculation,omitempty"`
+}
+
+type DepartmentUsageChildrenResponse struct {
+	ChildDepartments []DepartmentUsageSummaryItem `json:"child_departments"`
+	CostContext      *types.UsageCostContext      `json:"cost_context,omitempty"`
+	CostCoverage     *types.UsageCostCoverage     `json:"cost_coverage,omitempty"`
+	CostCalculation  *types.UsageCostCalculation  `json:"cost_calculation,omitempty"`
 }
 
 type DepartmentUsageDetailScope struct {

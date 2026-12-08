@@ -103,6 +103,28 @@ func seedUsageCostFunding(t *testing.T, db *gorm.DB) {
 	}).Error)
 }
 
+func publishUsageRankingTestFacts(t *testing.T, db *gorm.DB, from, to int64) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+	s := NewUsageAggregationService(db)
+	for hour := from; hour < to; hour += 3600 {
+		_, err := s.AggregateWindow(UsageAggregationWindow{WindowStart: hour, WindowEnd: hour + 3600})
+		require.NoError(t, err)
+	}
+	dataset, err := s.EnsureCostFactDataset(context.Background())
+	require.NoError(t, err)
+	for hour := from; hour < to; hour += 3600 {
+		window := entmodel.CostFactWindow{DatasetID: dataset.ID, HourStart: hour, HourEnd: hour + 3600, State: "pending"}
+		require.NoError(t, db.Create(&window).Error)
+		window, claimed, err := s.claimCostFactWindow(context.Background(), window, "", "usage-ranking-fixture")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		build, err := s.buildCostFactWindow(context.Background(), window)
+		require.NoError(t, err)
+		require.NoError(t, s.publishCostFactWindow(context.Background(), window, build))
+	}
+}
+
 func TestUsageCostQueryFailuresReportSpecificReasons(t *testing.T) {
 	for _, count := range []int{0, 1_000_000} {
 		assert.NoError(t, validateUsageCostLogVolume(count))
@@ -164,6 +186,13 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 			connection, err := db.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, connection.Close()) })
+			versionQuery := "SELECT version()"
+			if engine == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database=%s version=%s", engine, version)
 			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
 			oldDB, oldLogDB, oldConsume, oldUnit := model.DB, model.LOG_DB, common.LogConsumeEnabled, common.QuotaPerUnit
 			oldOptions := common.OptionMap
@@ -242,6 +271,33 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 			require.Equal(t, "succeeded", facts.CostCalculation.State)
 			assert.Equal(t, legacy.Items, facts.Items)
 			assert.Equal(t, "11.000000", *facts.Items[0].Cost.CostUSD)
+			require.NoError(t, entmodel.InvalidateCostFactRange(tx, from, from+3600, "source_change", 101))
+			var invalidation entmodel.CostFactSourceEvent
+			require.NoError(t, tx.Where("dataset_id = ? AND kind = ?", dataset.ID, "source_change").First(&invalidation).Error)
+			assert.Zero(t, invalidation.Cursor)
+			_, err = s.LoadCostFactManifest(from, to)
+			require.ErrorIs(t, err, ErrCostFactsNotReady)
+			require.NoError(t, s.applyCostFactEvents(context.Background(), dataset))
+			require.NoError(t, tx.First(&invalidation, invalidation.ID).Error)
+			assert.Equal(t, "applied", invalidation.State)
+			assert.Equal(t, from+3600, invalidation.Cursor)
+			var dirtyWindow entmodel.CostFactWindow
+			require.NoError(t, tx.Where("dataset_id = ? AND hour_start = ?", dataset.ID, from).First(&dirtyWindow).Error)
+			assert.Equal(t, "dirty", dirtyWindow.State)
+			assert.Equal(t, int64(1), dirtyWindow.DirtySeq)
+			require.NoError(t, s.applyCostFactEvents(context.Background(), dataset))
+			require.NoError(t, tx.First(&dirtyWindow, dirtyWindow.ID).Error)
+			assert.Equal(t, int64(1), dirtyWindow.DirtySeq, "an applied event must not invalidate its hour twice")
+			dirtyWindow, claimed, err := s.claimCostFactWindow(context.Background(), dirtyWindow, "", "financial-rebuild-test")
+			require.NoError(t, err)
+			require.True(t, claimed)
+			build, err := s.buildCostFactWindow(context.Background(), dirtyWindow)
+			require.NoError(t, err)
+			require.NoError(t, s.publishCostFactWindow(context.Background(), dirtyWindow, build))
+			facts, err = s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			require.Equal(t, "succeeded", facts.CostCalculation.State)
+			assert.Equal(t, legacy.Items, facts.Items, "rebuilding an invalidated hour restores the same costs")
 			assertUsageCostViewsMatchRanking(t, s, query, facts)
 			for _, scope := range []struct {
 				name       string
@@ -310,9 +366,276 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 			require.Equal(t, "succeeded", facts.CostCalculation.State)
 			assert.Equal(t, "21.000000", *facts.Items[0].Cost.CostUSD)
 			assert.Positive(t, factReads)
+			companyID := 1
+			detail, err := s.GetDepartmentDetail(UsageDetailQuery{DeptId: &companyID, From: from, To: to, IncludeDescendants: true})
+			require.NoError(t, err)
+			require.NotNil(t, detail.UserRankingCoverage)
+			assert.Equal(t, "ready", detail.UserRankingCoverage.State)
+			require.Len(t, detail.UserRanking, 2)
+			assert.Equal(t, 102, detail.UserRanking[0].UserId)
+			assert.Equal(t, int64(2_200_000), detail.UserRanking[0].Quota)
+			assert.Equal(t, int64(2), detail.UserRanking[0].RequestCount)
+			assert.Equal(t, 101, detail.UserRanking[1].UserId)
+			assert.Equal(t, int64(1_000_000), detail.UserRanking[1].Quota)
+			for _, departmentID := range []*int{nil, &companyID} {
+				exported, err := NewUsageExportService(tx).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
+					DepartmentId: departmentID, From: from, To: to, IncludeDescendants: true,
+					Sort: UsageUserRankSortByQuota,
+				})
+				require.NoError(t, err)
+				require.Len(t, exported.Rows, 2)
+				assert.Equal(t, detail.UserRanking[0].UserId, exported.Rows[0].UserId)
+				assert.Equal(t, detail.UserRanking[0].Quota, exported.Rows[0].Quota)
+				assert.Equal(t, detail.UserRanking[1].RequestCount, exported.Rows[1].RequestCount)
+			}
 			var current []string
 			require.NoError(t, tx.Model(&entmodel.CostFactWindow{}).Order("hour_start").Pluck("active_generation", &current).Error)
 			assert.Equal(t, generations, current, "changing channel costs does not rebuild hourly consumption facts")
+		})
+	}
+}
+
+func TestUsageHourlyUserRankingPreservesHistoricalScopesWithoutReadingLogs(t *testing.T) {
+	db, from := newUsageCostTestDB(t)
+	for _, user := range []struct {
+		id   int
+		name string
+	}{{101, "alice"}, {102, "bob"}, {202, "tenant-user"}, {999, "unassigned"}} {
+		seedUsageTestUser(t, db, user.id, user.name)
+	}
+	require.NoError(t, db.Model(&entmodel.UserDepartment{}).Where("user_id = ?", 101).Update("left_at", from+1800).Error)
+	seedUsageTestDepartment(t, db, 21, "Other tenant")
+	seedUsageTestDepartment(t, db, 31, "No effective members")
+	require.NoError(t, db.Model(&entmodel.Department{}).Where("id = ?", 21).Update("tenant_id", 981).Error)
+	require.NoError(t, db.Create(&[]entmodel.UserDepartment{
+		{UserId: 101, DepartmentId: 1, Status: constant.EnterpriseMembershipStatusActive},
+		{UserId: 101, DepartmentId: 12, JoinedAt: from + 1800, Status: constant.EnterpriseMembershipStatusActive},
+		{TenantId: 981, UserId: 202, DepartmentId: 21, Status: constant.EnterpriseMembershipStatusActive},
+		{UserId: 101, DepartmentId: 31, Status: constant.EnterpriseMembershipStatusPending},
+		{UserId: 102, DepartmentId: 31, JoinedAt: from + 7200, Status: constant.EnterpriseMembershipStatusActive},
+		{UserId: 202, DepartmentId: 31, LeftAt: from - 1, Status: constant.EnterpriseMembershipStatusInactive},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 101, Type: model.LogTypeConsume, CreatedAt: from + 1, Quota: 100, PromptTokens: 10, CompletionTokens: 1},
+		{UserId: 101, Type: model.LogTypeConsume, CreatedAt: from + 1800, Quota: -7, PromptTokens: 20, CompletionTokens: 2},
+		{UserId: 101, Type: model.LogTypeConsume, CreatedAt: from + 1801, Quota: 300, PromptTokens: 30, CompletionTokens: 3},
+		{UserId: 102, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 70, PromptTokens: 4, CompletionTokens: 5},
+		{UserId: 202, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 50, PromptTokens: 6, CompletionTokens: 7},
+		{UserId: 999, Type: model.LogTypeConsume, CreatedAt: from + 300, Quota: 11, PromptTokens: 8, CompletionTokens: 9},
+		{UserId: 101, Type: model.LogTypeConsume, CreatedAt: from + 3601, Quota: 40, PromptTokens: 40, CompletionTokens: 4},
+		{UserId: 101, Type: model.LogTypeConsume, CreatedAt: from + 7201, Quota: 999, PromptTokens: 99},
+	}).Error)
+	s := NewUsageAggregationService(db)
+	for _, tenantID := range []int{0, 981} {
+		for hour := from; hour < from+7200; hour += 3600 {
+			_, err := s.AggregateWindow(UsageAggregationWindow{TenantId: tenantID, WindowStart: hour, WindowEnd: hour + 3600})
+			require.NoError(t, err)
+		}
+	}
+	dataset, err := s.EnsureCostFactDataset(context.Background())
+	require.NoError(t, err)
+	for hour := from; hour < from+7200; hour += 3600 {
+		window := entmodel.CostFactWindow{DatasetID: dataset.ID, HourStart: hour, HourEnd: hour + 3600, State: "pending"}
+		require.NoError(t, db.Create(&window).Error)
+		window, claimed, err := s.claimCostFactWindow(context.Background(), window, "", "user-ranking-test")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		build, err := s.buildCostFactWindow(context.Background(), window)
+		require.NoError(t, err)
+		require.NoError(t, s.publishCostFactWindow(context.Background(), window, build))
+	}
+	var original entmodel.CostHourFact
+	require.NoError(t, db.Where("user_id = ? AND hour_start = ?", 101, from).Order("segment_from").First(&original).Error)
+	stale := original
+	stale.ID, stale.Generation, stale.RawQuota = 0, "obsolete-generation", "999999"
+	require.NoError(t, db.Create(&stale).Error)
+	const callback = "test:forbid-user-ranking-log-read"
+	guard := func(query *gorm.DB) {
+		if query.Statement.Table == "logs" {
+			query.AddError(errors.New("hourly user rankings must not read consumption logs"))
+		}
+	}
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, guard))
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, guard))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Query().Remove(callback))
+		require.NoError(t, db.Callback().Row().Remove(callback))
+	})
+	t.Run("snapshot sections do not depend on user facts", func(t *testing.T) {
+		const callback = "test:forbid-snapshot-section-fact-read"
+		guard := func(query *gorm.DB) {
+			if strings.HasPrefix(query.Statement.Table, "enterprise_cost_") {
+				query.AddError(errors.New("snapshot sections must not read cost facts"))
+			}
+		}
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, guard))
+		require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, guard))
+		t.Cleanup(func() {
+			require.NoError(t, db.Callback().Query().Remove(callback))
+			require.NoError(t, db.Callback().Row().Remove(callback))
+		})
+		query := UsageDetailQuery{DeptId: intPtr(1), From: from, To: from + 86400, IncludeDescendants: true}
+		context, err := s.GetDepartmentUsageContext(query)
+		require.NoError(t, err)
+		assert.Equal(t, int64(5), context.RequestCount)
+		trend, err := s.GetDepartmentUsageTrend(query)
+		require.NoError(t, err)
+		require.Len(t, trend.Trend, 2)
+		assert.Equal(t, int64(5), trend.Trend[0].RequestCount+trend.Trend[1].RequestCount)
+		models, err := s.GetDepartmentUsageModels(query)
+		require.NoError(t, err)
+		require.Len(t, models.ModelDistribution, 1)
+		assert.Equal(t, int64(5), models.ModelDistribution[0].RequestCount)
+		children, err := s.GetDepartmentUsageChildren(query)
+		require.NoError(t, err)
+		assert.Len(t, children.ChildDepartments, 2)
+	})
+	t.Run("historical snapshot users do not exclude current fact members", func(t *testing.T) {
+		var snapshots []entmodel.UsageScopeSnapshot
+		require.NoError(t, db.Where("department_id = ?", 1).Find(&snapshots).Error)
+		require.NotEmpty(t, snapshots)
+		require.NoError(t, db.Model(&entmodel.UsageScopeSnapshot{}).Where("department_id = ?", 1).Update("user_ids", "[101]").Error)
+		t.Cleanup(func() {
+			for _, snapshot := range snapshots {
+				require.NoError(t, db.Model(&entmodel.UsageScopeSnapshot{}).Where("id = ?", snapshot.Id).Update("user_ids", snapshot.UserIds).Error)
+			}
+		})
+		users, err := s.GetDepartmentUsageUsers(UsageDetailQuery{DeptId: intPtr(1), From: from, To: from + 86400, IncludeDescendants: true})
+		require.NoError(t, err)
+		require.NotNil(t, users.UserRankingCoverage)
+		assert.Equal(t, "ready", users.UserRankingCoverage.State)
+		require.Len(t, users.UserRanking, 2)
+		assert.Equal(t, 102, users.UserRanking[1].UserId)
+		assert.Equal(t, int64(70), users.UserRanking[1].Quota)
+	})
+	t.Run("no effective members does not read fact rows", func(t *testing.T) {
+		const callback = "test:forbid-empty-department-fact-read"
+		guard := func(query *gorm.DB) {
+			if query.Statement.Table == "enterprise_cost_hour_facts" {
+				query.AddError(errors.New("a department without effective members must not load fact rows"))
+			}
+		}
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, guard))
+		require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, guard))
+		t.Cleanup(func() {
+			require.NoError(t, db.Callback().Query().Remove(callback))
+			require.NoError(t, db.Callback().Row().Remove(callback))
+		})
+		query := UsageDetailQuery{DeptId: intPtr(31), From: from, To: from + 86400}
+		users, err := s.GetDepartmentUsageUsers(query)
+		require.NoError(t, err)
+		require.NotNil(t, users.UserRankingCoverage)
+		assert.Equal(t, "ready", users.UserRankingCoverage.State)
+		assert.Empty(t, users.UserRanking)
+		var window entmodel.CostFactWindow
+		require.NoError(t, db.Where("dataset_id = ? AND hour_start = ?", dataset.ID, from).First(&window).Error)
+		require.NoError(t, db.Model(&window).Update("state", "dirty").Error)
+		t.Cleanup(func() { require.NoError(t, db.Model(&window).Update("state", "ready").Error) })
+		users, err = s.GetDepartmentUsageUsers(query)
+		require.NoError(t, err)
+		require.NotNil(t, users.UserRankingCoverage)
+		assert.NotEqual(t, "ready", users.UserRankingCoverage.State, "empty membership must still honor fact coverage")
+	})
+	t.Run("partial first and trailing hours are excluded", func(t *testing.T) {
+		users, err := s.GetDepartmentUsageUsers(UsageDetailQuery{DeptId: intPtr(1), From: from + 1, To: from + 86400, IncludeDescendants: true})
+		require.NoError(t, err)
+		require.NotNil(t, users.UserRankingCoverage)
+		assert.Equal(t, "ready", users.UserRankingCoverage.State)
+		require.Len(t, users.UserRanking, 1)
+		assert.Equal(t, 101, users.UserRanking[0].UserId)
+		assert.Equal(t, int64(1), users.UserRanking[0].RequestCount)
+		assert.Equal(t, int64(40), users.UserRanking[0].Quota)
+	})
+	for _, tc := range []struct {
+		name       string
+		tenant     int
+		department *int
+		subtree    bool
+		want       map[int][4]int64 // requests, quota, input tokens, output tokens
+	}{
+		{name: "direct department preserves inclusive leave second", department: intPtr(11), want: map[int][4]int64{101: {2, 93, 30, 3}}},
+		{name: "other direct department includes overlap once", department: intPtr(12), want: map[int][4]int64{101: {3, 333, 90, 9}, 102: {1, 70, 4, 5}}},
+		{name: "subtree deduplicates parent and sibling memberships", department: intPtr(1), subtree: true, want: map[int][4]int64{101: {4, 433, 100, 10}, 102: {1, 70, 4, 5}}},
+		{name: "tenant zero includes all source rows", want: map[int][4]int64{101: {4, 433, 100, 10}, 102: {1, 70, 4, 5}, 202: {1, 50, 6, 7}, 999: {1, 11, 8, 9}}},
+		{name: "nonzero tenant includes only effective members", tenant: 981, want: map[int][4]int64{202: {1, 50, 6, 7}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := UsageDetailQuery{TenantId: tc.tenant, DeptId: tc.department, From: from, To: from + 86400, IncludeDescendants: tc.subtree}
+			if tc.department != nil {
+				detail, err := s.GetDepartmentDetail(query)
+				require.NoError(t, err)
+				require.NotNil(t, detail.UserRankingCoverage)
+				assert.Equal(t, "ready", detail.UserRankingCoverage.State)
+				assert.Equal(t, from+7200, detail.UserRankingCoverage.TargetThrough)
+				require.Len(t, detail.UserRanking, len(tc.want))
+				for _, row := range detail.UserRanking {
+					assert.Equal(t, tc.want[row.UserId], [4]int64{row.RequestCount, row.Quota, row.PromptTokens, row.CompletionTokens})
+					assert.Equal(t, row.PromptTokens+row.CompletionTokens, row.TokenCount)
+				}
+			}
+			exported, err := NewUsageExportService(db).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
+				TenantId: tc.tenant, DepartmentId: tc.department, From: from, To: from + 86400,
+				IncludeDescendants: tc.subtree, Sort: UsageUserRankSortByQuota,
+			})
+			require.NoError(t, err)
+			require.Len(t, exported.Rows, len(tc.want))
+			for _, row := range exported.Rows {
+				assert.Equal(t, tc.want[row.UserId], [4]int64{row.RequestCount, row.Quota, row.PromptTokens, row.CompletionTokens})
+			}
+		})
+	}
+	var secondHour entmodel.CostFactWindow
+	require.NoError(t, db.Where("dataset_id = ? AND hour_start = ?", dataset.ID, from+3600).First(&secondHour).Error)
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+	}{
+		{name: "missing hour", change: map[string]any{"hour_start": from + 10800, "hour_end": from + 14400}},
+		{name: "dirty hour", change: map[string]any{"state": "dirty"}},
+		{name: "unprocessed invalidation", change: map[string]any{"dirty_seq": secondHour.ProcessedSeq + 1}},
+		{name: "unpublished generation", change: map[string]any{"active_generation": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Model(&entmodel.CostFactWindow{}).Where("id = ?", secondHour.ID).Updates(tc.change).Error)
+			t.Cleanup(func() {
+				require.NoError(t, db.Model(&entmodel.CostFactWindow{}).Where("id = ?", secondHour.ID).Updates(map[string]any{
+					"hour_start": secondHour.HourStart, "hour_end": secondHour.HourEnd, "state": secondHour.State,
+					"dirty_seq": secondHour.DirtySeq, "active_generation": secondHour.ActiveGeneration,
+				}).Error)
+			})
+			detail, err := s.GetDepartmentDetail(UsageDetailQuery{DeptId: intPtr(1), From: from, To: from + 86400, IncludeDescendants: true})
+			require.NoError(t, err)
+			assert.Equal(t, int64(5), detail.RequestCount, "unavailable user facts must not hide the department snapshots")
+			assert.Empty(t, detail.UserRanking)
+			require.NotNil(t, detail.UserRankingCoverage)
+			assert.NotEqual(t, "ready", detail.UserRankingCoverage.State)
+			for _, departmentID := range []*int{nil, intPtr(1)} {
+				_, err := NewUsageExportService(db).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
+					DepartmentId: departmentID, From: from, To: from + 86400, IncludeDescendants: true,
+				})
+				require.ErrorIs(t, err, ErrHourlyUsageNotReady)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+	}{
+		{name: "quota outside int64", change: map[string]any{"raw_quota": "9223372036854775808"}},
+		{name: "sum of quotas outside int64", change: map[string]any{"raw_quota": "9223372036854775807"}},
+		{name: "negative request count", change: map[string]any{"raw_request_count": "-1"}},
+		{name: "sum of input and output tokens outside int64", change: map[string]any{"raw_prompt_tokens": "9223372036854775807", "raw_completion_tokens": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Model(&entmodel.CostHourFact{}).Where("id = ?", original.ID).Updates(tc.change).Error)
+			t.Cleanup(func() {
+				require.NoError(t, db.Model(&entmodel.CostHourFact{}).Where("id = ?", original.ID).Updates(map[string]any{
+					"raw_quota": original.RawQuota, "raw_request_count": original.RawRequestCount,
+					"raw_prompt_tokens": original.RawPromptTokens, "raw_completion_tokens": original.RawCompletionTokens,
+				}).Error)
+			})
+			_, err := s.GetDepartmentDetail(UsageDetailQuery{DeptId: intPtr(1), From: from, To: from + 86400, IncludeDescendants: true})
+			require.Error(t, err, "invalid aggregate quantities must not wrap into a valid user ranking")
 		})
 	}
 }
@@ -1314,50 +1637,7 @@ func TestUsageExportBuildsCSVFromUserRankingForTenantAndDepartmentScope(t *testi
 		},
 	}).Error)
 
-	snapshotA := entmodel.UsageSnapshot{
-		TenantId:         0,
-		DeptId:           &deptID,
-		DeptName:         "Engineering",
-		WindowStart:      1714521600,
-		WindowEnd:        1714608000,
-		RequestCount:     5,
-		PromptTokens:     60,
-		CompletionTokens: 30,
-		Quota:            150,
-	}
-	require.NoError(t, snapshotA.SetModelDistribution(nil))
-	require.NoError(t, snapshotA.SetUserIds([]int{101, 102}))
-	snapshotB := entmodel.UsageSnapshot{
-		TenantId:         0,
-		DeptId:           nil,
-		DeptName:         "",
-		WindowStart:      1714521600,
-		WindowEnd:        1714608000,
-		RequestCount:     3,
-		PromptTokens:     30,
-		CompletionTokens: 10,
-		Quota:            50,
-	}
-	require.NoError(t, snapshotB.SetModelDistribution(nil))
-	require.NoError(t, snapshotB.SetUserIds([]int{999}))
-	require.NoError(t, db.Create(&snapshotA).Error)
-	require.NoError(t, db.Create(&snapshotB).Error)
-	rootScope := entmodel.UsageScopeSnapshot{
-		TenantId:         0,
-		ScopeKey:         usageScopeDepartmentKey(parentID),
-		ScopeType:        entmodel.UsageScopeTypeDepartment,
-		DepartmentId:     &parentID,
-		DepartmentName:   "Platform",
-		WindowStart:      1714521600,
-		WindowEnd:        1714608000,
-		RequestCount:     5,
-		PromptTokens:     60,
-		CompletionTokens: 30,
-		Quota:            150,
-	}
-	require.NoError(t, rootScope.SetModelDistribution(nil))
-	require.NoError(t, rootScope.SetUserIds([]int{101, 102}))
-	require.NoError(t, db.Create(&rootScope).Error)
+	publishUsageRankingTestFacts(t, db, 1714521600, 1714608000)
 
 	service := NewUsageExportService(db)
 	result, err := service.ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
@@ -1788,23 +2068,25 @@ func TestUsageDetailBuildsRankingTrendAndAllowsMultiDepartmentDuplication(t *tes
 	service := NewUsageAggregationService(db)
 	_, err := service.AggregateWindow(UsageAggregationWindow{
 		TenantId:    0,
-		WindowStart: 1700000000,
-		WindowEnd:   1700003600,
+		WindowStart: 1699999200,
+		WindowEnd:   1700002800,
 	})
 	require.NoError(t, err)
 	_, err = service.AggregateWindow(UsageAggregationWindow{
 		TenantId:    0,
-		WindowStart: 1700003600,
-		WindowEnd:   1700007200,
+		WindowStart: 1700002800,
+		WindowEnd:   1700006400,
 	})
 	require.NoError(t, err)
+
+	publishUsageRankingTestFacts(t, db, 1699999200, 1700006400)
 
 	deptId := 1
 	detail, err := service.GetDepartmentDetail(UsageDetailQuery{
 		TenantId: 0,
 		DeptId:   &deptId,
-		From:     1700000000,
-		To:       1700007200,
+		From:     1699999200,
+		To:       1700006400,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Engineering", detail.DeptName)
@@ -1826,23 +2108,23 @@ func TestUsageDetailBuildsRankingTrendAndAllowsMultiDepartmentDuplication(t *tes
 	require.Equal(t, int64(200), detail.ModelDistribution[0].Quota)
 	require.Equal(t, "gpt-4o", detail.ModelDistribution[1].ModelName)
 	require.Len(t, detail.Trend, 2)
-	require.Equal(t, int64(1700000000), detail.Trend[0].WindowStart)
+	require.Equal(t, int64(1699999200), detail.Trend[0].WindowStart)
 	require.Equal(t, int64(2), detail.Trend[0].RequestCount)
-	require.Equal(t, int64(1700003600), detail.Trend[1].WindowStart)
+	require.Equal(t, int64(1700002800), detail.Trend[1].WindowStart)
 	require.Equal(t, int64(1), detail.Trend[1].RequestCount)
 	require.Equal(t, "/usage-logs/common", detail.RecentLogsLink.Path)
 	require.Equal(t, "common", detail.RecentLogsLink.Section)
 	require.Equal(t, "Engineering", detail.RecentLogsLink.DepartmentName)
-	require.Equal(t, int64(1700000000), detail.RecentLogsLink.StartTimestamp)
-	require.Equal(t, int64(1700007199), detail.RecentLogsLink.EndTimestamp)
+	require.Equal(t, int64(1699999200), detail.RecentLogsLink.StartTimestamp)
+	require.Equal(t, int64(1700006399), detail.RecentLogsLink.EndTimestamp)
 	require.Equal(t, []string{"alice", "bob"}, detail.RecentLogsLink.Usernames)
 
 	otherDeptId := 2
 	otherDetail, err := service.GetDepartmentDetail(UsageDetailQuery{
 		TenantId: 0,
 		DeptId:   &otherDeptId,
-		From:     1700000000,
-		To:       1700007200,
+		From:     1699999200,
+		To:       1700006400,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Operations", otherDetail.DeptName)
@@ -2102,10 +2384,12 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 	service := NewUsageAggregationService(db)
 	_, err := service.AggregateWindow(UsageAggregationWindow{
 		TenantId:    0,
-		WindowStart: 1700000000,
-		WindowEnd:   1700003600,
+		WindowStart: 1699999200,
+		WindowEnd:   1700002800,
 	})
 	require.NoError(t, err)
+
+	publishUsageRankingTestFacts(t, db, 1699999200, 1700002800)
 
 	var scopeSnapshots []entmodel.UsageScopeSnapshot
 	require.NoError(t, db.Order("scope_key ASC").Find(&scopeSnapshots).Error)
@@ -2123,8 +2407,8 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 	directDetail, err := service.GetDepartmentDetail(UsageDetailQuery{
 		TenantId: 0,
 		DeptId:   &rootID,
-		From:     1700000000,
-		To:       1700003600,
+		From:     1699999200,
+		To:       1700002800,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), directDetail.RequestCount)
@@ -2135,8 +2419,8 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 	subtreeDetail, err := service.GetDepartmentDetail(UsageDetailQuery{
 		TenantId:           0,
 		DeptId:             &rootID,
-		From:               1700000000,
-		To:                 1700003600,
+		From:               1699999200,
+		To:                 1700002800,
 		IncludeDescendants: true,
 	})
 	require.NoError(t, err)
@@ -2151,8 +2435,8 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 
 	overview, err := service.GetUsageDashboardOverview(UsageDashboardOverviewQuery{
 		TenantId: 0,
-		From:     1700000000,
-		To:       1700003600,
+		From:     1699999200,
+		To:       1700002800,
 		Sort:     DefaultUsageSummarySort(),
 	})
 	require.NoError(t, err)
@@ -2169,8 +2453,8 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 	peers, err := service.GetDepartmentPeers(UsageDepartmentPeersQuery{
 		TenantId:           0,
 		DepartmentId:       2,
-		From:               1700000000,
-		To:                 1700003600,
+		From:               1699999200,
+		To:                 1700002800,
 		IncludeDescendants: true,
 		Sort:               DefaultUsageSummarySort(),
 	})
@@ -2182,8 +2466,8 @@ func TestUsageAggregationDeduplicatesDepartmentScopesAndBuildsDashboardViews(t *
 	exportResult, err := NewUsageExportService(db).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
 		TenantId:           0,
 		DepartmentId:       &rootID,
-		From:               1700000000,
-		To:                 1700003600,
+		From:               1699999200,
+		To:                 1700002800,
 		IncludeDescendants: true,
 		Sort:               UsageUserRankSortByQuota,
 	})

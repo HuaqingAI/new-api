@@ -259,6 +259,8 @@ export type DepartmentUsageLogEntryLink = {
 }
 
 export type DepartmentUsageDetailResponse = {
+  user_ranking_coverage?: CostCoverage | null
+  cost_context?: DepartmentCostContext | null
   cost_coverage?: CostCoverage | null
   cost_calculation?: CostCalculation | null
   dept_id: number | null
@@ -277,6 +279,43 @@ export type DepartmentUsageDetailResponse = {
   child_departments: DepartmentUsageSummaryItem[]
   recent_logs_entry: DepartmentUsageLogEntryLink
   scope: DepartmentUsageDetailScope
+}
+
+export type DepartmentUsageSections = {
+  context: DepartmentUsageDetailResponse
+  trend: Pick<DepartmentUsageDetailResponse, 'trend' | 'scope'>
+  'model-distribution': Pick<
+    DepartmentUsageDetailResponse,
+    'model_distribution'
+  >
+  'user-ranking': Pick<
+    DepartmentUsageDetailResponse,
+    | 'user_ranking'
+    | 'user_ranking_coverage'
+    | 'cost_context'
+    | 'cost_coverage'
+    | 'cost_calculation'
+  >
+  children: Pick<
+    DepartmentUsageDetailResponse,
+    'child_departments' | 'cost_context' | 'cost_coverage' | 'cost_calculation'
+  >
+}
+
+export type DepartmentUsageSectionState<
+  Section extends keyof DepartmentUsageSections,
+> = {
+  data?: DepartmentUsageSections[Section]
+  isLoading: boolean
+  error: Error | null
+  refetch: () => unknown
+}
+
+export type DepartmentUsageAnalysisSections = {
+  trend: DepartmentUsageSectionState<'trend'>
+  models: DepartmentUsageSectionState<'model-distribution'>
+  users: DepartmentUsageSectionState<'user-ranking'>
+  children: DepartmentUsageSectionState<'children'>
 }
 
 export type DepartmentUsageDetailScope = {

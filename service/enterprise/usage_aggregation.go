@@ -132,25 +132,26 @@ type UsageRecentLogsLink struct {
 }
 
 type UsageDepartmentDetailResult struct {
-	CostContext       *types.UsageCostContext
-	CostCoverage      *types.UsageCostCoverage
-	CostCalculation   *types.UsageCostCalculation
-	DeptId            *int
-	DeptName          string
-	WindowStart       int64
-	WindowEnd         int64
-	RequestCount      int64
-	PromptTokens      int64
-	CompletionTokens  int64
-	TokenCount        int64
-	Quota             int64
-	UserCount         int64
-	UserRanking       []UsageDepartmentUserRankItem
-	ModelDistribution []entmodel.UsageSnapshotModelStat
-	Trend             []UsageDepartmentTrendPoint
-	ChildDepartments  []UsageDepartmentSummaryItem
-	RecentLogsLink    UsageRecentLogsLink
-	Scope             UsageDepartmentDetailScope
+	UserRankingCoverage *types.UsageCostCoverage
+	CostContext         *types.UsageCostContext
+	CostCoverage        *types.UsageCostCoverage
+	CostCalculation     *types.UsageCostCalculation
+	DeptId              *int
+	DeptName            string
+	WindowStart         int64
+	WindowEnd           int64
+	RequestCount        int64
+	PromptTokens        int64
+	CompletionTokens    int64
+	TokenCount          int64
+	Quota               int64
+	UserCount           int64
+	UserRanking         []UsageDepartmentUserRankItem
+	ModelDistribution   []entmodel.UsageSnapshotModelStat
+	Trend               []UsageDepartmentTrendPoint
+	ChildDepartments    []UsageDepartmentSummaryItem
+	RecentLogsLink      UsageRecentLogsLink
+	Scope               UsageDepartmentDetailScope
 }
 
 type UsageAggregationService struct {
@@ -384,269 +385,34 @@ func (s *UsageAggregationService) GetDepartmentSummary(query UsageSummaryQuery) 
 	return UsageDepartmentSummaryResult{Items: items, Scope: scope}, nil
 }
 
+// The legacy bundled endpoint composes the independently queryable sections.
 func (s *UsageAggregationService) getDepartmentDetail(query UsageDetailQuery) (UsageDepartmentDetailResult, error) {
-	if query.DeptId == nil || query.From < 0 || query.To <= 0 || query.From >= query.To {
-		return UsageDepartmentDetailResult{
-			UserRanking:       []UsageDepartmentUserRankItem{},
-			ModelDistribution: []entmodel.UsageSnapshotModelStat{},
-			Trend:             []UsageDepartmentTrendPoint{},
-			RecentLogsLink: UsageRecentLogsLink{
-				Path:        "/usage-logs/common",
-				Section:     "common",
-				Usernames:   []string{},
-				UserOptions: []UsageRecentLogsUserOption{},
-			},
-		}, ErrInvalidUsageDetailQuery
-	}
-	resolvedScope := DepartmentScope{
-		DepartmentId:       query.DeptId,
-		DepartmentIds:      []int{*query.DeptId},
-		IncludeDescendants: query.IncludeDescendants,
-	}
-	resolvedScope, err := ResolveDepartmentScope(s.db, query.TenantId, query.DeptId, query.IncludeDescendants)
+	result, err := s.GetDepartmentUsageContext(query)
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	if query.IncludeDescendants {
-		return s.getDepartmentDescendantDetail(query, resolvedScope)
-	}
-
-	var snapshots []entmodel.UsageSnapshot
-	if err := s.db.
-		Where("tenant_id = ? AND dept_id = ? AND window_start >= ? AND window_end <= ?", query.TenantId, *query.DeptId, query.From, query.To).
-		Order("window_start ASC, id ASC").
-		Find(&snapshots).Error; err != nil {
-		return UsageDepartmentDetailResult{
-			UserRanking:       []UsageDepartmentUserRankItem{},
-			ModelDistribution: []entmodel.UsageSnapshotModelStat{},
-			Trend:             []UsageDepartmentTrendPoint{},
-			RecentLogsLink: UsageRecentLogsLink{
-				Path:        "/usage-logs/common",
-				Section:     "common",
-				Usernames:   []string{},
-				UserOptions: []UsageRecentLogsUserOption{},
-			},
-		}, err
-	}
-
-	result := UsageDepartmentDetailResult{
-		DeptId:            query.DeptId,
-		DeptName:          resolvedScope.DepartmentName,
-		WindowStart:       query.From,
-		WindowEnd:         query.To,
-		UserRanking:       []UsageDepartmentUserRankItem{},
-		ModelDistribution: []entmodel.UsageSnapshotModelStat{},
-		Trend:             []UsageDepartmentTrendPoint{},
-		RecentLogsLink: UsageRecentLogsLink{
-			Path:           "/usage-logs/common",
-			Section:        "common",
-			DepartmentId:   query.DeptId,
-			StartTimestamp: query.From,
-			EndTimestamp:   query.To - 1,
-			Usernames:      []string{},
-			UserOptions:    []UsageRecentLogsUserOption{},
-		},
-		Scope: UsageDepartmentDetailScope{
-			DepartmentIds:      append([]int{}, resolvedScope.DepartmentIds...),
-			IncludeDescendants: false,
-			MetricBasis:        "direct",
-			DepartmentCount:    1,
-		},
-		ChildDepartments: []UsageDepartmentSummaryItem{},
-	}
-	if resolvedScope.DepartmentName != "" {
-		children, err := s.loadDepartmentChildrenUsage(query)
-		if err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		result.ChildDepartments = children
-	}
-	if len(snapshots) == 0 {
-		return result, nil
-	}
-
-	if result.DeptName == "" {
-		result.DeptName = normalizeUsageDeptName(query.DeptId, snapshots[0].DeptName)
-	}
-
-	allUserIds := map[int]struct{}{}
-	for _, snapshot := range snapshots {
-		result.RequestCount += snapshot.RequestCount
-		result.PromptTokens += snapshot.PromptTokens
-		result.CompletionTokens += snapshot.CompletionTokens
-		result.Quota += snapshot.Quota
-
-		stats, err := snapshot.ParsedModelDistribution()
-		if err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		result.ModelDistribution = mergeUsageModelStats(result.ModelDistribution, stats)
-
-		userIds, err := snapshot.ParsedUserIds()
-		if err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		for _, userId := range userIds {
-			allUserIds[userId] = struct{}{}
-		}
-
-		result.Trend = append(result.Trend, UsageDepartmentTrendPoint{
-			WindowStart:      snapshot.WindowStart,
-			WindowEnd:        snapshot.WindowEnd,
-			RequestCount:     snapshot.RequestCount,
-			PromptTokens:     snapshot.PromptTokens,
-			CompletionTokens: snapshot.CompletionTokens,
-			TokenCount:       snapshot.PromptTokens + snapshot.CompletionTokens,
-			Quota:            snapshot.Quota,
-			UserCount:        snapshot.UserCount,
-		})
-		if snapshot.WindowEnd > result.Scope.DataThrough {
-			result.Scope.DataThrough = snapshot.WindowEnd
-		}
-	}
-	result.TokenCount = result.PromptTokens + result.CompletionTokens
-	result.UserCount = int64(len(allUserIds))
-	consumingDepartmentCount, err := s.countConsumingDirectDepartmentsInScope(query.TenantId, resolvedScope.DepartmentIds, query.From, query.To)
+	trend, err := s.GetDepartmentUsageTrend(query)
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	result.Scope.ConsumingDepartmentCount = consumingDepartmentCount
-	result.Scope.IsPartial = result.Scope.DataThrough > 0 && result.Scope.DataThrough < query.To
-	sort.Slice(result.ModelDistribution, func(i, j int) bool {
-		if result.ModelDistribution[i].Quota != result.ModelDistribution[j].Quota {
-			return result.ModelDistribution[i].Quota > result.ModelDistribution[j].Quota
-		}
-		if result.ModelDistribution[i].RequestCount != result.ModelDistribution[j].RequestCount {
-			return result.ModelDistribution[i].RequestCount > result.ModelDistribution[j].RequestCount
-		}
-		return result.ModelDistribution[i].ModelName < result.ModelDistribution[j].ModelName
-	})
-
-	userIds := sortedUsageBucketUserIDs(allUserIds)
-	userRanking, usernames, userOptions, err := s.buildDepartmentUserRanking(query, userIds, resolvedScope.DepartmentIds)
+	models, err := s.GetDepartmentUsageModels(query)
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	result.UserRanking = userRanking
-	result.RecentLogsLink.DepartmentName = result.DeptName
-	result.RecentLogsLink.Usernames = usernames
-	result.RecentLogsLink.UserOptions = userOptions
-	return result, nil
-}
-
-func (s *UsageAggregationService) getDepartmentDescendantDetail(query UsageDetailQuery, resolvedScope DepartmentScope) (UsageDepartmentDetailResult, error) {
-	var snapshots []entmodel.UsageScopeSnapshot
-	if err := s.db.
-		Where("tenant_id = ? AND scope_type = ? AND department_id = ? AND window_start >= ? AND window_end <= ?", query.TenantId, entmodel.UsageScopeTypeDepartment, *query.DeptId, query.From, query.To).
-		Order("window_start ASC, id ASC").
-		Find(&snapshots).Error; err != nil {
-		return UsageDepartmentDetailResult{}, err
-	}
-	if len(snapshots) == 0 {
-		var directSnapshots []entmodel.UsageSnapshot
-		if err := s.db.
-			Where("tenant_id = ? AND dept_id IN ? AND window_start >= ? AND window_end <= ?", query.TenantId, resolvedScope.DepartmentIds, query.From, query.To).
-			Order("window_start ASC, id ASC").
-			Find(&directSnapshots).Error; err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		convertedSnapshots, convertErr := directSnapshotsToScopeSnapshots(directSnapshots, resolvedScope.DepartmentId, resolvedScope.DepartmentName)
-		if convertErr != nil {
-			return UsageDepartmentDetailResult{}, convertErr
-		}
-		snapshots = convertedSnapshots
-	}
-
-	result := UsageDepartmentDetailResult{
-		DeptId:            query.DeptId,
-		DeptName:          resolvedScope.DepartmentName,
-		WindowStart:       query.From,
-		WindowEnd:         query.To,
-		UserRanking:       []UsageDepartmentUserRankItem{},
-		ModelDistribution: []entmodel.UsageSnapshotModelStat{},
-		Trend:             []UsageDepartmentTrendPoint{},
-		RecentLogsLink: UsageRecentLogsLink{
-			Path:           "/usage-logs/common",
-			Section:        "common",
-			DepartmentId:   query.DeptId,
-			DepartmentName: resolvedScope.DepartmentName,
-			StartTimestamp: query.From,
-			EndTimestamp:   query.To - 1,
-			Usernames:      []string{},
-			UserOptions:    []UsageRecentLogsUserOption{},
-		},
-		Scope: UsageDepartmentDetailScope{
-			DepartmentIds:      append([]int{}, resolvedScope.DepartmentIds...),
-			IncludeDescendants: true,
-			MetricBasis:        "subtree",
-			DepartmentCount:    int64(len(resolvedScope.DepartmentIds)),
-		},
-		ChildDepartments: []UsageDepartmentSummaryItem{},
-	}
-	children, err := s.loadDepartmentChildrenUsage(query)
+	usageQuery := query
+	usageQuery.IncludeCost = false
+	users, err := s.GetDepartmentUsageUsers(usageQuery)
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	result.ChildDepartments = children
-
-	allUserIDs := map[int]struct{}{}
-	for _, snapshot := range snapshots {
-		result.RequestCount += snapshot.RequestCount
-		result.PromptTokens += snapshot.PromptTokens
-		result.CompletionTokens += snapshot.CompletionTokens
-		result.Quota += snapshot.Quota
-		if snapshot.WindowEnd > result.Scope.DataThrough {
-			result.Scope.DataThrough = snapshot.WindowEnd
-		}
-		stats, err := snapshot.ParsedModelDistribution()
-		if err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		result.ModelDistribution = mergeUsageModelStats(result.ModelDistribution, stats)
-		userIDs, err := snapshot.ParsedUserIds()
-		if err != nil {
-			return UsageDepartmentDetailResult{}, err
-		}
-		for _, userID := range userIDs {
-			allUserIDs[userID] = struct{}{}
-		}
-		result.Trend = append(result.Trend, UsageDepartmentTrendPoint{
-			WindowStart:      snapshot.WindowStart,
-			WindowEnd:        snapshot.WindowEnd,
-			RequestCount:     snapshot.RequestCount,
-			PromptTokens:     snapshot.PromptTokens,
-			CompletionTokens: snapshot.CompletionTokens,
-			TokenCount:       snapshot.PromptTokens + snapshot.CompletionTokens,
-			Quota:            snapshot.Quota,
-			UserCount:        snapshot.UserCount,
-		})
-	}
-	result.TokenCount = result.PromptTokens + result.CompletionTokens
-	result.UserCount = int64(len(allUserIDs))
-	consumingDepartmentCount, err := s.countConsumingDirectDepartmentsInScope(query.TenantId, resolvedScope.DepartmentIds, query.From, query.To)
+	children, err := s.GetDepartmentUsageChildren(usageQuery)
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	result.Scope.ConsumingDepartmentCount = consumingDepartmentCount
-	result.Scope.IsPartial = result.Scope.DataThrough > 0 && result.Scope.DataThrough < query.To
-	sort.Slice(result.ModelDistribution, func(i, j int) bool {
-		if result.ModelDistribution[i].Quota != result.ModelDistribution[j].Quota {
-			return result.ModelDistribution[i].Quota > result.ModelDistribution[j].Quota
-		}
-		if result.ModelDistribution[i].RequestCount != result.ModelDistribution[j].RequestCount {
-			return result.ModelDistribution[i].RequestCount > result.ModelDistribution[j].RequestCount
-		}
-		return result.ModelDistribution[i].ModelName < result.ModelDistribution[j].ModelName
-	})
-
-	userIDs := sortedUsageBucketUserIDs(allUserIDs)
-	userRanking, usernames, userOptions, err := s.buildDepartmentUserRanking(query, userIDs, resolvedScope.DepartmentIds)
-	if err != nil {
-		return UsageDepartmentDetailResult{}, err
-	}
-	result.UserRanking = userRanking
-	result.RecentLogsLink.Usernames = usernames
-	result.RecentLogsLink.UserOptions = userOptions
+	result.Trend = trend.Trend
+	result.ModelDistribution = models.ModelDistribution
+	result.UserRanking, result.UserRankingCoverage = users.UserRanking, users.UserRankingCoverage
+	result.ChildDepartments = children.ChildDepartments
 	return result, nil
 }
 
@@ -1129,128 +895,6 @@ func mergeUsageModelStats(base []entmodel.UsageSnapshotModelStat, extra []entmod
 		merged = append(merged, *stat)
 	}
 	return merged
-}
-
-func (s *UsageAggregationService) buildDepartmentUserRanking(query UsageDetailQuery, userIds []int, departmentIDs []int) ([]UsageDepartmentUserRankItem, []string, []UsageRecentLogsUserOption, error) {
-	if len(userIds) == 0 {
-		return []UsageDepartmentUserRankItem{}, []string{}, []UsageRecentLogsUserOption{}, nil
-	}
-
-	var logs []model.Log
-	if err := s.logDB.
-		Select("user_id", "username", "model_name", "quota", "prompt_tokens", "completion_tokens", "created_at").
-		Where("type = ? AND created_at >= ? AND created_at < ? AND user_id IN ?", model.LogTypeConsume, query.From, query.To, userIds).
-		Order("created_at ASC, id ASC").
-		Find(&logs).Error; err != nil {
-		return nil, nil, nil, err
-	}
-
-	memberships, _, err := s.loadMembershipContext(query.TenantId, userIds, query.From, query.To)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	allowedDepartments := make(map[int]struct{}, len(departmentIDs))
-	for _, departmentID := range departmentIDs {
-		allowedDepartments[departmentID] = struct{}{}
-	}
-	filteredLogs := make([]model.Log, 0, len(logs))
-	for _, logRow := range logs {
-		if !usageLogMatchesDepartment(logRow, allowedDepartments, memberships[logRow.UserId]) {
-			continue
-		}
-		filteredLogs = append(filteredLogs, logRow)
-	}
-	return buildUsageUserRankingItems(s.db, filteredLogs)
-}
-
-func buildUsageUserRankingItems(db *gorm.DB, logs []model.Log) ([]UsageDepartmentUserRankItem, []string, []UsageRecentLogsUserOption, error) {
-	userIDs := uniqueUsageUserIDs(logs)
-	currentUsers, err := loadCurrentUserIdentities(db, userIDs)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	ranking := make(map[int]*UsageDepartmentUserRankItem, len(userIDs))
-	for _, logRow := range logs {
-		item, ok := ranking[logRow.UserId]
-		if !ok {
-			currentUser := currentUsers[logRow.UserId]
-			item = &UsageDepartmentUserRankItem{
-				UserId:      logRow.UserId,
-				Username:    firstNonEmpty(currentUser.Username, logRow.Username),
-				DisplayName: currentUser.DisplayName,
-			}
-			ranking[logRow.UserId] = item
-		}
-		if item.Username == "" {
-			item.Username = firstNonEmpty(currentUsers[logRow.UserId].Username, logRow.Username)
-		}
-		if item.DisplayName == "" {
-			item.DisplayName = currentUsers[logRow.UserId].DisplayName
-		}
-		item.RequestCount++
-		item.PromptTokens += int64(logRow.PromptTokens)
-		item.CompletionTokens += int64(logRow.CompletionTokens)
-		item.TokenCount += int64(logRow.PromptTokens + logRow.CompletionTokens)
-		item.Quota += int64(logRow.Quota)
-	}
-
-	items := make([]UsageDepartmentUserRankItem, 0, len(ranking))
-	usernames := make([]string, 0, len(ranking))
-	userOptions := make([]UsageRecentLogsUserOption, 0, len(ranking))
-	for _, item := range ranking {
-		items = append(items, *item)
-		if item.Username != "" {
-			usernames = append(usernames, item.Username)
-			userOptions = append(userOptions, UsageRecentLogsUserOption{
-				UserId:      item.UserId,
-				Username:    item.Username,
-				DisplayName: item.DisplayName,
-			})
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Quota != items[j].Quota {
-			return items[i].Quota > items[j].Quota
-		}
-		if items[i].RequestCount != items[j].RequestCount {
-			return items[i].RequestCount > items[j].RequestCount
-		}
-		if items[i].TokenCount != items[j].TokenCount {
-			return items[i].TokenCount > items[j].TokenCount
-		}
-		if items[i].DisplayName != items[j].DisplayName {
-			return items[i].DisplayName < items[j].DisplayName
-		}
-		if items[i].Username != items[j].Username {
-			return items[i].Username < items[j].Username
-		}
-		return items[i].UserId < items[j].UserId
-	})
-	sort.Strings(usernames)
-	sort.Slice(userOptions, func(i, j int) bool {
-		if userOptions[i].DisplayName != userOptions[j].DisplayName {
-			return userOptions[i].DisplayName < userOptions[j].DisplayName
-		}
-		if userOptions[i].Username != userOptions[j].Username {
-			return userOptions[i].Username < userOptions[j].Username
-		}
-		return userOptions[i].UserId < userOptions[j].UserId
-	})
-	return items, usernames, userOptions, nil
-}
-
-func usageLogMatchesDepartment(logRow model.Log, allowedDepartments map[int]struct{}, memberships []entmodel.UserDepartment) bool {
-	for _, membership := range memberships {
-		if _, exists := allowedDepartments[membership.DepartmentId]; !exists {
-			continue
-		}
-		if usageMembershipEffectiveAt(membership, logRow.CreatedAt) {
-			return true
-		}
-	}
-	return false
 }
 
 func deleteUsageSnapshotsForWindow(tx *gorm.DB, window UsageAggregationWindow) error {

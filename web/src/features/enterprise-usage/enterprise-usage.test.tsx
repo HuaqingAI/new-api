@@ -1387,7 +1387,7 @@ describe('Enterprise usage overview dashboard', () => {
       'Engineering',
       'Current Department Analysis',
       'Usage Trend',
-      'User Ranking',
+      'User Usage Ranking',
       'Sort by Quota',
       'Sort by Requests',
       'Sort by Tokens',

@@ -38,8 +38,13 @@ import {
 } from '../api'
 import { useDepartmentUsageDetail } from '../hooks/use-department-usage-detail'
 import { useDepartmentUsagePeers } from '../hooks/use-department-usage-peers'
+import { useDepartmentUsageSection } from '../hooks/use-department-usage-section'
 import { EnterpriseUsageContent } from '../index'
-import type { CostCoverage, DepartmentUsageDetailResponse } from '../types'
+import type {
+  CostCoverage,
+  DepartmentUsageAnalysisSections,
+  DepartmentUsageDetailResponse,
+} from '../types'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -180,7 +185,226 @@ function renderDetail(
   )
 }
 
-it.each(['User Ranking', 'Child Department Usage', 'Peer Department Snapshot'])(
+function readySections(): DepartmentUsageAnalysisSections {
+  return {
+    trend: { data: detail, isLoading: false, error: null, refetch: vi.fn() },
+    models: {
+      data: {
+        model_distribution: [
+          {
+            model_name: 'example-model',
+            request_count: 1,
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            quota: 100,
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    },
+    users: { data: detail, isLoading: false, error: null, refetch: vi.fn() },
+    children: { data: detail, isLoading: false, error: null, refetch: vi.fn() },
+  }
+}
+
+it.each([
+  ['trend', 'Usage Trend'],
+  ['models', 'Model Distribution'],
+  ['users', 'User Usage Ranking'],
+  ['children', 'Child Department Usage Ranking'],
+] as const)(
+  'keeps %s loading local while context and other analysis queries resolve independently',
+  (section, title) => {
+    const sections = readySections()
+    sections[section] = {
+      ...sections[section],
+      data: undefined,
+      isLoading: true,
+    }
+    renderDetail({
+      detail: null,
+      detailLoading: true,
+      isLoading: true,
+      sections,
+    })
+    const card = screen
+      .getByText(title, { selector: '[data-slot="card-title"]' })
+      .closest('[data-slot="card"]') as HTMLElement
+    expect(within(card).getByText('Loading...')).toBeVisible()
+    expect(within(card).queryByRole('table')).not.toBeInTheDocument()
+    if (section !== 'models') {
+      expect(screen.getByText('example-model')).toBeVisible()
+    }
+    if (section !== 'users') {
+      expect(screen.getByText('Alice')).toBeVisible()
+    }
+    if (section !== 'children') {
+      expect(screen.getByText('Child')).toBeVisible()
+    }
+  }
+)
+
+it('retries only the failed analysis section while other results remain visible', () => {
+  const sections = readySections()
+  sections.trend = {
+    data: undefined,
+    isLoading: false,
+    error: new Error('Trend request failed'),
+    refetch: vi.fn(),
+  }
+  renderDetail({ sections })
+  const trend = screen
+    .getByText('Usage Trend')
+    .closest('[data-slot="card"]') as HTMLElement
+  expect(within(trend).getByText('Trend request failed')).toBeVisible()
+  within(trend).getByRole('button', { name: 'Retry' }).click()
+  expect(sections.trend.refetch).toHaveBeenCalledOnce()
+  expect(sections.users.refetch).not.toHaveBeenCalled()
+  expect(screen.getByText('example-model')).toBeVisible()
+  expect(screen.getByText('Alice')).toBeVisible()
+  expect(screen.getByText('Child')).toBeVisible()
+})
+
+it('starts all analysis requests before the department context returns', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/enterprise/usage/department-context') {
+      return new Promise(() => {})
+    }
+    return { data: { success: true, data: detail } }
+  })
+  const wrapper = (props: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  )
+  const hook = renderHook(
+    () => {
+      const params = { deptId: 1, from: 100, to: 200, includeDescendants: true }
+      return {
+        context: useDepartmentUsageSection('context', params),
+        trend: useDepartmentUsageSection('trend', params),
+        models: useDepartmentUsageSection('model-distribution', params),
+        users: useDepartmentUsageSection('user-ranking', {
+          ...params,
+          includeCost: true,
+        }),
+        children: useDepartmentUsageSection('children', {
+          ...params,
+          includeCost: true,
+        }),
+      }
+    },
+    { wrapper }
+  )
+  await waitFor(() =>
+    expect(hook.result.current.users.data?.user_ranking).toHaveLength(1)
+  )
+  expect(hook.result.current.context.isLoading).toBe(true)
+  expect(hook.result.current.models.data?.model_distribution).toBeDefined()
+  expect(get.mock.calls.map(([url]) => url)).toEqual(
+    expect.arrayContaining([
+      '/api/enterprise/usage/department-context',
+      '/api/enterprise/usage/department-trend',
+      '/api/enterprise/usage/department-model-distribution',
+      '/api/enterprise/usage/department-user-ranking',
+      '/api/enterprise/usage/department-children',
+    ])
+  )
+  const costRequests = get.mock.calls.filter(([, options]) => {
+    const params = options?.params as Record<string, unknown> | undefined
+    return params?.include_cost
+  })
+  expect(costRequests.map(([url]) => url)).toEqual([
+    '/api/enterprise/usage/department-user-ranking',
+    '/api/enterprise/usage/department-children',
+  ])
+})
+
+it('cancels the previous department request and ignores its late result after selection changes', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  let resolvePrevious!: (value: unknown) => void
+  const previousRequest = new Promise((resolve) => {
+    resolvePrevious = resolve
+  })
+  let previousSignal: AbortSignal | undefined
+  vi.spyOn(api, 'get').mockImplementation(async (_url, options) => {
+    const params = options?.params as Record<string, unknown> | undefined
+    if (params?.dept_id === 1) {
+      previousSignal = options?.signal as AbortSignal
+      return previousRequest
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          model_distribution: [
+            {
+              model_name: 'current-department-model',
+              request_count: 1,
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              quota: 100,
+            },
+          ],
+        },
+      },
+    }
+  })
+  const wrapper = (props: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  )
+  const hook = renderHook(
+    ({ deptId }) =>
+      useDepartmentUsageSection('model-distribution', {
+        deptId,
+        from: 100,
+        to: 200,
+      }),
+    { wrapper, initialProps: { deptId: 1 } }
+  )
+  await waitFor(() => expect(previousSignal).toBeDefined())
+  hook.rerender({ deptId: 2 })
+  expect(previousSignal?.aborted).toBe(true)
+  await waitFor(() =>
+    expect(hook.result.current.data?.model_distribution[0]?.model_name).toBe(
+      'current-department-model'
+    )
+  )
+  await act(async () =>
+    resolvePrevious({
+      data: {
+        success: true,
+        data: {
+          model_distribution: [
+            {
+              model_name: 'previous-department-model',
+              request_count: 2,
+              prompt_tokens: 20,
+              completion_tokens: 10,
+              quota: 200,
+            },
+          ],
+        },
+      },
+    })
+  )
+  expect(hook.result.current.data?.model_distribution[0]?.model_name).toBe(
+    'current-department-model'
+  )
+})
+
+it.each([
+  'User Usage Ranking',
+  'Child Department Usage Ranking',
+  'Peer Department Usage Ranking',
+])(
   'shows the shared calculated cost in %s when department detail opens',
   (title) => {
     renderDetail()
@@ -193,7 +417,7 @@ it.each(['User Ranking', 'Child Department Usage', 'Peer Department Snapshot'])(
     expect(
       within(card).getByRole('button', { name: 'Usage cost details' })
     ).toHaveTextContent('$1.25')
-    if (title === 'Child Department Usage') {
+    if (title === 'Child Department Usage Ranking') {
       expect(
         within(card)
           .getAllByRole('columnheader')
@@ -215,7 +439,7 @@ it.each(['User Ranking', 'Child Department Usage', 'Peer Department Snapshot'])(
           .map((cell) => cell.textContent)
       ).toEqual(['1', '10', '5'])
     }
-    if (title === 'Peer Department Snapshot') {
+    if (title === 'Peer Department Usage Ranking') {
       expect(
         within(card).queryByRole('columnheader', { name: 'Model Distribution' })
       ).not.toBeInTheDocument()
@@ -270,6 +494,171 @@ it('keeps stale costs hidden in all detail tables while cost facts are rebuilt',
   ).toBeGreaterThanOrEqual(3)
   expect(screen.queryByText('$0.00')).not.toBeInTheDocument()
   expect(screen.queryByText('$1.25')).not.toBeInTheDocument()
+})
+
+it.each(['building', 'skipped', 'failed'])(
+  'keeps other department analysis available while user ranking hours are %s',
+  (state) => {
+    renderDetail({
+      detail: {
+        ...detail,
+        user_ranking: [],
+        user_ranking_coverage: { ...coverage, state },
+      },
+    })
+    const ranking = screen
+      .getByText('User Usage Ranking')
+      .closest('[data-slot="card"]') as HTMLElement
+    expect(
+      within(ranking).getByText(
+        'Hourly usage data is not ready. Please try again after aggregation completes.'
+      )
+    ).toBeVisible()
+    expect(
+      within(ranking).getByRole('progressbar', {
+        name: 'Hourly usage data preparation progress',
+      })
+    ).toBeVisible()
+    expect(within(ranking).queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      within(ranking).queryByText(
+        'No department members consumed within this time range'
+      )
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('Usage Trend')).toBeVisible()
+    expect(
+      screen.getByText('Model Distribution', {
+        selector: '[data-slot="card-title"]',
+      })
+    ).toBeVisible()
+    expect(screen.getByText('Child Department Usage Ranking')).toBeVisible()
+  }
+)
+
+it('shows user ranking when hourly usage data is ready', () => {
+  renderDetail({
+    detail: {
+      ...detail,
+      user_ranking_coverage: {
+        ...coverage,
+        state: 'ready',
+        ready_hours: 1,
+        pending_hours: 0,
+      },
+    },
+  })
+  const ranking = screen
+    .getByText('User Usage Ranking')
+    .closest('[data-slot="card"]') as HTMLElement
+  expect(within(ranking).getByRole('table')).toBeVisible()
+  expect(within(ranking).getByText('Alice')).toBeVisible()
+  expect(
+    within(ranking).queryByText(
+      'Hourly usage data is not ready. Please try again after aggregation completes.'
+    )
+  ).not.toBeInTheDocument()
+})
+
+it('rejects a CSV export error while hourly usage data is incomplete', async () => {
+  const message =
+    'Hourly usage data is not ready. Please try again after aggregation completes.'
+  const errorBlob = new Blob(
+    [
+      JSON.stringify({
+        success: false,
+        message,
+        code: 'HOURLY_USAGE_NOT_READY',
+      }),
+    ],
+    { type: 'application/json' }
+  )
+  vi.spyOn(errorBlob, 'text').mockResolvedValue(
+    JSON.stringify({ success: false, message, code: 'HOURLY_USAGE_NOT_READY' })
+  )
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: errorBlob,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  })
+  await expect(
+    exportDepartmentUsageCSV({ from: 100, to: 200, departmentId: 1 })
+  ).rejects.toThrow(message)
+})
+
+it('reloads user ranking when hourly usage data becomes ready without requesting cost', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  let resolveCoverage!: (value: unknown) => void
+  const coverageRequest = new Promise((resolve) => {
+    resolveCoverage = resolve
+  })
+  let resolveRanking!: (value: unknown) => void
+  const rankingRequest = new Promise((resolve) => {
+    resolveRanking = resolve
+  })
+  const ready = {
+    ...coverage,
+    state: 'ready',
+    readiness_token: 'ready',
+    ready_hours: 1,
+    pending_hours: 0,
+    retry_after_seconds: null,
+  }
+  let requests = 0
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/enterprise/usage/cost-coverage') return coverageRequest
+    requests++
+    if (requests > 1) return rankingRequest
+    return {
+      data: {
+        success: true,
+        data: {
+          ...detail,
+          user_ranking: requests === 1 ? [] : detail.user_ranking,
+          user_ranking_coverage: requests === 1 ? coverage : ready,
+        },
+      },
+    }
+  })
+  const wrapper = (props: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  )
+  const hook = renderHook(
+    () =>
+      useDepartmentUsageSection('user-ranking', {
+        deptId: 1,
+        from: 100,
+        to: 200,
+      }),
+    { wrapper }
+  )
+  await waitFor(() =>
+    expect(hook.result.current.data?.user_ranking_coverage?.state).toBe(
+      'building'
+    )
+  )
+  await act(async () =>
+    resolveCoverage({ data: { success: true, data: ready } })
+  )
+  await waitFor(() => expect(requests).toBe(2))
+  expect(hook.result.current.data?.user_ranking_coverage?.state).toBe(
+    'building'
+  )
+  expect(hook.result.current.data?.user_ranking).toEqual([])
+  await act(async () =>
+    resolveRanking({
+      data: {
+        success: true,
+        data: { ...detail, user_ranking_coverage: ready },
+      },
+    })
+  )
+  await waitFor(() =>
+    expect(hook.result.current.data?.user_ranking[0]?.username).toBe('alice')
+  )
+  expect(hook.result.current.data?.user_ranking_coverage?.state).toBe('ready')
+  expect(requests).toBe(2)
 })
 
 it.each(['detail', 'peers'] as const)(

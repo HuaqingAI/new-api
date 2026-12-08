@@ -148,7 +148,7 @@ func (s *UsageAggregationService) applyCostFactEvents(ctx context.Context, datas
 			if to >= event.RangeTo {
 				state = "applied"
 			}
-			if err := tx.Model(&entmodel.CostFactSourceEvent{}).Where("id = ? AND cursor = ?", event.ID, event.Cursor).Updates(map[string]any{"state": state, "cursor": to}).Error; err != nil {
+			if err := tx.Model(&entmodel.CostFactSourceEvent{}).Where(map[string]any{"id": event.ID, "cursor": event.Cursor}).Updates(map[string]any{"state": state, "cursor": to}).Error; err != nil {
 				return err
 			}
 			return tx.Model(&entmodel.CostFactDataset{}).Where("id = ?", dataset.ID).Update("coverage_revision", gorm.Expr("coverage_revision + 1")).Error

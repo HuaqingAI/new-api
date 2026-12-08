@@ -33,7 +33,7 @@ import {
   Send,
   Users,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useForm, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import {
@@ -46,7 +46,10 @@ import {
 import { toast } from 'sonner'
 import z from 'zod'
 
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { PageTransition } from '@/components/page-transition'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -126,10 +129,10 @@ import {
   type DepartmentUsageRankingTreeTableProps,
 } from './components/DepartmentUsageRankingTreeTable'
 import { UsageCostCell } from './components/usage-cost-cell'
-import { useDepartmentUsageDetail } from './hooks/use-department-usage-detail'
 import { useDepartmentUsageOverview } from './hooks/use-department-usage-overview'
 import { useDepartmentUsagePeers } from './hooks/use-department-usage-peers'
 import { useDepartmentUsageRanking } from './hooks/use-department-usage-ranking'
+import { useDepartmentUsageSection } from './hooks/use-department-usage-section'
 import { useDepartmentUsageSummary } from './hooks/use-department-usage-summary'
 import { shouldRefreshSelectedDepartmentUsage } from './lib/department-usage-refresh'
 import {
@@ -149,6 +152,8 @@ import {
 import type {
   CostCalculation,
   CostCoverage,
+  DepartmentUsageAnalysisSections,
+  DepartmentUsageSectionState,
   DepartmentUsageDetailResponse,
   DepartmentUsageOverviewMetrics,
   DepartmentUsagePeersResponse,
@@ -300,12 +305,25 @@ export function EnterpriseUsageOverview() {
     summaryOrder: search.summary_order,
     enabled: shouldRefreshDepartmentUsage,
   })
-  const detailQuery = useDepartmentUsageDetail({
+  const detailParams = {
     deptId: normalizedSearch.dept_id,
     from: resolvedRange.from,
     to: resolvedRange.to,
     tenantId: search.tenant_id,
     includeDescendants: normalizedSearch.dept_id !== undefined,
+  }
+  const detailQuery = useDepartmentUsageSection('context', detailParams)
+  const trendQuery = useDepartmentUsageSection('trend', detailParams)
+  const modelsQuery = useDepartmentUsageSection(
+    'model-distribution',
+    detailParams
+  )
+  const usersQuery = useDepartmentUsageSection('user-ranking', {
+    ...detailParams,
+    includeCost: true,
+  })
+  const childrenQuery = useDepartmentUsageSection('children', {
+    ...detailParams,
     includeCost: true,
   })
   const overviewQuery = useDepartmentUsageOverview({
@@ -576,7 +594,7 @@ export function EnterpriseUsageOverview() {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : t('Request failed')
-      toast.error(message)
+      toast.error(t(message))
     } finally {
       setIsExporting(false)
     }
@@ -606,6 +624,10 @@ export function EnterpriseUsageOverview() {
     if (shouldRefreshDepartmentUsage) {
       void usageQuery.refetch()
       void detailQuery.refetch()
+      void trendQuery.refetch()
+      void modelsQuery.refetch()
+      void usersQuery.refetch()
+      void childrenQuery.refetch()
       void peersQuery.refetch()
     }
   }
@@ -624,6 +646,10 @@ export function EnterpriseUsageOverview() {
             disabled={
               usageQuery.isFetching ||
               detailQuery.isFetching ||
+              trendQuery.isFetching ||
+              modelsQuery.isFetching ||
+              usersQuery.isFetching ||
+              childrenQuery.isFetching ||
               overviewQuery.isFetching ||
               rankingQuery.isLoading ||
               peersQuery.isFetching ||
@@ -683,6 +709,12 @@ export function EnterpriseUsageOverview() {
               selectedDepartmentId={normalizedSearch.dept_id}
               currentDepartmentName={currentDepartment?.name ?? null}
               detail={detailQuery.data ?? null}
+              sections={{
+                trend: trendQuery,
+                models: modelsQuery,
+                users: usersQuery,
+                children: childrenQuery,
+              }}
               detailLoading={detailQuery.isLoading}
               detailErrorMessage={
                 detailQuery.error instanceof Error
@@ -781,6 +813,7 @@ type EnterpriseUsageContentProps = {
   currentDepartmentName?: string | null
   includeDescendants?: boolean
   detail: DepartmentUsageDetailResponse | null
+  sections?: DepartmentUsageAnalysisSections
   detailLoading: boolean
   detailErrorMessage: string | null
   isLoading: boolean
@@ -888,13 +921,24 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
   const peerItems = props.peerItems ?? []
   let analysisSummaryItems = props.items
   if (props.detail) {
-    analysisSummaryItems = [detailToSummaryItem(props.detail)]
+    analysisSummaryItems = [
+      {
+        ...detailToSummaryItem(props.detail),
+        model_distribution:
+          props.sections?.models.data?.model_distribution ??
+          props.detail.model_distribution,
+      },
+    ]
   } else if (selectedSummaryItem) {
     analysisSummaryItems = [selectedSummaryItem]
   }
   const detailPending =
-    hasSelectedDepartment && props.isLoading && props.detail === null
+    !props.sections &&
+    hasSelectedDepartment &&
+    props.isLoading &&
+    props.detail === null
   const detailFailed =
+    !props.sections &&
     hasSelectedDepartment &&
     !detailPending &&
     props.errorMessage &&
@@ -1142,20 +1186,38 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                           {currentDepartmentLabel}
                         </CardDescription>
                       </CardHeader>
-                      <CardContent className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
-                        <ReportStat label={t('Scope')} value={scopeLabel} />
-                        <ReportStat
-                          label={t('Requests')}
-                          value={formatNumber(props.detail?.request_count ?? 0)}
-                        />
-                        <ReportStat
-                          label={t('Users')}
-                          value={formatNumber(props.detail?.user_count ?? 0)}
-                        />
-                        <ReportStat
-                          label={t('Quota')}
-                          value={formatQuota(props.detail?.quota ?? 0)}
-                        />
+                      <CardContent>
+                        <DepartmentAnalysisSectionState
+                          query={
+                            props.sections
+                              ? {
+                                  isLoading: props.detailLoading,
+                                  error: props.detailErrorMessage,
+                                  refetch: props.onRetryDetail,
+                                }
+                              : undefined
+                          }
+                        >
+                          <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
+                            <ReportStat label={t('Scope')} value={scopeLabel} />
+                            <ReportStat
+                              label={t('Requests')}
+                              value={formatNumber(
+                                props.detail?.request_count ?? 0
+                              )}
+                            />
+                            <ReportStat
+                              label={t('Users')}
+                              value={formatNumber(
+                                props.detail?.user_count ?? 0
+                              )}
+                            />
+                            <ReportStat
+                              label={t('Quota')}
+                              value={formatQuota(props.detail?.quota ?? 0)}
+                            />
+                          </div>
+                        </DepartmentAnalysisSectionState>
                       </CardContent>
                     </Card>
                     <Card>
@@ -1183,10 +1245,13 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                     </Card>
                   </div>
 
-                  <EnterpriseUsageSummaryCards items={analysisSummaryItems} />
+                  {!props.sections || props.detail ? (
+                    <EnterpriseUsageSummaryCards items={analysisSummaryItems} />
+                  ) : null}
 
                   <DepartmentUsageDetailPanel
                     detail={props.detail}
+                    sections={props.sections}
                     isLoading={props.detailLoading}
                     errorMessage={props.detailErrorMessage}
                     rankSort={props.rankSort}
@@ -1196,11 +1261,25 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                     onOpenRecentLogs={props.onOpenRecentLogs}
                   />
 
-                  {props.detail?.child_departments.length ? (
+                  {props.sections || props.detail?.child_departments.length ? (
                     <DepartmentChildUsageTable
-                      items={props.detail.child_departments}
-                      coverage={props.detail.cost_coverage}
-                      calculation={props.detail.cost_calculation}
+                      query={props.sections?.children}
+                      items={
+                        props.sections
+                          ? (props.sections.children.data?.child_departments ??
+                            [])
+                          : (props.detail?.child_departments ?? [])
+                      }
+                      coverage={
+                        props.sections
+                          ? props.sections.children.data?.cost_coverage
+                          : props.detail?.cost_coverage
+                      }
+                      calculation={
+                        props.sections
+                          ? props.sections.children.data?.cost_calculation
+                          : props.detail?.cost_calculation
+                      }
                       onSelectDepartment={props.onSelectDepartment}
                     />
                   ) : null}
@@ -1209,7 +1288,9 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                     <CardHeader className='gap-3'>
                       <div className='flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between'>
                         <div>
-                          <CardTitle>{t('Peer Department Snapshot')}</CardTitle>
+                          <CardTitle>
+                            {t('Peer Department Usage Ranking')}
+                          </CardTitle>
                           <CardDescription>
                             {props.peers?.parent_department_name
                               ? t('Peers under {{department}}', {
@@ -1613,6 +1694,7 @@ function EnterpriseUsageTrendChart(props: {
 }
 
 function DepartmentChildUsageTable(props: {
+  query?: DepartmentUsageSectionState<'children'>
   items: DepartmentUsageSummaryItem[]
   coverage?: CostCoverage | null
   calculation?: CostCalculation | null
@@ -1623,55 +1705,69 @@ function DepartmentChildUsageTable(props: {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t('Child Department Usage')}</CardTitle>
+        <CardTitle>{t('Child Department Usage Ranking')}</CardTitle>
         <CardDescription>
           {t('Each child department includes its complete subtree usage.')}
         </CardDescription>
       </CardHeader>
       <CardContent className='overflow-x-auto'>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('Department')}</TableHead>
-              <TableHead>{t('Requests')}</TableHead>
-              <TableHead>{t('Prompt Tokens')}</TableHead>
-              <TableHead>{t('Completion Tokens')}</TableHead>
-              <TableHead>{t('Quota')}</TableHead>
-              <TableHead className='text-right'>{t('Usage cost')}</TableHead>
-              <TableHead>{t('Users')}</TableHead>
-              <TableHead>{t('Actions')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {props.items.map((item) => (
-              <TableRow key={item.dept_id}>
-                <TableCell className='font-medium'>{item.dept_name}</TableCell>
-                <TableCell>{formatNumber(item.request_count)}</TableCell>
-                <TableCell>{formatNumber(item.prompt_tokens)}</TableCell>
-                <TableCell>{formatNumber(item.completion_tokens)}</TableCell>
-                <TableCell>{formatQuota(item.quota)}</TableCell>
-                <TableCell className='text-right'>
-                  <UsageCostCell
-                    item={item}
-                    coverage={props.coverage}
-                    calculation={props.calculation}
-                  />
-                </TableCell>
-                <TableCell>{formatNumber(item.user_count)}</TableCell>
-                <TableCell>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    onClick={() => props.onSelectDepartment(item.dept_id)}
-                  >
-                    {t('Use as Current Context')}
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+        <DepartmentAnalysisSectionState query={props.query}>
+          {props.items.length === 0 ? (
+            <EmptyState
+              title={t('No department usage data for this time range')}
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('Department')}</TableHead>
+                  <TableHead>{t('Requests')}</TableHead>
+                  <TableHead>{t('Prompt Tokens')}</TableHead>
+                  <TableHead>{t('Completion Tokens')}</TableHead>
+                  <TableHead>{t('Quota')}</TableHead>
+                  <TableHead className='text-right'>
+                    {t('Usage cost')}
+                  </TableHead>
+                  <TableHead>{t('Users')}</TableHead>
+                  <TableHead>{t('Actions')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {props.items.map((item) => (
+                  <TableRow key={item.dept_id}>
+                    <TableCell className='font-medium'>
+                      {item.dept_name}
+                    </TableCell>
+                    <TableCell>{formatNumber(item.request_count)}</TableCell>
+                    <TableCell>{formatNumber(item.prompt_tokens)}</TableCell>
+                    <TableCell>
+                      {formatNumber(item.completion_tokens)}
+                    </TableCell>
+                    <TableCell>{formatQuota(item.quota)}</TableCell>
+                    <TableCell className='text-right'>
+                      <UsageCostCell
+                        item={item}
+                        coverage={props.coverage}
+                        calculation={props.calculation}
+                      />
+                    </TableCell>
+                    <TableCell>{formatNumber(item.user_count)}</TableCell>
+                    <TableCell>
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={() => props.onSelectDepartment(item.dept_id)}
+                      >
+                        {t('Use as Current Context')}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </DepartmentAnalysisSectionState>
       </CardContent>
     </Card>
   )
@@ -1924,6 +2020,7 @@ const detailTrendChartConfig = {
 
 function DepartmentUsageDetailPanel(props: {
   detail: DepartmentUsageDetailResponse | null
+  sections?: DepartmentUsageAnalysisSections
   isLoading: boolean
   errorMessage: string | null
   rankSort: DepartmentUsageUserRankSort
@@ -1933,6 +2030,10 @@ function DepartmentUsageDetailPanel(props: {
   onOpenRecentLogs: (entry: DepartmentUsageLogEntryLink) => void
 }) {
   const { t } = useTranslation()
+  const ranking = props.sections ? props.sections.users.data : props.detail
+  const rankingReady =
+    !ranking?.user_ranking_coverage ||
+    ranking.user_ranking_coverage.state === 'ready'
 
   return (
     <Card className='border-dashed'>
@@ -1941,7 +2042,7 @@ function DepartmentUsageDetailPanel(props: {
           <div className='space-y-1'>
             <CardTitle>{t('Current Department Analysis')}</CardTitle>
             <CardDescription>
-              {props.detail?.dept_name
+              {props.detail?.dept_name || props.sections
                 ? t(
                     'Inspect top users, model mix, time trend, and recent logs.'
                   )
@@ -1968,8 +2069,10 @@ function DepartmentUsageDetailPanel(props: {
         </div>
       </CardHeader>
       <CardContent>
-        {props.isLoading ? <EnterpriseUsageSkeleton /> : null}
-        {!props.isLoading && props.errorMessage ? (
+        {props.isLoading && !props.sections ? (
+          <EnterpriseUsageSkeleton />
+        ) : null}
+        {!props.sections && !props.isLoading && props.errorMessage ? (
           <Alert variant='destructive' className='gap-2'>
             <AlertTriangle className='size-4' />
             <AlertTitle>{t('Unable to load department usage')}</AlertTitle>
@@ -1981,7 +2084,10 @@ function DepartmentUsageDetailPanel(props: {
             </div>
           </Alert>
         ) : null}
-        {!props.isLoading && !props.errorMessage && props.detail == null ? (
+        {!props.sections &&
+        !props.isLoading &&
+        !props.errorMessage &&
+        props.detail == null ? (
           <Empty>
             <EmptyHeader>
               <EmptyMedia variant='icon'>
@@ -1996,38 +2102,45 @@ function DepartmentUsageDetailPanel(props: {
             </EmptyHeader>
           </Empty>
         ) : null}
-        {!props.isLoading && !props.errorMessage && props.detail != null ? (
+        {props.sections ||
+        (!props.isLoading && !props.errorMessage && props.detail != null) ? (
           <div className='space-y-4'>
-            <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
-              <ReportStat
-                label={t('Metric Basis')}
-                value={
-                  props.detail.scope?.metric_basis === 'subtree'
-                    ? t('Department subtree')
-                    : t('Direct department')
-                }
-              />
-              <ReportStat
-                label={t('Organization Departments')}
-                value={formatNumber(props.detail.scope?.department_count ?? 1)}
-              />
-              <ReportStat
-                label={t('Consuming Departments')}
-                value={formatNumber(
-                  props.detail.scope?.consuming_department_count ?? 0
-                )}
-              />
-              <ReportStat
-                label={t('Data Aggregated Through')}
-                value={formatOptionalTimestamp(
-                  props.detail.scope?.data_through
-                )}
-              />
-            </div>
-            {props.detail.scope?.is_partial ? (
-              <div className='text-muted-foreground text-xs'>
-                {t('The current hour is not included yet')}
-              </div>
+            {props.detail ? (
+              <>
+                <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
+                  <ReportStat
+                    label={t('Metric Basis')}
+                    value={
+                      props.detail.scope?.metric_basis === 'subtree'
+                        ? t('Department subtree')
+                        : t('Direct department')
+                    }
+                  />
+                  <ReportStat
+                    label={t('Organization Departments')}
+                    value={formatNumber(
+                      props.detail.scope?.department_count ?? 1
+                    )}
+                  />
+                  <ReportStat
+                    label={t('Consuming Departments')}
+                    value={formatNumber(
+                      props.detail.scope?.consuming_department_count ?? 0
+                    )}
+                  />
+                  <ReportStat
+                    label={t('Data Aggregated Through')}
+                    value={formatOptionalTimestamp(
+                      props.detail.scope?.data_through
+                    )}
+                  />
+                </div>
+                {props.detail.scope?.is_partial ? (
+                  <div className='text-muted-foreground text-xs'>
+                    {t('The current hour is not included yet')}
+                  </div>
+                ) : null}
+              </>
             ) : null}
             <div className='grid gap-4 xl:grid-cols-[1.1fr_0.9fr]'>
               <Card>
@@ -2038,7 +2151,15 @@ function DepartmentUsageDetailPanel(props: {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <DepartmentUsageTrendChart trend={props.detail.trend} />
+                  <DepartmentAnalysisSectionState query={props.sections?.trend}>
+                    <DepartmentUsageTrendChart
+                      trend={
+                        props.sections
+                          ? (props.sections.trend.data?.trend ?? [])
+                          : (props.detail?.trend ?? [])
+                      }
+                    />
+                  </DepartmentAnalysisSectionState>
                 </CardContent>
               </Card>
               <Card>
@@ -2051,9 +2172,18 @@ function DepartmentUsageDetailPanel(props: {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <DepartmentModelDistributionTable
-                    items={props.detail.model_distribution}
-                  />
+                  <DepartmentAnalysisSectionState
+                    query={props.sections?.models}
+                  >
+                    <DepartmentModelDistributionTable
+                      items={
+                        props.sections
+                          ? (props.sections.models.data?.model_distribution ??
+                            [])
+                          : (props.detail?.model_distribution ?? [])
+                      }
+                    />
+                  </DepartmentAnalysisSectionState>
                 </CardContent>
               </Card>
             </div>
@@ -2061,7 +2191,7 @@ function DepartmentUsageDetailPanel(props: {
               <CardHeader className='gap-3'>
                 <div className='flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between'>
                   <div>
-                    <CardTitle>{t('User Ranking')}</CardTitle>
+                    <CardTitle>{t('User Usage Ranking')}</CardTitle>
                     <CardDescription>
                       {t(
                         'Ranking is calculated only within the current department scope.'
@@ -2092,40 +2222,63 @@ function DepartmentUsageDetailPanel(props: {
                 </div>
               </CardHeader>
               <CardContent className='space-y-3'>
-                <CostCoverageStatus
-                  coverage={props.detail.cost_coverage}
-                  calculation={props.detail.cost_calculation}
-                  onRetry={props.onRetry}
-                />
-                <DepartmentUserRankingTable
-                  coverage={props.detail.cost_coverage}
-                  calculation={props.detail.cost_calculation}
-                  items={sortDepartmentUserRanking(
-                    props.detail.user_ranking,
-                    props.rankSort
+                <DepartmentAnalysisSectionState query={props.sections?.users}>
+                  {!rankingReady ? (
+                    <CostCoverageStatus
+                      purpose='usage'
+                      coverage={ranking?.user_ranking_coverage}
+                      onRetry={() => {
+                        if (props.sections) void props.sections.users.refetch()
+                        else props.onRetry()
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <CostCoverageStatus
+                        coverage={ranking?.cost_coverage}
+                        calculation={ranking?.cost_calculation}
+                        onRetry={() => {
+                          if (props.sections) {
+                            void props.sections.users.refetch()
+                          } else {
+                            props.onRetry()
+                          }
+                        }}
+                      />
+                      <DepartmentUserRankingTable
+                        coverage={ranking?.cost_coverage}
+                        calculation={ranking?.cost_calculation}
+                        items={sortDepartmentUserRanking(
+                          ranking?.user_ranking ?? [],
+                          props.rankSort
+                        )}
+                      />
+                    </>
                   )}
-                />
-                <div className='text-muted-foreground flex flex-wrap gap-2 text-xs'>
-                  <span>{t('Recent Logs User Filter')}:</span>
-                  {resolveRecentLogsUserOptions(
-                    props.detail.recent_logs_entry
-                  ).map((user) => (
-                    <span
-                      key={user.username}
-                      className={
-                        user.username === props.selectedLogUser
-                          ? 'bg-primary/10 text-primary rounded-full px-2 py-1'
-                          : 'bg-muted rounded-full px-2 py-1'
-                      }
-                    >
-                      {formatEnterpriseUserPrimary({
-                        displayName: user.display_name,
-                        username: user.username,
-                        userId: user.user_id,
-                      })}
-                    </span>
-                  ))}
-                </div>
+                </DepartmentAnalysisSectionState>
+                {props.detail ? (
+                  <div className='text-muted-foreground flex flex-wrap gap-2 text-xs'>
+                    <span>{t('Recent Logs User Filter')}:</span>
+                    {resolveRecentLogsUserOptions(
+                      props.detail.recent_logs_entry
+                    ).map((user) => (
+                      <span
+                        key={user.username}
+                        className={
+                          user.username === props.selectedLogUser
+                            ? 'bg-primary/10 text-primary rounded-full px-2 py-1'
+                            : 'bg-muted rounded-full px-2 py-1'
+                        }
+                      >
+                        {formatEnterpriseUserPrimary({
+                          displayName: user.display_name,
+                          username: user.username,
+                          userId: user.user_id,
+                        })}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           </div>
@@ -2133,6 +2286,34 @@ function DepartmentUsageDetailPanel(props: {
       </CardContent>
     </Card>
   )
+}
+
+function DepartmentAnalysisSectionState(props: {
+  query?: {
+    isLoading: boolean
+    error: Error | string | null
+    refetch: () => unknown
+  }
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
+  if (props.query?.isLoading) return <LoadingState />
+  if (props.query?.error) {
+    return (
+      <ErrorState
+        title={t('Unable to load department usage')}
+        description={t(
+          typeof props.query.error === 'string'
+            ? props.query.error
+            : props.query.error.message
+        )}
+        onRetry={() => {
+          void props.query?.refetch()
+        }}
+      />
+    )
+  }
+  return props.children
 }
 
 function DepartmentUsageTrendChart(props: {

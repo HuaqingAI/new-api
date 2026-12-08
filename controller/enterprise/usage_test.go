@@ -79,6 +79,31 @@ func setupUsageRankingTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	return router, tx
 }
 
+func seedUsageControllerHourlyFacts(t *testing.T, db *gorm.DB, from, to int64, facts []entmodel.CostHourFact) {
+	t.Helper()
+	dataset := entmodel.CostFactDataset{SourceStoreID: entmodel.CostFactSourceStoreID(), FactVersion: entmodel.CostFactVersion, State: "active", BootstrapFrom: from, BootstrapTo: to, LiveStart: to, LivePlannedThrough: to}
+	require.NoError(t, db.Create(&dataset).Error)
+	require.NoError(t, db.Create(&model.Option{Key: entservice.UsageAggregationWatermarkOptionKey(0), Value: strconv.FormatInt(to, 10)}).Error)
+	for hour := from; hour < to; hour += 3600 {
+		require.NoError(t, db.Create(&entmodel.CostFactWindow{
+			DatasetID: dataset.ID, HourStart: hour, HourEnd: hour + 3600,
+			State: "ready", ActiveGeneration: fmt.Sprintf("controller-hour-%d", hour),
+		}).Error)
+	}
+	for i := range facts {
+		fact := &facts[i]
+		fact.DatasetID = dataset.ID
+		fact.Generation = fmt.Sprintf("controller-hour-%d", fact.HourStart)
+		fact.BucketKey = fmt.Sprintf("controller-bucket-%d", i)
+		fact.SegmentFrom, fact.SegmentTo = fact.HourStart, fact.HourStart+3600
+		fact.NormalPositiveQuota = "0"
+		if fact.DirectDepartmentIDs == "" {
+			fact.DirectDepartmentIDs = "[]"
+		}
+		require.NoError(t, db.Create(fact).Error)
+	}
+}
+
 func TestUsageRankingAPIReadsSubtreesAtEveryDepthAndSortsByQuota(t *testing.T) {
 	router, db := setupUsageRankingTest(t)
 	root, child, grandchild, fourth := 1, 11, 111, 1111
@@ -271,6 +296,111 @@ func TestUsageFactsAPIKeepsQuotaAndNullableCostsWithoutReadingSourceLogs(t *test
 		invalid := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/cost-coverage?"+suffix, nil))
 		assert.False(t, invalid.Success)
 	}
+}
+
+func TestUsageSectionAPIsReturnIndependentSnapshotsWhileUserFactsArePending(t *testing.T) {
+	router, db := setupEnterpriseControllerTest(t)
+	for _, route := range []struct {
+		path    string
+		handler gin.HandlerFunc
+	}{
+		{"department-context", GetDepartmentUsageContext},
+		{"department-trend", GetDepartmentUsageTrend},
+		{"department-model-distribution", GetDepartmentUsageModels},
+		{"department-user-ranking", GetDepartmentUsageUsers},
+		{"department-children", GetDepartmentUsageChildren},
+	} {
+		router.GET("/api/enterprise/usage/"+route.path, middleware.EnterpriseAdmin(), route.handler)
+	}
+	from, err := model.ParseCostDate("2026-11-01")
+	require.NoError(t, err)
+	to := from + 86400
+	parentID, childID := 1, 2
+	require.NoError(t, db.Model(&entmodel.Department{}).Where("id = ?", childID).Update("parent_id", parentID).Error)
+	for _, id := range []int{parentID, childID} {
+		departmentID := id
+		snapshot := entmodel.UsageScopeSnapshot{
+			ScopeType: entmodel.UsageScopeTypeDepartment, ScopeKey: fmt.Sprintf("department:%d", id), DepartmentId: &departmentID,
+			WindowStart: from, WindowEnd: from + 3600, RequestCount: 3, Quota: 12345, PromptTokens: 30, CompletionTokens: 6,
+		}
+		require.NoError(t, snapshot.SetUserIds([]int{100}))
+		require.NoError(t, snapshot.SetModelDistribution([]entmodel.UsageSnapshotModelStat{{ModelName: "gpt-4o", RequestCount: 3, Quota: 12345}}))
+		require.NoError(t, db.Create(&snapshot).Error)
+	}
+	forbidFacts := true
+	const callback = "test:independent-usage-sections"
+	guard := func(query *gorm.DB) {
+		if query.Statement.Table == "logs" || forbidFacts && strings.HasPrefix(query.Statement.Table, "enterprise_cost_") {
+			query.AddError(fmt.Errorf("independent section queried unavailable source %s", query.Statement.Table))
+		}
+	}
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, guard))
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, guard))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Query().Remove(callback))
+		require.NoError(t, db.Callback().Row().Remove(callback))
+	})
+	query := fmt.Sprintf("?dept_id=1&from=%d&to=%d&include_descendants=true", from, to)
+	for _, section := range []struct {
+		path string
+		keys []string
+	}{
+		{"department-trend", []string{"trend", "scope"}},
+		{"department-model-distribution", []string{"model_distribution"}},
+		{"department-children", []string{"child_departments"}},
+	} {
+		t.Run(section.path, func(t *testing.T) {
+			response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/"+section.path+query, nil))
+			require.True(t, response.Success, response.Message)
+			var data map[string]any
+			require.NoError(t, common.Unmarshal(response.Data, &data))
+			require.Len(t, data, len(section.keys))
+			for _, key := range section.keys {
+				assert.Contains(t, data, key)
+			}
+			assert.Contains(t, string(response.Data), `"request_count":3`)
+		})
+	}
+	contextResponse := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-context"+query, nil))
+	require.True(t, contextResponse.Success, contextResponse.Message)
+	contextData := decodeEnterpriseData[dtoenterprise.DepartmentUsageDetailResponse](t, contextResponse)
+	assert.Equal(t, int64(3), contextData.RequestCount)
+	assert.Equal(t, int64(12345), contextData.Quota)
+	assert.Equal(t, []string{"alice"}, contextData.RecentLogsEntry.Filters.UsernameOptions)
+	assert.Empty(t, contextData.Trend)
+	assert.Empty(t, contextData.ModelDistribution)
+	assert.Empty(t, contextData.UserRanking)
+	assert.Empty(t, contextData.ChildDepartments)
+	forbidFacts = false
+	require.NoError(t, db.Create(&model.Option{Key: entservice.UsageAggregationWatermarkOptionKey(0), Value: strconv.FormatInt(to, 10)}).Error)
+	usersResponse := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-user-ranking"+query+"&include_cost=true&cost_read_mode=hourly_facts_v1", nil))
+	require.True(t, usersResponse.Success, usersResponse.Message)
+	users := decodeEnterpriseData[dtoenterprise.DepartmentUsageUserRankingResponse](t, usersResponse)
+	require.NotNil(t, users.UserRankingCoverage)
+	assert.Equal(t, "building", users.UserRankingCoverage.State)
+	assert.Empty(t, users.UserRanking)
+	var userFields map[string]any
+	require.NoError(t, common.Unmarshal(usersResponse.Data, &userFields))
+	assert.Len(t, userFields, 2)
+	assert.Contains(t, userFields, "user_ranking")
+	assert.Contains(t, userFields, "user_ranking_coverage")
+	exportResponse := performEnterpriseRequest(t, router, http.MethodGet, fmt.Sprintf("/api/enterprise/usage/export?department_id=1&from=%d&to=%d&include_descendants=true", from, to), nil)
+	assert.Equal(t, http.StatusOK, exportResponse.Code)
+	var exportFailure struct {
+		Success bool   `json:"success"`
+		Code    string `json:"code"`
+	}
+	require.NoError(t, common.Unmarshal(exportResponse.Body.Bytes(), &exportFailure))
+	assert.False(t, exportFailure.Success)
+	assert.Equal(t, "HOURLY_USAGE_NOT_READY", exportFailure.Code)
+	childrenResponse := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-children"+query+"&include_cost=true&cost_read_mode=hourly_facts_v1", nil))
+	require.True(t, childrenResponse.Success, childrenResponse.Message)
+	children := decodeEnterpriseData[dtoenterprise.DepartmentUsageChildrenResponse](t, childrenResponse)
+	require.Len(t, children.ChildDepartments, 1)
+	assert.Equal(t, int64(3), children.ChildDepartments[0].RequestCount)
+	require.NotNil(t, children.CostCoverage)
+	assert.Equal(t, "building", children.CostCoverage.State)
+	assert.Nil(t, children.ChildDepartments[0].KnownCostUSD)
 }
 
 func TestCostFactControlAPIKeepsReceiptsAndUnmaterializedPlanProgress(t *testing.T) {
@@ -692,6 +822,11 @@ func TestUsageExportAPIStreamsCSVWithHeadersAndSorting(t *testing.T) {
 	require.NoError(t, rootScope.SetUserIds([]int{100, 101}))
 	require.NoError(t, db.Create(&rootScope).Error)
 
+	seedUsageControllerHourlyFacts(t, db, 1714521600, 1714608000, []entmodel.CostHourFact{
+		{HourStart: 1714521600, UserID: 100, RawRequestCount: "2", RawQuota: "120", RawPromptTokens: "40", RawCompletionTokens: "15"},
+		{HourStart: 1714521600, UserID: 101, RawRequestCount: "1", RawQuota: "200", RawPromptTokens: "60", RawCompletionTokens: "20"},
+	})
+
 	recorder := performEnterpriseRequest(
 		t,
 		router,
@@ -755,8 +890,8 @@ func TestUsageDetailAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 		TenantId:          0,
 		DeptId:            &deptID,
 		DeptName:          "Engineering",
-		WindowStart:       1700000000,
-		WindowEnd:         1700003600,
+		WindowStart:       1699999200,
+		WindowEnd:         1700002800,
 		RequestCount:      1,
 		PromptTokens:      10,
 		CompletionTokens:  5,
@@ -774,7 +909,7 @@ func TestUsageDetailAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 		Quota:            20,
 		PromptTokens:     10,
 		CompletionTokens: 5,
-		CreatedAt:        1700000100,
+		CreatedAt:        1699999300,
 	}).Error)
 	require.NoError(t, db.Create(&entmodel.UserDepartment{
 		TenantId:       0,
@@ -790,22 +925,24 @@ func TestUsageDetailAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 		"display_name": "Alice Zhang",
 	}).Error)
 
-	invalidRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=bad&from=1700000000&to=1700003600", nil)
+	invalidRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=bad&from=1699999200&to=1700002800", nil)
 	invalidResponse := decodeEnterpriseAPIResponse(t, invalidRecorder)
 	require.False(t, invalidResponse.Success)
 	require.Equal(t, "common.invalid_params", invalidResponse.Message)
 
-	missingDeptRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?from=1700000000&to=1700003600", nil)
+	missingDeptRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?from=1699999200&to=1700002800", nil)
 	missingDeptResponse := decodeEnterpriseAPIResponse(t, missingDeptRecorder)
 	require.False(t, missingDeptResponse.Success)
 	require.Equal(t, "common.invalid_params", missingDeptResponse.Message)
 
-	rangeRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1700003600&to=1700000000", nil)
+	rangeRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1700002800&to=1699999200", nil)
 	rangeResponse := decodeEnterpriseAPIResponse(t, rangeRecorder)
 	require.False(t, rangeResponse.Success)
 	require.Equal(t, "common.invalid_params", rangeResponse.Message)
 
-	okRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1700000000&to=1700003600", nil)
+	seedUsageControllerHourlyFacts(t, db, 1699999200, 1700002800, []entmodel.CostHourFact{{HourStart: 1699999200, UserID: 100, DirectDepartmentIDs: "[1]", RawRequestCount: "1", RawQuota: "20", RawPromptTokens: "10", RawCompletionTokens: "5"}})
+
+	okRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1699999200&to=1700002800", nil)
 	okResponse := decodeEnterpriseAPIResponse(t, okRecorder)
 	require.True(t, okResponse.Success, okResponse.Message)
 	require.Contains(t, okRecorder.Body.String(), `"dept_name":"Engineering"`)
@@ -816,8 +953,8 @@ func TestUsageDetailAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 
 	var payload dtoenterprise.DepartmentUsageDetailResponse
 	require.NoError(t, common.Unmarshal(okResponse.Data, &payload))
-	require.Equal(t, int64(1700000000), payload.WindowStart)
-	require.Equal(t, int64(1700003600), payload.WindowEnd)
+	require.Equal(t, int64(1699999200), payload.WindowStart)
+	require.Equal(t, int64(1700002800), payload.WindowEnd)
 	require.NotNil(t, payload.ModelDistribution)
 	require.Empty(t, payload.ModelDistribution)
 	require.Len(t, payload.UserRanking, 1)
@@ -828,7 +965,7 @@ func TestUsageDetailAPIValidatesTimeRangeAndNormalizesArrays(t *testing.T) {
 	require.Len(t, payload.Trend, 1)
 	require.Equal(t, "/usage-logs/common", payload.RecentLogsEntry.Path)
 	require.Equal(t, "common", payload.RecentLogsEntry.Section)
-	require.Equal(t, int64(1700003599), payload.RecentLogsEntry.Filters.EndTimestamp)
+	require.Equal(t, int64(1700002799), payload.RecentLogsEntry.Filters.EndTimestamp)
 	require.Equal(t, "", payload.RecentLogsEntry.Filters.Username)
 	require.Equal(t, []string{"alice_ops"}, payload.RecentLogsEntry.Filters.UsernameOptions)
 	require.Len(t, payload.RecentLogsEntry.Filters.UserOptions, 1)
@@ -850,8 +987,8 @@ func TestUsageDetailAPIKeepsUsernameAndUserIDWhenDisplayNameMissing(t *testing.T
 		TenantId:          0,
 		DeptId:            &deptID,
 		DeptName:          "Engineering",
-		WindowStart:       1700000000,
-		WindowEnd:         1700003600,
+		WindowStart:       1699999200,
+		WindowEnd:         1700002800,
 		RequestCount:      1,
 		PromptTokens:      10,
 		CompletionTokens:  5,
@@ -869,7 +1006,7 @@ func TestUsageDetailAPIKeepsUsernameAndUserIDWhenDisplayNameMissing(t *testing.T
 		Quota:            20,
 		PromptTokens:     10,
 		CompletionTokens: 5,
-		CreatedAt:        1700000100,
+		CreatedAt:        1699999300,
 	}).Error)
 	require.NoError(t, db.Create(&entmodel.UserDepartment{
 		TenantId:       0,
@@ -881,7 +1018,9 @@ func TestUsageDetailAPIKeepsUsernameAndUserIDWhenDisplayNameMissing(t *testing.T
 		LeftAt:         0,
 	}).Error)
 
-	okRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1700000000&to=1700003600", nil)
+	seedUsageControllerHourlyFacts(t, db, 1699999200, 1700002800, []entmodel.CostHourFact{{HourStart: 1699999200, UserID: 101, DirectDepartmentIDs: "[1]", RawRequestCount: "1", RawQuota: "20", RawPromptTokens: "10", RawCompletionTokens: "5"}})
+
+	okRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-detail?dept_id=1&from=1699999200&to=1700002800", nil)
 	okResponse := decodeEnterpriseAPIResponse(t, okRecorder)
 	require.True(t, okResponse.Success, okResponse.Message)
 

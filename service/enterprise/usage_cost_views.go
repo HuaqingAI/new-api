@@ -27,9 +27,11 @@ func (s *UsageAggregationService) GetDepartmentDetail(query UsageDetailQuery) (U
 	if err != nil {
 		return UsageDepartmentDetailResult{}, err
 	}
-	result.UserRanking, err = s.enrichUsageUserRankingCosts(snapshot, query, result.UserRanking)
-	if err != nil {
-		return UsageDepartmentDetailResult{}, err
+	if result.UserRankingCoverage != nil && result.UserRankingCoverage.State == "ready" {
+		result.UserRanking, err = s.enrichUsageUserRankingCosts(snapshot, query, result.UserRanking)
+		if err != nil {
+			return UsageDepartmentDetailResult{}, err
+		}
 	}
 	applyUsageSummaryCosts(snapshot, result.ChildDepartments, query.IncludeDescendants)
 	result.CostContext, result.CostCoverage, result.CostCalculation = metadata.CostContext, metadata.CostCoverage, metadata.CostCalculation

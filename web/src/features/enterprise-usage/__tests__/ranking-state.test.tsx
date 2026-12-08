@@ -120,6 +120,299 @@ afterEach(() => {
 })
 
 describe('department usage ranking navigation', () => {
+  it('exports collapsed descendants in frozen sibling order without expanding the page or refreshing roots', async () => {
+    const requests: { parent_id?: number; cost_context_id?: string }[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const params = config?.params as (typeof requests)[number]
+      requests.push(params)
+      let items = [
+        department(9, null, false, 900),
+        department(1, null, true, 800),
+      ]
+      if (params.parent_id === 1)
+        {items = [department(3, 1, true, 700), department(2, 1, false, 600)]}
+      if (params.parent_id === 3) items = [department(4, 3, false, 500)]
+      return {
+        data: {
+          success: true,
+          data: {
+            ...response(params.parent_id ?? null, items),
+            items: items.map((item) => ({
+              ...item,
+              cost_usd: '1.250000',
+              cost_status: 'estimated',
+            })),
+            cost_context: {
+              id: 'frozen',
+              as_of: 200,
+              expires_at: 9999999999,
+              timezone: 'Asia/Shanghai',
+              algorithm_version: 'daily-resource-quota-v3',
+              coverage_status: 'ready',
+            },
+          },
+        },
+      }
+    })
+    const hook = setup({ from: 100, to: 200, enabled: true, includeCost: true })
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    const rootKey = departmentRankingQueryKey({
+      from: 100,
+      to: 200,
+      includeCost: true,
+    })
+    await act(async () => {
+      hook.client.setQueryData(rootKey, hook.client.getQueryData(rootKey), {
+        updatedAt: Date.now() - 61_000,
+      })
+    })
+    const visibleRows = hook.result.current.rows
+    let rows!: Awaited<ReturnType<typeof hook.result.current.getExportRows>>
+    await act(async () => {
+      rows = await hook.result.current.getExportRows()
+    })
+    expect(rows.map((row) => row.dept_id)).toEqual([9, 1, 3, 4, 2])
+    expect(rows.map((row) => row.depth)).toEqual([0, 0, 1, 2, 1])
+    expect(rows[3].path).toEqual([
+      'Department 1',
+      'Department 3',
+      'Department 4',
+    ])
+    expect(rows.every((row) => row.cost_usd === '1.250000')).toBe(true)
+    expect(requests).toEqual([
+      expect.objectContaining({ include_cost: true }),
+      expect.objectContaining({ parent_id: 1, cost_context_id: 'frozen' }),
+      expect.objectContaining({ parent_id: 3, cost_context_id: 'frozen' }),
+    ])
+    expect(hook.result.current.rows).toEqual(visibleRows)
+    expect(hook.result.current.canCollapseAll).toBe(false)
+    await act(async () => {
+      await hook.result.current.getExportRows()
+    })
+    expect(requests).toHaveLength(3)
+    hook.client.clear()
+  })
+
+  it('rejects the complete export when any collapsed branch fails', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const parent = (config?.params as { parent_id?: number })?.parent_id
+      if (parent === 9) throw new Error('Branch unavailable')
+      const items =
+        parent === undefined
+          ? [department(1, null, true), department(9, null, true)]
+          : [department(2, parent)]
+      return { data: { success: true, data: response(parent ?? null, items) } }
+    })
+    const hook = setup()
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    await act(async () => {
+      await expect(hook.result.current.getExportRows()).rejects.toThrow(
+        'Branch unavailable'
+      )
+    })
+    expect(hook.result.current.rows.map((row) => row.dept_id)).toEqual([1, 9])
+    hook.client.clear()
+  })
+
+  it.each(['expired', 'structure', 'context'] as const)(
+    'rejects an export with a changed %s snapshot without recalculating roots',
+    async (failure) => {
+      let rootRequests = 0
+      vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+        const params = config?.params as { parent_id?: number }
+        if (params.parent_id === undefined) rootRequests++
+        if (failure === 'expired' && params.parent_id !== undefined) {
+          return {
+            data: {
+              success: false,
+              code: 'COST_CONTEXT_EXPIRED',
+              message: 'Expired',
+            },
+          }
+        }
+        const items =
+          params.parent_id === undefined
+            ? [department(1, null, true)]
+            : [department(2, 1)]
+        return {
+          data: {
+            success: true,
+            data: {
+              ...response(
+                params.parent_id ?? null,
+                items,
+                100,
+                failure === 'structure' && params.parent_id !== undefined
+                  ? 'v2'
+                  : 'v1'
+              ),
+              items: items.map((item) => ({
+                ...item,
+                cost_usd: '1.000000',
+                cost_status: 'estimated',
+              })),
+              cost_context: {
+                id:
+                  failure === 'context' && params.parent_id !== undefined
+                    ? 'new-context'
+                    : 'frozen',
+                as_of: 200,
+                expires_at: 9999999999,
+                timezone: 'Asia/Shanghai',
+                algorithm_version: 'daily-resource-quota-v3',
+                coverage_status: 'ready',
+              },
+            },
+          },
+        }
+      })
+      const hook = setup({
+        from: 100,
+        to: 200,
+        enabled: true,
+        includeCost: true,
+      })
+      await waitFor(() => expect(hook.result.current.rows).toHaveLength(1))
+      await act(async () => {
+        await expect(hook.result.current.getExportRows()).rejects.toThrow(
+          failure === 'structure'
+            ? 'Department structure changed. Expand departments again.'
+            : 'Cost calculation expired. Refresh the usage ranking.'
+        )
+      })
+      expect(rootRequests).toBe(1)
+      expect(hook.result.current.costContext?.id).toBe('frozen')
+      expect(hook.result.current.rows).toHaveLength(1)
+      hook.client.clear()
+    }
+  )
+
+  it('rejects a repeated department across export branches instead of duplicating or cycling it', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const parent = (config?.params as { parent_id?: number })?.parent_id
+      const items =
+        parent === undefined
+          ? [department(1, null, true), department(9, null, true)]
+          : [department(2, parent)]
+      return { data: { success: true, data: response(parent ?? null, items) } }
+    })
+    const hook = setup()
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(2))
+    await act(async () => {
+      await expect(hook.result.current.getExportRows()).rejects.toThrow(
+        'Invalid department usage ranking response'
+      )
+    })
+    hook.client.clear()
+  })
+
+  it('shares the four-request queue when exporting more than four collapsed branches', async () => {
+    const pending = new Map<number, ReturnType<typeof deferred<unknown>>>()
+    let active = 0
+    let maximum = 0
+    vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+      const parent = (config?.params as { parent_id?: number })?.parent_id
+      if (parent === undefined) {
+        return {
+          data: {
+            success: true,
+            data: response(
+              null,
+              Array.from({ length: 6 }, (_, index) =>
+                department(index + 1, null, true)
+              )
+            ),
+          },
+        }
+      }
+      active++
+      maximum = Math.max(maximum, active)
+      const request = deferred<unknown>()
+      pending.set(parent, request)
+      try {
+        return await request.promise
+      } finally {
+        active--
+      }
+    })
+    const hook = setup()
+    await waitFor(() => expect(hook.result.current.rows).toHaveLength(6))
+    let result!: ReturnType<typeof hook.result.current.getExportRows>
+    act(() => {
+      result = hook.result.current.getExportRows()
+    })
+    await waitFor(() => expect(pending.size).toBe(4))
+    await act(async () => {
+      for (const [parent, request] of pending) {
+        request.resolve({
+          data: {
+            success: true,
+            data: response(parent, [department(parent + 10, parent)]),
+          },
+        })
+      }
+    })
+    await waitFor(() => expect(pending.size).toBe(6))
+    await act(async () => {
+      for (const [parent, request] of pending) {
+        request.resolve({
+          data: {
+            success: true,
+            data: response(parent, [department(parent + 10, parent)]),
+          },
+        })
+      }
+      expect(await result).toHaveLength(12)
+    })
+    expect(maximum).toBe(4)
+    expect(hook.result.current.rows).toHaveLength(6)
+    hook.client.clear()
+  })
+
+  it.each(['scope', 'unmount', 'collapse', 'refresh'] as const)(
+    'rejects an in-flight export after %s changes its snapshot generation',
+    async (change) => {
+      const branch = deferred<unknown>()
+      let branchRequested = false
+      vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+        const params = config?.params as { parent_id?: number; from: number }
+        if (params.parent_id !== undefined) {
+          branchRequested = true
+          return branch.promise
+        }
+        return {
+          data: {
+            success: true,
+            data: response(null, [department(1, null, true)], params.from),
+          },
+        }
+      })
+      const hook = setup()
+      await waitFor(() => expect(hook.result.current.rows).toHaveLength(1))
+      let result!: Promise<unknown>
+      act(() => {
+        result = hook.result.current.getExportRows().then(
+          () => 'exported',
+          () => 'rejected'
+        )
+      })
+      await waitFor(() => expect(branchRequested).toBe(true))
+      if (change === 'scope')
+        {hook.rerender({ from: 101, to: 200, enabled: true })}
+      else if (change === 'unmount') hook.unmount()
+      else if (change === 'collapse')
+        {act(() => hook.result.current.collapseAll())}
+      else await act(async () => hook.result.current.refresh())
+      await act(async () =>
+        branch.resolve({
+          data: { success: true, data: response(1, [department(2, 1)]) },
+        })
+      )
+      expect(await result).toBe('rejected')
+      hook.client.clear()
+    }
+  )
+
   it('uses the root cost context for every branch and gets a new context on refresh', async () => {
     let contexts = 0
     const requests: {

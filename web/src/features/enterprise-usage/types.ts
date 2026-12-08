@@ -30,7 +30,16 @@ export type UsageModelDistributionItem = {
   quota: number
 }
 
-export type DepartmentUsageSummaryItem = {
+export type UsageCostAmounts = {
+  cost_usd?: string | null
+  metered_cost_usd?: string | null
+  subscription_cost_usd?: string | null
+  known_cost_usd?: string | null
+  cost_status?: 'calculated' | 'estimated' | 'partial' | 'unavailable'
+  cost_reason_codes?: string[]
+}
+
+export type DepartmentUsageSummaryItem = UsageCostAmounts & {
   dept_id: number | null
   dept_name: string
   window_start: number
@@ -81,7 +90,7 @@ export type DepartmentUsageOverviewResponse = {
   is_partial: boolean
 }
 
-export type DepartmentUsageRankingItem = {
+export type DepartmentUsageRankingItem = UsageCostAmounts & {
   dept_id: number
   dept_name: string
   parent_id: number | null
@@ -92,12 +101,6 @@ export type DepartmentUsageRankingItem = {
   completion_tokens: number
   quota: number
   user_count: number
-  cost_usd?: string | null
-  metered_cost_usd?: string | null
-  subscription_cost_usd?: string | null
-  known_cost_usd?: string | null
-  cost_status?: 'calculated' | 'estimated' | 'partial' | 'unavailable'
-  cost_reason_codes?: string[]
 }
 
 export type DepartmentCostContext = {
@@ -198,9 +201,12 @@ export type DepartmentUsageRankingState = {
   collapseAll: () => void
   retry: (departmentId: number) => void
   refresh: () => Promise<void>
+  getExportRows: () => Promise<DepartmentUsageRankingRow[]>
 }
 
 export type DepartmentUsagePeersResponse = {
+  cost_coverage?: CostCoverage | null
+  cost_calculation?: CostCalculation | null
   parent_department_id: number | null
   parent_department_name: string
   items: DepartmentUsageSummaryItem[]
@@ -208,7 +214,7 @@ export type DepartmentUsagePeersResponse = {
   is_partial: boolean
 }
 
-export type DepartmentUsageUserRankItem = {
+export type DepartmentUsageUserRankItem = UsageCostAmounts & {
   user_id: number
   username: string
   display_name: string
@@ -253,6 +259,8 @@ export type DepartmentUsageLogEntryLink = {
 }
 
 export type DepartmentUsageDetailResponse = {
+  cost_coverage?: CostCoverage | null
+  cost_calculation?: CostCalculation | null
   dept_id: number | null
   dept_name: string
   window_start: number

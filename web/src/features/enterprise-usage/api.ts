@@ -141,15 +141,17 @@ export function departmentDetailQueryKey(
   from: number,
   to: number,
   tenantId?: number,
-  includeDescendants?: boolean
+  includeDescendants?: boolean,
+  includeCost?: boolean
 ) {
-  return [
+  const key = [
     ...enterpriseUsageQueryKey,
     'department-detail',
     tenantId === undefined
       ? { deptId, from, to, includeDescendants }
       : { deptId, from, to, tenantId, includeDescendants },
   ] as const
+  return includeCost ? ([...key, 'cost', 'hourly_facts_v1'] as const) : key
 }
 
 export function departmentOverviewQueryKey(
@@ -173,9 +175,10 @@ export function departmentPeersQueryKey(
   tenantId?: number,
   includeDescendants?: boolean,
   summarySort?: DepartmentUsageSummarySort,
-  summaryOrder?: UsageSortOrder
+  summaryOrder?: UsageSortOrder,
+  includeCost?: boolean
 ) {
-  return [
+  const key = [
     ...enterpriseUsageQueryKey,
     'department-peers',
     {
@@ -188,6 +191,7 @@ export function departmentPeersQueryKey(
       summaryOrder,
     },
   ] as const
+  return includeCost ? ([...key, 'cost', 'hourly_facts_v1'] as const) : key
 }
 
 export async function getDepartmentUsageSummary(params: {
@@ -252,10 +256,17 @@ export async function getDepartmentUsagePeers(params: {
   includeDescendants?: boolean
   summarySort?: DepartmentUsageSummarySort
   summaryOrder?: UsageSortOrder
+  includeCost?: boolean
+  signal?: AbortSignal
 }): Promise<ApiResponse<DepartmentUsagePeersResponse>> {
   const res = await api.get('/api/enterprise/usage/department-peers', {
+    signal: params.signal,
+    disableDuplicate: !!params.includeCost,
     params: {
       department_id: params.departmentId,
+      ...(params.includeCost
+        ? { include_cost: true, cost_read_mode: 'hourly_facts_v1' }
+        : {}),
       from: params.from,
       to: params.to,
       ...(params.tenantId === undefined ? {} : { tenant_id: params.tenantId }),
@@ -280,9 +291,13 @@ export async function exportDepartmentUsageCSV(params: {
   departmentId?: number
   includeDescendants?: boolean
   sort?: DepartmentUsageUserRankSort
+  includeCost?: boolean
 }) {
   const res = await api.get('/api/enterprise/usage/export', {
     params: {
+      ...(params.includeCost
+        ? { include_cost: true, cost_read_mode: 'hourly_facts_v1' }
+        : {}),
       from: params.from,
       to: params.to,
       ...(params.tenantId === undefined ? {} : { tenant_id: params.tenantId }),
@@ -352,10 +367,17 @@ export async function getDepartmentUsageDetail(params: {
   to: number
   tenantId?: number
   includeDescendants?: boolean
+  includeCost?: boolean
+  signal?: AbortSignal
 }): Promise<ApiResponse<DepartmentUsageDetailResponse>> {
   const res = await api.get('/api/enterprise/usage/department-detail', {
+    signal: params.signal,
+    disableDuplicate: !!params.includeCost,
     params: {
       dept_id: params.deptId,
+      ...(params.includeCost
+        ? { include_cost: true, cost_read_mode: 'hourly_facts_v1' }
+        : {}),
       from: params.from,
       to: params.to,
       ...(params.tenantId === undefined ? {} : { tenant_id: params.tenantId }),

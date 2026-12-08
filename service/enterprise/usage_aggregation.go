@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -37,6 +38,7 @@ type UsageSummaryQuery struct {
 }
 
 type UsageDepartmentSummaryItem struct {
+	Cost              *types.UsageCostAmounts
 	DeptId            *int
 	DeptName          string
 	WindowStart       int64
@@ -72,6 +74,11 @@ type UsageDetailQuery struct {
 	From               int64
 	To                 int64
 	IncludeDescendants bool
+	IncludeCost        bool
+	CostReadMode       string
+	CostContextID      string
+	UserID             int
+	IsRoot             bool
 }
 
 type UsageDepartmentDetailScope struct {
@@ -85,6 +92,7 @@ type UsageDepartmentDetailScope struct {
 }
 
 type UsageDepartmentUserRankItem struct {
+	Cost             *types.UsageCostAmounts
 	UserId           int
 	Username         string
 	DisplayName      string
@@ -124,6 +132,9 @@ type UsageRecentLogsLink struct {
 }
 
 type UsageDepartmentDetailResult struct {
+	CostContext       *types.UsageCostContext
+	CostCoverage      *types.UsageCostCoverage
+	CostCalculation   *types.UsageCostCalculation
 	DeptId            *int
 	DeptName          string
 	WindowStart       int64
@@ -373,7 +384,7 @@ func (s *UsageAggregationService) GetDepartmentSummary(query UsageSummaryQuery) 
 	return UsageDepartmentSummaryResult{Items: items, Scope: scope}, nil
 }
 
-func (s *UsageAggregationService) GetDepartmentDetail(query UsageDetailQuery) (UsageDepartmentDetailResult, error) {
+func (s *UsageAggregationService) getDepartmentDetail(query UsageDetailQuery) (UsageDepartmentDetailResult, error) {
 	if query.DeptId == nil || query.From < 0 || query.To <= 0 || query.From >= query.To {
 		return UsageDepartmentDetailResult{
 			UserRanking:       []UsageDepartmentUserRankItem{},

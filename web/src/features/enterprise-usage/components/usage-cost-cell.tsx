@@ -27,14 +27,10 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
 
-import type {
-  CostCalculation,
-  CostCoverage,
-  DepartmentUsageRankingItem,
-} from '../types'
+import type { CostCalculation, CostCoverage, UsageCostAmounts } from '../types'
 
 export function UsageCostCell(props: {
-  item: DepartmentUsageRankingItem
+  item: UsageCostAmounts
   coverage?: CostCoverage | null
   calculation?: CostCalculation | null
 }) {

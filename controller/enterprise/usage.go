@@ -276,15 +276,24 @@ func GetDepartmentUsagePeers(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	if !validUsageCostOptions(req.IncludeCost, req.CostContextID, req.CostReadMode) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 
 	sortConfig := entservice.NormalizeUsageSummarySort(readOptionalString(req.SummarySort), readOptionalString(req.SummaryOrder))
-	result, err := entservice.NewUsageAggregationService(model.DB).GetDepartmentPeers(entservice.UsageDepartmentPeersQuery{
+	result, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetDepartmentPeers(entservice.UsageDepartmentPeersQuery{
 		TenantId:           tenantId,
 		DepartmentId:       *req.DepartmentId,
 		From:               req.From,
 		To:                 req.To,
 		IncludeDescendants: req.IncludeDescendants != nil && *req.IncludeDescendants,
 		Sort:               sortConfig,
+		IncludeCost:        req.IncludeCost,
+		CostReadMode:       req.CostReadMode,
+		CostContextID:      req.CostContextID,
+		UserID:             c.GetInt("id"),
+		IsRoot:             c.GetInt("role") == common.RoleRootUser,
 	})
 	if err != nil {
 		writeUsageSummaryError(c, err)
@@ -292,6 +301,9 @@ func GetDepartmentUsagePeers(c *gin.Context) {
 	}
 
 	common.ApiSuccess(c, dtoenterprise.DepartmentUsagePeersResponse{
+		CostContext:          result.CostContext,
+		CostCoverage:         result.CostCoverage,
+		CostCalculation:      result.CostCalculation,
 		ParentDepartmentId:   result.ParentDepartmentId,
 		ParentDepartmentName: result.ParentDepartmentName,
 		Items:                mapDepartmentUsageSummaryItems(result.Items),
@@ -318,19 +330,28 @@ func ExportDepartmentUsageCSV(c *gin.Context) {
 	if !authorizeScopedEnterpriseSummary(c, tenantId, req.DepartmentId) {
 		return
 	}
+	if !validUsageCostOptions(req.IncludeCost, req.CostContextID, req.CostReadMode) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 
 	sortField := readOptionalString(req.Sort)
 	if sortField == "" {
 		sortField = readOptionalString(req.SummarySort)
 	}
 	sortConfig := entservice.NormalizeUsageUserRankSort(sortField)
-	exportResult, err := entservice.NewUsageExportService(model.DB).ExportDepartmentUsageCSV(entservice.DepartmentUsageExportQuery{
+	exportResult, err := entservice.NewUsageExportService(model.DB.WithContext(c.Request.Context())).ExportDepartmentUsageCSV(entservice.DepartmentUsageExportQuery{
 		TenantId:           tenantId,
 		DepartmentId:       req.DepartmentId,
 		From:               req.From,
 		To:                 req.To,
 		Sort:               sortConfig,
 		IncludeDescendants: req.IncludeDescendants != nil && *req.IncludeDescendants,
+		IncludeCost:        req.IncludeCost,
+		CostReadMode:       req.CostReadMode,
+		CostContextID:      req.CostContextID,
+		UserID:             c.GetInt("id"),
+		IsRoot:             c.GetInt("role") == common.RoleRootUser,
 	})
 	if err != nil {
 		writeUsageSummaryError(c, err)
@@ -360,13 +381,22 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	if !validUsageCostOptions(req.IncludeCost, req.CostContextID, req.CostReadMode) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 
-	result, err := entservice.NewUsageAggregationService(model.DB).GetDepartmentDetail(entservice.UsageDetailQuery{
+	result, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetDepartmentDetail(entservice.UsageDetailQuery{
 		TenantId:           tenantId,
 		DeptId:             req.DeptId,
 		From:               req.From,
 		To:                 req.To,
 		IncludeDescendants: req.IncludeDescendants != nil && *req.IncludeDescendants,
+		IncludeCost:        req.IncludeCost,
+		CostReadMode:       req.CostReadMode,
+		CostContextID:      req.CostContextID,
+		UserID:             c.GetInt("id"),
+		IsRoot:             c.GetInt("role") == common.RoleRootUser,
 	})
 	if err != nil {
 		writeUsageSummaryError(c, err)
@@ -376,6 +406,7 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 	userRanking := make([]dtoenterprise.DepartmentUsageUserRankItem, 0, len(result.UserRanking))
 	for _, item := range result.UserRanking {
 		userRanking = append(userRanking, dtoenterprise.DepartmentUsageUserRankItem{
+			UsageCostAmounts: item.Cost,
 			UserId:           item.UserId,
 			Username:         item.Username,
 			DisplayName:      item.DisplayName,
@@ -422,6 +453,9 @@ func GetDepartmentUsageDetail(c *gin.Context) {
 	}
 
 	common.ApiSuccess(c, dtoenterprise.DepartmentUsageDetailResponse{
+		CostContext:       result.CostContext,
+		CostCoverage:      result.CostCoverage,
+		CostCalculation:   result.CostCalculation,
 		DeptId:            result.DeptId,
 		DeptName:          result.DeptName,
 		WindowStart:       result.WindowStart,
@@ -601,7 +635,14 @@ func SendDepartmentUsageReportNow(c *gin.Context) {
 }
 
 func writeUsageSummaryError(c *gin.Context, err error) {
+	var costQueryError *entservice.UsageCostQueryError
 	switch {
+	case errors.As(err, &costQueryError):
+		common.ApiErrorStatus(c, http.StatusOK, costQueryError, gin.H{"code": costQueryError.Code})
+	case errors.Is(err, entservice.ErrUsageCostContextExpired):
+		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_EXPIRED"})
+	case errors.Is(err, entservice.ErrUsageCostContextStale):
+		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_STALE"})
 	case errors.Is(err, entservice.ErrInvalidUsageSummaryQuery), errors.Is(err, entservice.ErrInvalidUsageDetailQuery):
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 	case errors.Is(err, entservice.ErrDepartmentNotFound):
@@ -631,6 +672,7 @@ func mapDepartmentUsageSummaryItems(items []entservice.UsageDepartmentSummaryIte
 			})
 		}
 		result = append(result, dtoenterprise.DepartmentUsageSummaryItem{
+			UsageCostAmounts:  item.Cost,
 			DeptId:            item.DeptId,
 			DeptName:          item.DeptName,
 			WindowStart:       item.WindowStart,
@@ -644,6 +686,10 @@ func mapDepartmentUsageSummaryItems(items []entservice.UsageDepartmentSummaryIte
 		})
 	}
 	return result
+}
+
+func validUsageCostOptions(includeCost bool, contextID, readMode string) bool {
+	return len(contextID) <= 64 && (contextID == "" || includeCost) && (readMode == "" || includeCost && readMode == entservice.UsageCostReadModeHourlyFacts)
 }
 
 func mapDepartmentUsageTrendPoints(points []entservice.UsageDepartmentTrendPoint) []dtoenterprise.DepartmentUsageTrendPoint {

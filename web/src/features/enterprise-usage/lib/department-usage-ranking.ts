@@ -62,6 +62,7 @@ type BranchRequest = {
   costContextId?: string
   generation: number
   force: boolean
+  navigation: boolean
   promise: Promise<DepartmentUsageRankingResponse>
   resolve: (data: DepartmentUsageRankingResponse) => void
   reject: (error: unknown) => void
@@ -75,8 +76,16 @@ type ExpansionTask = {
   addedExpandedIds: Set<number>
 }
 
-class RankingStructureChanged extends Error {}
-class RankingCostContextExpired extends Error {}
+class RankingStructureChanged extends Error {
+  constructor() {
+    super('Department structure changed. Expand departments again.')
+  }
+}
+class RankingCostContextExpired extends Error {
+  constructor() {
+    super('Cost calculation expired. Refresh the usage ranking.')
+  }
+}
 
 export function departmentRankingOptions(
   scope: DepartmentUsageRankingScope,
@@ -197,6 +206,7 @@ export class DepartmentUsageRankingController {
   private readonly running = new Map<number, BranchRequest>()
   private enabled = true
   private generation = 0
+  private exportGeneration = 0
   private rootVersion: string | undefined
   private rootCostContextId: string | undefined
   private bulkStatus: RankingSnapshot['bulkStatus'] = 'idle'
@@ -289,6 +299,7 @@ export class DepartmentUsageRankingController {
     const row = this.snapshot.rows.find((item) => item.dept_id === parentId)
     if (!row?.has_children) return
     if (this.expanded.has(parentId)) {
+      this.exportGeneration++
       if (this.bulkStatus === 'running') {
         this.stopBulk()
         this.stopRequests()
@@ -418,6 +429,102 @@ export class DepartmentUsageRankingController {
     this.publish()
   }
 
+  getExportRows = async (): Promise<DepartmentUsageRankingRow[]> => {
+    const root = this.rootData()
+    if (!this.enabled || !root || !this.rootVersion) {
+      throw new CancelledError({ silent: true })
+    }
+    const generation = this.generation
+    const exportGeneration = this.exportGeneration
+    const version = this.rootVersion
+    const contextID = this.rootCostContextId
+    if (this.scope.includeCost && !contextID) {
+      throw new Error('Cost calculation expired. Refresh the usage ranking.')
+    }
+    const expanded = new Set(this.expanded)
+    const seen = new Set(root.items.map((item) => item.dept_id))
+    const branches = new Map<number, DepartmentUsageRankingResponse>()
+    let parents = root.items.filter((item) => item.has_children)
+    while (parents.length > 0) {
+      this.assertExportSnapshot(root, generation, exportGeneration)
+      const results = await Promise.all(
+        parents.map((parent) => this.loadBranch(parent.dept_id, false, false))
+      )
+      this.assertExportSnapshot(root, generation, exportGeneration)
+      parents = []
+      for (const data of results) {
+        if (data.structure_version !== version) {
+          throw new Error(
+            'Department structure changed. Expand departments again.'
+          )
+        }
+        if (this.scope.includeCost && data.cost_context?.id !== contextID) {
+          throw new Error(
+            'Cost calculation expired. Refresh the usage ranking.'
+          )
+        }
+        if (data.parent_id === null) {
+          throw new Error('Invalid department usage ranking response')
+        }
+        branches.set(data.parent_id, data)
+        for (const item of data.items) {
+          if (seen.has(item.dept_id)) {
+            throw new Error('Invalid department usage ranking response')
+          }
+          seen.add(item.dept_id)
+          if (item.has_children) parents.push(item)
+        }
+      }
+    }
+    const rows: DepartmentUsageRankingRow[] = []
+    const pending = root.items
+      .map((item) => ({ item, depth: 0, path: [] as string[] }))
+      .reverse()
+    while (pending.length > 0) {
+      const entry = pending.pop()
+      if (!entry) break
+      const path = [...entry.path, entry.item.dept_name]
+      const children = branches.get(entry.item.dept_id)?.items ?? []
+      const hasChildren = entry.item.has_children && children.length > 0
+      rows.push({
+        ...entry.item,
+        has_children: hasChildren,
+        depth: entry.depth,
+        path,
+        expanded: hasChildren && expanded.has(entry.item.dept_id),
+        branchStatus: hasChildren ? 'success' : 'idle',
+      })
+      for (let index = children.length - 1; index >= 0; index--) {
+        pending.push({ item: children[index], depth: entry.depth + 1, path })
+      }
+    }
+    this.assertExportSnapshot(root, generation, exportGeneration)
+    return rows
+  }
+
+  private assertExportSnapshot(
+    root: DepartmentUsageRankingResponse,
+    generation: number,
+    exportGeneration: number
+  ) {
+    if (
+      !this.enabled ||
+      this.generation !== generation ||
+      this.exportGeneration !== exportGeneration ||
+      this.rootData() !== root ||
+      this.rootVersion !== root.structure_version ||
+      this.rootCostContextId !== root.cost_context?.id
+    ) {
+      throw new CancelledError({ silent: true })
+    }
+    if (
+      root.cost_context &&
+      root.cost_context.expires_at * 1000 <= Date.now()
+    ) {
+      throw new Error('Cost calculation expired. Refresh the usage ranking.')
+    }
+  }
+
   private subtreeIds(parentId: number) {
     const ids = new Set<number>()
     const pending = [parentId]
@@ -484,12 +591,15 @@ export class DepartmentUsageRankingController {
     this.task.pending.clear()
   }
 
-  private loadBranch(parentId: number, force = false) {
+  private loadBranch(parentId: number, force = false, navigation = true) {
     if (!this.enabled || !this.rootVersion) {
       return Promise.reject(new CancelledError({ silent: true }))
     }
     const existing = this.queued.get(parentId) ?? this.running.get(parentId)
-    if (existing) return existing.promise
+    if (existing) {
+      existing.navigation ||= navigation
+      return existing.promise
+    }
     const options = departmentRankingOptions(
       this.scope,
       parentId,
@@ -520,6 +630,7 @@ export class DepartmentUsageRankingController {
       costContextId: this.rootCostContextId,
       generation: this.generation,
       force,
+      navigation,
       promise,
       resolve,
       reject,
@@ -553,12 +664,15 @@ export class DepartmentUsageRankingController {
         staleTime: request.force ? 0 : 60_000,
       })
       if (request.generation !== this.generation) return
-      if (data.items.length === 0) this.expanded.delete(request.parentId)
+      if (request.navigation && data.items.length === 0) {
+        this.expanded.delete(request.parentId)
+      }
       request.resolve(data)
     } catch (error) {
       request.reject(error)
       if (
         error instanceof RankingCostContextExpired &&
+        request.navigation &&
         request.generation === this.generation
       ) {
         if (this.recoveries++ === 0) void this.refresh(true)
@@ -571,6 +685,7 @@ export class DepartmentUsageRankingController {
       }
       if (
         error instanceof RankingStructureChanged &&
+        request.navigation &&
         request.generation === this.generation
       ) {
         void this.recoverStructure()

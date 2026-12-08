@@ -175,5 +175,6 @@ export function useDepartmentUsageRanking(params: {
     collapseAll: controller.collapseAll,
     retry: controller.retry,
     refresh: controller.refresh,
+    getExportRows: controller.getExportRows,
   }
 }

@@ -97,6 +97,19 @@ type usageCostSnapshot struct {
 	DataThrough      int64
 	IsPartial        bool
 	Items            []UsageDepartmentRankingItem
+	UserCosts        []usageCostUserAmount
+	DefaultCost      *types.UsageCostAmounts
+}
+
+type usageCostUserDepartment struct {
+	UserID       int
+	DepartmentID int
+}
+
+type usageCostUserAmount struct {
+	UserID       int
+	DepartmentID int
+	Cost         *types.UsageCostAmounts
 }
 
 type usageCostPoolKey struct {
@@ -132,6 +145,7 @@ type usageCostPool struct {
 	Departments  map[int]struct{}
 	Reasons      map[string]struct{}
 	Planned      bool
+	Participants map[usageCostUserDepartment]struct{}
 }
 
 type usageCostDepartment struct {
@@ -155,15 +169,16 @@ type usageCostDepartmentDay struct {
 }
 
 type usageCostCalculation struct {
-	CostRevision   int64
-	ReadinessToken string
-	Departments    map[int]*usageCostDepartment
-	Idle           big.Int
-	Unassigned     big.Int
-	Accrued        big.Int
-	Partial        bool
-	GlobalIssue    bool
-	Reasons        map[string]struct{}
+	CostRevision    int64
+	ReadinessToken  string
+	Departments     map[int]*usageCostDepartment
+	UserDepartments map[usageCostUserDepartment]*usageCostDepartment
+	Idle            big.Int
+	Unassigned      big.Int
+	Accrued         big.Int
+	Partial         bool
+	GlobalIssue     bool
+	Reasons         map[string]struct{}
 }
 
 // GetDepartmentRankingWithCost keeps the existing hourly usage metrics and
@@ -345,6 +360,7 @@ func (s *UsageAggregationService) getDepartmentRankingWithCost(query UsageDepart
 		DataThrough:      dataThrough,
 		IsPartial:        dataThrough > 0 && dataThrough < to,
 		Items:            make([]UsageDepartmentRankingItem, 0, len(ids)),
+		UserCosts:        make([]usageCostUserAmount, 0, len(calculation.UserDepartments)),
 		Context: types.UsageCostContext{
 			ID:                    uuid.NewString(),
 			AsOf:                  asOf,
@@ -364,6 +380,14 @@ func (s *UsageAggregationService) getDepartmentRankingWithCost(query UsageDepart
 		snapshot.Context.ReadinessToken = coverage.ReadinessToken
 	}
 	costUnavailable := calculationState != nil && calculationState.State != "succeeded"
+	snapshot.DefaultCost = usageCostAmounts(&usageCostDepartment{}, calculation, partialDay)
+	if asOf <= from {
+		zero := "0.000000"
+		snapshot.DefaultCost = &types.UsageCostAmounts{KnownCostUSD: &zero, CostStatus: "unavailable", CostReasonCodes: []string{"WAITING_FOR_USAGE_AGGREGATION"}}
+	}
+	if costUnavailable {
+		snapshot.DefaultCost = &types.UsageCostAmounts{CostStatus: "unavailable", CostReasonCodes: append([]string{}, calculationState.ReasonCodes...)}
+	}
 	if asOf <= from || costUnavailable {
 		snapshot.Context.CoverageStatus = "unavailable"
 	} else if calculation.Partial || calculation.GlobalIssue {
@@ -398,6 +422,25 @@ func (s *UsageAggregationService) getDepartmentRankingWithCost(query UsageDepart
 			CompletionTokens: item.CompletionTokens, Quota: item.Quota, UserCount: item.UserCount,
 		})
 	}
+	for key, cost := range calculation.UserDepartments {
+		_, exists := rankingStructure.departments[key.DepartmentID]
+		if !exists {
+			continue
+		}
+		// Ancestor snapshot mismatches belong to the selected ancestor view;
+		// they must not invalidate a correctly aggregated child department.
+		if _, changed := calculation.Departments[key.DepartmentID].Reasons["DEPARTMENT_USAGE_CHANGED"]; changed {
+			cost.Unknown = true
+			cost.Reasons["DEPARTMENT_USAGE_CHANGED"] = struct{}{}
+		}
+		snapshot.UserCosts = append(snapshot.UserCosts, usageCostUserAmount{UserID: key.UserID, DepartmentID: key.DepartmentID, Cost: usageCostAmounts(cost, calculation, partialDay)})
+	}
+	slices.SortFunc(snapshot.UserCosts, func(a, b usageCostUserAmount) int {
+		if a.UserID != b.UserID {
+			return a.UserID - b.UserID
+		}
+		return a.DepartmentID - b.DepartmentID
+	})
 	data, err := common.Marshal(snapshot)
 	if err != nil {
 		return UsageDepartmentRankingResult{}, err
@@ -505,7 +548,7 @@ func (s *UsageAggregationService) calculateUsageCostsFromFacts(from, asOf, settl
 }
 
 func (s *UsageAggregationService) calculateUsageCostsWithSource(from, asOf, settledBefore int64, departments []entmodel.Department, useFacts bool) (result usageCostCalculation, err error) {
-	result = usageCostCalculation{Departments: make(map[int]*usageCostDepartment), Reasons: make(map[string]struct{})}
+	result = usageCostCalculation{Departments: make(map[int]*usageCostDepartment), UserDepartments: make(map[usageCostUserDepartment]*usageCostDepartment), Reasons: make(map[string]struct{})}
 	ctx, cancel := context.WithTimeout(s.db.Statement.Context, usageCostQueryTimeout)
 	defer cancel()
 	defer func() { err = usageCostQueryFailure(ctx, err) }()
@@ -774,6 +817,11 @@ func (s *UsageAggregationService) calculateUsageCostsWithSource(from, asOf, sett
 			addUsageCostWeight(pool.Destinations[userKey], targetKey, &quota)
 		}
 		pool.Departments[ownerDepartmentID] = struct{}{}
+		participant := usageCostUserDepartment{UserID: userID, DepartmentID: ownerDepartmentID}
+		pool.Participants[participant] = struct{}{}
+		if result.UserDepartments[participant] == nil {
+			result.UserDepartments[participant] = &usageCostDepartment{Reasons: make(map[string]struct{})}
+		}
 		return nil
 	}
 
@@ -1008,6 +1056,16 @@ func (s *UsageAggregationService) calculateUsageCostsWithSource(from, asOf, sett
 		}
 		if len(pool.Reasons) > 0 {
 			result.Partial = true
+			for participant := range pool.Participants {
+				cost := result.UserDepartments[participant]
+				cost.Unknown = true
+				for reason := range pool.Reasons {
+					cost.Reasons[reason] = struct{}{}
+				}
+				if key.ResourceID != 0 {
+					cost.Reasons["RESOURCE_DENOMINATOR_INCOMPLETE"] = struct{}{}
+				}
+			}
 			for departmentID := range pool.Departments {
 				for _, ancestorID := range ancestors[departmentID] {
 					cost := result.Departments[ancestorID]
@@ -1038,6 +1096,17 @@ func (s *UsageAggregationService) calculateUsageCostsWithSource(from, asOf, sett
 			}
 			for destinationKey, share := range allocateUsageCostMicros(amount, pool.Destinations[userKey]) {
 				target := pool.Targets[destinationKey]
+				userID, err := strconv.Atoi(userKey)
+				if err != nil {
+					return result, err
+				}
+				userCost := result.UserDepartments[usageCostUserDepartment{UserID: userID, DepartmentID: target.DepartmentID}]
+				if key.ResourceID == 0 {
+					userCost.Metered.Add(&userCost.Metered, share)
+				} else {
+					userCost.Subscription.Add(&userCost.Subscription, share)
+				}
+				userCost.Planned = userCost.Planned || pool.Planned
 				if target.DepartmentID == 0 {
 					result.Unassigned.Add(&result.Unassigned, share)
 					continue
@@ -1101,7 +1170,7 @@ func loadUsageCostMemberships(db *gorm.DB, from, to int64) ([]entmodel.UserDepar
 }
 
 func newUsageCostPool() *usageCostPool {
-	return &usageCostPool{Weights: make(map[string]*big.Rat), Destinations: make(map[string]map[string]*big.Rat), Targets: make(map[string]usageCostDestination), Departments: make(map[int]struct{}), Reasons: make(map[string]struct{})}
+	return &usageCostPool{Weights: make(map[string]*big.Rat), Destinations: make(map[string]map[string]*big.Rat), Targets: make(map[string]usageCostDestination), Departments: make(map[int]struct{}), Participants: make(map[usageCostUserDepartment]struct{}), Reasons: make(map[string]struct{})}
 }
 
 func usageCostDayStart(timestamp int64, location *time.Location) int64 {

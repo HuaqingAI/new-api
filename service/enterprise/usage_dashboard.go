@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	"github.com/QuantumNous/new-api/types"
 )
 
 type UsageDashboardOverviewQuery struct {
@@ -41,9 +42,17 @@ type UsageDepartmentPeersQuery struct {
 	To                 int64
 	IncludeDescendants bool
 	Sort               UsageSummarySort
+	IncludeCost        bool
+	CostReadMode       string
+	CostContextID      string
+	UserID             int
+	IsRoot             bool
 }
 
 type UsageDepartmentPeersResult struct {
+	CostContext          *types.UsageCostContext
+	CostCoverage         *types.UsageCostCoverage
+	CostCalculation      *types.UsageCostCalculation
 	ParentDepartmentId   *int
 	ParentDepartmentName string
 	Items                []UsageDepartmentSummaryItem
@@ -197,7 +206,7 @@ func (s *UsageAggregationService) GetUsageDashboardOverview(query UsageDashboard
 	}, nil
 }
 
-func (s *UsageAggregationService) GetDepartmentPeers(query UsageDepartmentPeersQuery) (UsageDepartmentPeersResult, error) {
+func (s *UsageAggregationService) getDepartmentPeers(query UsageDepartmentPeersQuery) (UsageDepartmentPeersResult, error) {
 	if query.DepartmentId <= 0 || query.From < 0 || query.To <= 0 || query.From >= query.To {
 		return UsageDepartmentPeersResult{Items: []UsageDepartmentSummaryItem{}}, ErrInvalidUsageSummaryQuery
 	}

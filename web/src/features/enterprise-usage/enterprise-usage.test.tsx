@@ -1732,6 +1732,7 @@ function departmentRankingState(): DepartmentUsageRankingState {
     collapseAll: () => undefined,
     retry: () => undefined,
     refresh: async () => undefined,
+    getExportRows: async () => [],
   }
 }
 

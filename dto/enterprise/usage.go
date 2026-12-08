@@ -21,14 +21,20 @@ type DepartmentUsageExportQuery struct {
 	SummarySort        *string `form:"summary_sort,omitempty"`
 	SummaryOrder       *string `form:"summary_order,omitempty"`
 	IncludeDescendants *bool   `form:"include_descendants,omitempty"`
+	IncludeCost        bool    `form:"include_cost"`
+	CostReadMode       string  `form:"cost_read_mode"`
+	CostContextID      string  `form:"cost_context_id"`
 }
 
 type DepartmentUsageDetailQuery struct {
-	TenantId           *int  `form:"tenant_id"`
-	DeptId             *int  `form:"dept_id"`
-	From               int64 `form:"from"`
-	To                 int64 `form:"to"`
-	IncludeDescendants *bool `form:"include_descendants,omitempty"`
+	TenantId           *int   `form:"tenant_id"`
+	DeptId             *int   `form:"dept_id"`
+	From               int64  `form:"from"`
+	To                 int64  `form:"to"`
+	IncludeDescendants *bool  `form:"include_descendants,omitempty"`
+	IncludeCost        bool   `form:"include_cost"`
+	CostReadMode       string `form:"cost_read_mode"`
+	CostContextID      string `form:"cost_context_id"`
 }
 
 type DepartmentUsageOverviewQuery struct {
@@ -88,6 +94,9 @@ type DepartmentUsagePeersQuery struct {
 	IncludeDescendants *bool   `form:"include_descendants,omitempty"`
 	SummarySort        *string `form:"summary_sort,omitempty"`
 	SummaryOrder       *string `form:"summary_order,omitempty"`
+	IncludeCost        bool    `form:"include_cost"`
+	CostReadMode       string  `form:"cost_read_mode"`
+	CostContextID      string  `form:"cost_context_id"`
 }
 
 type DepartmentUsageReportConfigRequest struct {
@@ -194,6 +203,7 @@ type UsageModelDistributionItem struct {
 }
 
 type DepartmentUsageSummaryItem struct {
+	*types.UsageCostAmounts
 	DeptId            *int                         `json:"dept_id"`
 	DeptName          string                       `json:"dept_name"`
 	WindowStart       int64                        `json:"window_start"`
@@ -245,6 +255,9 @@ type DepartmentUsageOverviewResponse struct {
 }
 
 type DepartmentUsagePeersResponse struct {
+	CostContext          *types.UsageCostContext      `json:"cost_context,omitempty"`
+	CostCoverage         *types.UsageCostCoverage     `json:"cost_coverage,omitempty"`
+	CostCalculation      *types.UsageCostCalculation  `json:"cost_calculation,omitempty"`
 	ParentDepartmentId   *int                         `json:"parent_department_id"`
 	ParentDepartmentName string                       `json:"parent_department_name"`
 	Items                []DepartmentUsageSummaryItem `json:"items"`
@@ -253,6 +266,7 @@ type DepartmentUsagePeersResponse struct {
 }
 
 type DepartmentUsageUserRankItem struct {
+	*types.UsageCostAmounts
 	UserId           int    `json:"user_id"`
 	Username         string `json:"username"`
 	DisplayName      string `json:"display_name"`
@@ -297,6 +311,9 @@ type DepartmentUsageLogEntryLink struct {
 }
 
 type DepartmentUsageDetailResponse struct {
+	CostContext       *types.UsageCostContext       `json:"cost_context,omitempty"`
+	CostCoverage      *types.UsageCostCoverage      `json:"cost_coverage,omitempty"`
+	CostCalculation   *types.UsageCostCalculation   `json:"cost_calculation,omitempty"`
 	DeptId            *int                          `json:"dept_id"`
 	DeptName          string                        `json:"dept_name"`
 	WindowStart       int64                         `json:"window_start"`

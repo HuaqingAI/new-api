@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -54,6 +55,11 @@ type DepartmentUsageExportQuery struct {
 	To                 int64
 	Sort               UsageUserRankSortField
 	IncludeDescendants bool
+	IncludeCost        bool
+	CostReadMode       string
+	CostContextID      string
+	UserID             int
+	IsRoot             bool
 }
 
 type DepartmentUsageExportRow struct {
@@ -70,13 +76,15 @@ type DepartmentUsageExportRow struct {
 	CompletionTokens int64
 	TokenCount       int64
 	Quota            int64
+	Cost             *types.UsageCostAmounts
 }
 
 type DepartmentUsageExportResult struct {
-	FileName   string
-	Disclaimer string
-	ScopeName  string
-	Rows       []DepartmentUsageExportRow
+	FileName    string
+	Disclaimer  string
+	ScopeName   string
+	Rows        []DepartmentUsageExportRow
+	IncludeCost bool
 }
 
 type UsageExportService struct {
@@ -305,6 +313,20 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 		ranking = detail.UserRanking
 	}
 
+	if query.IncludeCost {
+		var err error
+		ranking, _, err = s.aggregation.EnrichUsageUserRankingCosts(UsageDetailQuery{
+			TenantId:           query.TenantId,
+			DeptId:             query.DepartmentId,
+			From:               query.From,
+			To:                 query.To,
+			IncludeDescendants: query.IncludeDescendants,
+		}, query.UserID, query.IsRoot, query.CostContextID, query.CostReadMode, ranking)
+		if err != nil {
+			return DepartmentUsageExportResult{}, err
+		}
+	}
+
 	ranking = SortUsageUserRankItems(ranking, query.Sort)
 	rows := make([]DepartmentUsageExportRow, 0, len(ranking))
 	for _, item := range ranking {
@@ -321,6 +343,7 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 			CompletionTokens: item.CompletionTokens,
 			TokenCount:       item.TokenCount,
 			Quota:            item.Quota,
+			Cost:             item.Cost,
 		}
 		if query.DepartmentId != nil {
 			deptId := *query.DepartmentId
@@ -330,10 +353,11 @@ func (s *UsageExportService) ExportDepartmentUsageCSV(query DepartmentUsageExpor
 	}
 
 	return DepartmentUsageExportResult{
-		FileName:   buildDepartmentUsageExportFileName(scopeName, query.From, query.To),
-		Disclaimer: disclaimer,
-		ScopeName:  scopeName,
-		Rows:       rows,
+		FileName:    buildDepartmentUsageExportFileName(scopeName, query.From, query.To),
+		Disclaimer:  disclaimer,
+		ScopeName:   scopeName,
+		Rows:        rows,
+		IncludeCost: query.IncludeCost,
 	}, nil
 }
 
@@ -343,7 +367,7 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 	}
 	csvWriter := csv.NewWriter(writer)
 
-	if err := csvWriter.Write([]string{
+	headers := []string{
 		"部门 ID",
 		"部门名称",
 		"周期开始",
@@ -356,12 +380,16 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 		"输出 Tokens",
 		"总 Tokens",
 		"额度",
-	}); err != nil {
+	}
+	if result.IncludeCost {
+		headers = append(headers, "成本")
+	}
+	if err := csvWriter.Write(headers); err != nil {
 		return err
 	}
 
 	for _, row := range result.Rows {
-		if err := csvWriter.Write([]string{
+		values := []string{
 			formatOptionalInt(row.DeptId),
 			row.DeptName,
 			formatUnixDate(row.WindowStart),
@@ -374,7 +402,15 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 			formatInt64(row.CompletionTokens),
 			formatInt64(row.TokenCount),
 			formatDisplayQuota(row.Quota),
-		}); err != nil {
+		}
+		if result.IncludeCost {
+			total := ""
+			if row.Cost != nil && row.Cost.CostUSD != nil {
+				total = "$" + *row.Cost.CostUSD
+			}
+			values = append(values, total)
+		}
+		if err := csvWriter.Write(values); err != nil {
 			return err
 		}
 	}

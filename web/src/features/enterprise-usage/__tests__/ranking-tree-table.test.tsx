@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next, { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
@@ -230,6 +231,7 @@ function state(
     collapseAll: vi.fn(),
     retry: vi.fn(),
     refresh: vi.fn().mockResolvedValue(undefined),
+    getExportRows: vi.fn().mockResolvedValue([row()]),
     ...overrides,
   }
 }
@@ -255,7 +257,172 @@ afterEach(() => {
   for (const client of clients) client.clear()
   clients.length = 0
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
+
+it('exports collapsed descendants from the displayed ranking and disables duplicate downloads while loading', async () => {
+  const parent = row({ cost_usd: '1.250000', cost_status: 'estimated' })
+  const child = row({
+    dept_id: 2,
+    parent_id: 1,
+    dept_name: 'Child',
+    path: ['Department 1', 'Child'],
+    depth: 1,
+    has_children: false,
+    cost_usd: '0.250000',
+    cost_status: 'estimated',
+  })
+  let resolve!: (rows: DepartmentUsageRankingRow[]) => void
+  const ranking = state({
+    rows: [parent],
+    getExportRows: vi.fn(
+      () =>
+        new Promise<DepartmentUsageRankingRow[]>((accept) => {
+          resolve = accept
+        })
+    ),
+  })
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:department-ranking')
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = createObjectURL
+      static revokeObjectURL = revokeObjectURL
+    }
+  )
+  const names: string[] = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement
+  ) {
+    names.push(this.download)
+  })
+  render(
+    <DepartmentUsageRankingTreeTable
+      ranking={ranking}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  const button = screen.getByRole('button', { name: 'Export CSV' })
+  await userEvent.setup().click(button)
+  expect(button).toBeDisabled()
+  expect(button).toHaveAttribute('aria-busy', 'true')
+  await act(async () => resolve([parent, child]))
+  await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce())
+  const blob = createObjectURL.mock.calls[0][0] as Blob
+  const csv = await new Promise<string>((accept, reject) => {
+    const reader = new FileReader()
+    reader.addEventListener('load', () => accept(String(reader.result)), {
+      once: true,
+    })
+    reader.addEventListener('error', reject, { once: true })
+    reader.readAsText(blob)
+  })
+  expect(csv).toContain('"Department 1 / Child"')
+  expect(csv).toContain('"$1.25"')
+  expect(csv).toContain('"$0.25"')
+  expect(names[0]).toMatch(/^Department Usage Ranking-.*\.csv$/)
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:department-ranking')
+  expect(button).toBeEnabled()
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  expect(ranking.expandAll).not.toHaveBeenCalled()
+})
+
+it('shows an export failure and avoids downloading a partial ranking when a descendant fails', async () => {
+  const failure = new Error('Unable to load child departments')
+  const error = vi.spyOn(toast, 'error')
+  const download = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {})
+  render(
+    <DepartmentUsageRankingTreeTable
+      ranking={state({ getExportRows: vi.fn().mockRejectedValue(failure) })}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  const button = screen.getByRole('button', { name: 'Export CSV' })
+  await userEvent.setup().click(button)
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith('Unable to load child departments')
+  )
+  expect(download).not.toHaveBeenCalled()
+  expect(button).toBeEnabled()
+})
+
+it('exports the current preparing state if cost coverage changes while descendants are loading', async () => {
+  let resolve!: (rows: DepartmentUsageRankingRow[]) => void
+  const item = row({
+    cost_usd: '1.250000',
+    known_cost_usd: '1.250000',
+    cost_status: 'estimated',
+  })
+  const ranking = state({
+    rows: [item],
+    getExportRows: () =>
+      new Promise((accept) => {
+        resolve = accept
+      }),
+  })
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:department-ranking')
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = createObjectURL
+      static revokeObjectURL = vi.fn()
+    }
+  )
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const view = render(
+    <DepartmentUsageRankingTreeTable
+      ranking={ranking}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Export CSV' }))
+  view.rerender(
+    <DepartmentUsageRankingTreeTable
+      ranking={{
+        ...ranking,
+        costCoverage: {
+          state: 'building',
+          skipped_hours: 0,
+        } as DepartmentUsageRankingState['costCoverage'],
+      }}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  expect(screen.getAllByText('Preparing cost data').length).toBeGreaterThan(0)
+  await act(async () => resolve([item]))
+  const csv = await new Promise<string>((accept, reject) => {
+    const reader = new FileReader()
+    reader.addEventListener('load', () => accept(String(reader.result)), {
+      once: true,
+    })
+    reader.addEventListener('error', reject, { once: true })
+    reader.readAsText(createObjectURL.mock.calls[0][0])
+  })
+  expect(csv).toContain('"Preparing cost data"')
+  expect(csv).not.toContain('"$1.25"')
+})
+
+it.each([
+  { rows: [] },
+  { isLoading: true },
+  { error: new Error('Ranking unavailable') },
+])(
+  'disables ranking export when ranking data is unavailable: %o',
+  (unavailable) => {
+    render(
+      <DepartmentUsageRankingTreeTable
+        ranking={state(unavailable)}
+        onSelectDepartment={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeDisabled()
+  }
+)
 
 it('opens five levels with the keyboard, preserves server sibling order and keeps context selection separate', async () => {
   const children = new Map<number | null, DepartmentUsageRankingItem[]>([

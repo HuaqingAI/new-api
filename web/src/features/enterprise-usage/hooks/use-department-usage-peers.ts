@@ -21,6 +21,7 @@ import { useQuery } from '@tanstack/react-query'
 import { departmentPeersQueryKey, getDepartmentUsagePeers } from '../api'
 import { normalizeDepartmentUsageItems } from '../lib/usage-normalizers'
 import type { DepartmentUsageSummarySort, UsageSortOrder } from '../types'
+import { useUsageCostCoverage } from './use-usage-cost-coverage'
 
 export function useDepartmentUsagePeers(params: {
   departmentId?: number
@@ -30,8 +31,9 @@ export function useDepartmentUsagePeers(params: {
   includeDescendants?: boolean
   summarySort?: DepartmentUsageSummarySort
   summaryOrder?: UsageSortOrder
+  includeCost?: boolean
 }) {
-  return useQuery({
+  const query = useQuery({
     enabled: typeof params.departmentId === 'number',
     queryKey:
       typeof params.departmentId === 'number'
@@ -42,10 +44,11 @@ export function useDepartmentUsagePeers(params: {
             params.tenantId,
             params.includeDescendants,
             params.summarySort,
-            params.summaryOrder
+            params.summaryOrder,
+            params.includeCost
           )
         : ['enterprise', 'usage', 'department-peers', 'disabled'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await getDepartmentUsagePeers({
         departmentId: params.departmentId as number,
         from: params.from,
@@ -54,6 +57,8 @@ export function useDepartmentUsagePeers(params: {
         includeDescendants: params.includeDescendants,
         summarySort: params.summarySort,
         summaryOrder: params.summaryOrder,
+        includeCost: params.includeCost,
+        signal,
       })
       if (!response.success) {
         throw new Error(response.message || 'Request failed')
@@ -68,4 +73,16 @@ export function useDepartmentUsagePeers(params: {
       }
     },
   })
+  const coverage = useUsageCostCoverage({
+    ...params,
+    enabled: !!params.includeCost && typeof params.departmentId === 'number',
+    scopeKey: `peers/${params.departmentId}/${!!params.includeDescendants}`,
+    displayed: query.data?.cost_coverage,
+    dataUpdatedAt: query.dataUpdatedAt,
+    refresh: query.refetch,
+  })
+  return {
+    ...query,
+    data: query.data ? { ...query.data, cost_coverage: coverage } : query.data,
+  }
 }

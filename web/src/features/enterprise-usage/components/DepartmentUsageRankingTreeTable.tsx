@@ -16,8 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronDown, ChevronRight, Minus } from 'lucide-react'
-import { useId } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Loader2,
+  Minus,
+} from 'lucide-react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -38,16 +44,19 @@ import {
 } from '@/components/ui/card'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { DepartmentTreeBulkActions } from '@/features/enterprise-organization/components/DepartmentTreeBulkActions'
+import { downloadCsv } from '@/features/usage-logs/lib/export'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { formatNumber, formatQuota } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
   translateServerText,
 } from '@/lib/server-error-message'
 
 import type { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
+import { buildDepartmentRankingCSV } from '../lib/department-ranking-csv'
 import type { DepartmentUsageRankingRow } from '../types'
 import { CostCoverageStatus } from './cost-coverage-status'
 import { UsageCostCell } from './usage-cost-cell'
@@ -63,6 +72,37 @@ export function DepartmentUsageRankingTreeTable(
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const ranking = props.ranking
+  const [isExporting, setIsExporting] = useState(false)
+  const exporting = useRef(false)
+  const currentDisplay = useRef({ ranking, t, locale })
+  useLayoutEffect(() => {
+    currentDisplay.current = { ranking, t, locale }
+  }, [ranking, t, locale])
+  const handleExport = async () => {
+    if (exporting.current) return
+    exporting.current = true
+    setIsExporting(true)
+    try {
+      const rows = await ranking.getExportRows()
+      const display = currentDisplay.current
+      if (display.ranking.getExportRows !== ranking.getExportRows) return
+      const csv = buildDepartmentRankingCSV(rows, {
+        t: display.t,
+        locale: display.locale,
+        coverage: display.ranking.costCoverage,
+        calculation: display.ranking.costCalculation,
+      })
+      downloadCsv(
+        `${display.t('Department Usage Ranking')}-${dayjs().format('YYYYMMDD-HHmmss')}.csv`,
+        [csv]
+      )
+    } catch (error) {
+      handleServerError(error, t('Request failed'))
+    } finally {
+      exporting.current = false
+      setIsExporting(false)
+    }
+  }
   const columns: StaticDataTableColumn<DepartmentUsageRankingRow>[] = [
     { id: 'department', header: t('Department'), className: 'min-w-72' },
     { id: 'requests', header: t('Requests'), className: 'text-right' },
@@ -86,17 +126,39 @@ export function DepartmentUsageRankingTreeTable(
               )}
             </CardDescription>
           </div>
-          <DepartmentTreeBulkActions
-            onExpandAll={() => void ranking.expandAll()}
-            onCollapse={() => void ranking.collapseAll()}
-            expandDisabled={!ranking.canExpandAll}
-            collapseDisabled={!ranking.canCollapseAll}
-            loading={ranking.bulkStatus === 'running'}
-            expandLabel={t('Expand all departments')}
-            collapseLabel={t('Collapse all departments')}
-            className='ml-auto'
-            buttonClassName='rounded-full'
-          />
+          <div className='ml-auto flex flex-wrap items-center gap-2'>
+            <DepartmentTreeBulkActions
+              onExpandAll={() => void ranking.expandAll()}
+              onCollapse={() => void ranking.collapseAll()}
+              expandDisabled={isExporting || !ranking.canExpandAll}
+              collapseDisabled={isExporting || !ranking.canCollapseAll}
+              loading={ranking.bulkStatus === 'running'}
+              expandLabel={t('Expand all departments')}
+              collapseLabel={t('Collapse all departments')}
+              buttonClassName='rounded-full'
+            />
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='rounded-full'
+              onClick={() => void handleExport()}
+              disabled={
+                isExporting ||
+                ranking.isLoading ||
+                !!ranking.error ||
+                ranking.rows.length === 0
+              }
+              aria-busy={isExporting || undefined}
+            >
+              {isExporting ? (
+                <Loader2 className='size-4 animate-spin' aria-hidden='true' />
+              ) : (
+                <Download className='size-4' aria-hidden='true' />
+              )}
+              {t('Export CSV')}
+            </Button>
+          </div>
         </div>
         <DepartmentUsageExpansionStatus ranking={ranking} />
         <CostCoverageStatus

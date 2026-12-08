@@ -3,6 +3,7 @@ package enterprise
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -173,7 +175,7 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 				common.OptionMap = oldOptions
 				common.SetDatabaseTypes(mainType, logType)
 			})
-			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Log{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
 			require.NoError(t, entmodel.AutoMigrate(db))
 			tx := db.Begin()
 			require.NoError(t, tx.Error)
@@ -240,6 +242,31 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 			require.Equal(t, "succeeded", facts.CostCalculation.State)
 			assert.Equal(t, legacy.Items, facts.Items)
 			assert.Equal(t, "11.000000", *facts.Items[0].Cost.CostUSD)
+			assertUsageCostViewsMatchRanking(t, s, query, facts)
+			for _, scope := range []struct {
+				name       string
+				department *int
+				want       map[int]string
+			}{
+				{name: "tenant", want: map[int]string{101: "3.500000", 102: "7.500000"}},
+				{name: "company subtree", department: intPtr(1), want: map[int]string{101: "3.500000", 102: "7.500000"}},
+				{name: "engineering", department: intPtr(11), want: map[int]string{101: "3.500000"}},
+			} {
+				t.Run("export costs "+scope.name, func(t *testing.T) {
+					exported, err := NewUsageExportService(tx).ExportDepartmentUsageCSV(DepartmentUsageExportQuery{
+						DepartmentId: scope.department, From: from, To: to, IncludeDescendants: true,
+						IncludeCost: true, CostReadMode: UsageCostReadModeHourlyFacts, CostContextID: facts.CostContext.ID, UserID: 999, IsRoot: true,
+					})
+					require.NoError(t, err)
+					assert.True(t, exported.IncludeCost)
+					require.Len(t, exported.Rows, len(scope.want))
+					for _, row := range exported.Rows {
+						require.NotNil(t, row.Cost)
+						require.NotNil(t, row.Cost.CostUSD)
+						assert.Equal(t, scope.want[row.UserId], *row.Cost.CostUSD)
+					}
+				})
+			}
 			parent := 1
 			query.ParentId = &parent
 			before, err := s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
@@ -1390,6 +1417,29 @@ func TestUsageExportBuildsCSVFromUserRankingForTenantAndDepartmentScope(t *testi
 	departmentCSVText = strings.TrimPrefix(departmentCSVText, "\ufeff")
 	require.NotContains(t, departmentCSVText, "# 注意")
 	require.Contains(t, departmentCSVText, fmt.Sprintf("100,Platform,%s,%s,101,alice,,2,50,20,70,$1.5", startDate, endDate))
+}
+
+func TestUsageExportWritesExactUSDCostAndLeavesUnknownTotalsBlank(t *testing.T) {
+	total, known, zero := "12.345678", "3.123456", "0.000000"
+	result := DepartmentUsageExportResult{
+		IncludeCost: true,
+		Rows: []DepartmentUsageExportRow{
+			{UserId: 101, Cost: &types.UsageCostAmounts{CostUSD: &total, KnownCostUSD: &total, CostStatus: "estimated"}},
+			{UserId: 102, Cost: &types.UsageCostAmounts{KnownCostUSD: &known, CostStatus: "partial"}},
+			{UserId: 103, Cost: &types.UsageCostAmounts{CostUSD: &zero, KnownCostUSD: &zero, CostStatus: "estimated"}},
+			{UserId: 104, Cost: &types.UsageCostAmounts{CostStatus: "unavailable"}},
+		},
+	}
+	var buffer bytes.Buffer
+	require.NoError(t, (&UsageExportService{}).WriteDepartmentUsageCSV(&buffer, result))
+	records, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buffer.String(), "\ufeff"))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, 5)
+	assert.Equal(t, []string{"成本"}, records[0][12:])
+	assert.Equal(t, []string{"$12.345678"}, records[1][12:])
+	assert.Equal(t, []string{""}, records[2][12:])
+	assert.Equal(t, []string{"$0.000000"}, records[3][12:])
+	assert.Equal(t, []string{""}, records[4][12:])
 }
 
 func TestUsageExportSortsDepartmentNamesWithStableTieBreakers(t *testing.T) {

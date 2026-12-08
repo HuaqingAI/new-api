@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { departmentDetailQueryKey, getDepartmentUsageDetail } from '../api'
 import { normalizeDepartmentUsageDetail } from '../lib/usage-normalizers'
+import { useUsageCostCoverage } from './use-usage-cost-coverage'
 
 export function useDepartmentUsageDetail(params: {
   deptId?: number
@@ -27,8 +28,9 @@ export function useDepartmentUsageDetail(params: {
   to: number
   tenantId?: number
   includeDescendants?: boolean
+  includeCost?: boolean
 }) {
-  return useQuery({
+  const query = useQuery({
     enabled: typeof params.deptId === 'number',
     queryKey:
       typeof params.deptId === 'number'
@@ -37,16 +39,19 @@ export function useDepartmentUsageDetail(params: {
             params.from,
             params.to,
             params.tenantId,
-            params.includeDescendants
+            params.includeDescendants,
+            params.includeCost
           )
         : ['enterprise', 'usage', 'department-detail', 'disabled'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await getDepartmentUsageDetail({
         deptId: params.deptId as number,
         from: params.from,
         to: params.to,
         tenantId: params.tenantId,
         includeDescendants: params.includeDescendants,
+        includeCost: params.includeCost,
+        signal,
       })
       if (!response.success) {
         throw new Error(response.message || 'Request failed')
@@ -54,4 +59,16 @@ export function useDepartmentUsageDetail(params: {
       return normalizeDepartmentUsageDetail(response.data)
     },
   })
+  const coverage = useUsageCostCoverage({
+    ...params,
+    enabled: !!params.includeCost && typeof params.deptId === 'number',
+    scopeKey: `detail/${params.deptId}/${!!params.includeDescendants}`,
+    displayed: query.data?.cost_coverage,
+    dataUpdatedAt: query.dataUpdatedAt,
+    refresh: query.refetch,
+  })
+  return {
+    ...query,
+    data: query.data ? { ...query.data, cost_coverage: coverage } : query.data,
+  }
 }

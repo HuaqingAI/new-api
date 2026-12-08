@@ -102,7 +102,12 @@ export function UsageCostCell(props: {
         </dl>
         <p className='text-muted-foreground text-xs'>
           {t(
-            'Subscription fees are shared by daily resource usage. Costs are split between effective departments.'
+            'Subscription fees are shared by daily resource usage. Costs follow the department that granted enterprise quota; public-pool quota follows the requesting department.'
+          )}
+        </p>
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Department costs exclude wallet, personal-subscription and unknown-source usage. Quota still follows department membership.'
           )}
         </p>
         {(item.cost_reason_codes ?? []).map((code) => (

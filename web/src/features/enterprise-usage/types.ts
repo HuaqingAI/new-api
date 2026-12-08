@@ -106,6 +106,9 @@ export type DepartmentCostContext = {
   expires_at: number
   timezone: string
   algorithm_version: string
+  allocation_basis?: string
+  department_attribution?: string
+  cost_read_mode?: string
   coverage_status: string
   readiness_token?: string
   cost_revision?: string

@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CostFactVersion = "hourly-facts-v1"
+const CostFactVersion = "hourly-facts-funding-v2"
 
 // CostFactSourceStoreID identifies a source without storing its credentials.
 // Credentials and connection options do not identify a database. An explicit
@@ -190,6 +190,16 @@ type CostHourFact struct {
 	SegmentTo               int64  `json:"segment_to" gorm:"type:bigint;not null"`
 	DirectDepartmentIDs     string `json:"direct_department_ids" gorm:"type:text;not null"`
 	DirectDepartmentSetHash string `json:"direct_department_set_hash" gorm:"type:varchar(64);not null"`
+	BillingSource           string `json:"billing_source" gorm:"type:varchar(32)"`
+	SubscriptionID          int    `json:"subscription_id"`
+	SubscriptionSourceType  string `json:"subscription_source_type" gorm:"type:varchar(32)"`
+	AllocationID            int    `json:"allocation_id"`
+	TenantID                int    `json:"tenant_id"`
+	DepartmentBudgetID      int    `json:"department_budget_id"`
+	BudgetScope             string `json:"budget_scope" gorm:"type:varchar(16)"`
+	BudgetType              string `json:"budget_type" gorm:"type:varchar(32)"`
+	CostOwnerDepartmentID   int    `json:"cost_owner_department_id"`
+	AttributionStatus       string `json:"attribution_status" gorm:"type:varchar(16)"`
 	RawRequestCount         string `json:"raw_request_count" gorm:"type:text;not null"`
 	RawQuota                string `json:"raw_quota" gorm:"type:text;not null"`
 	RawPromptTokens         string `json:"raw_prompt_tokens" gorm:"type:text;not null"`
@@ -205,18 +215,28 @@ type CostHourFact struct {
 func (CostHourFact) TableName() string { return "enterprise_cost_hour_facts" }
 
 type CostHourTaskRef struct {
-	ID                  int64  `json:"id" gorm:"primaryKey"`
-	DatasetID           int64  `json:"dataset_id" gorm:"type:bigint;not null;index:idx_cost_hour_task_window,priority:1;uniqueIndex:uq_cost_hour_task_bucket,priority:1"`
-	HourStart           int64  `json:"hour_start" gorm:"type:bigint;not null;index:idx_cost_hour_task_window,priority:2"`
-	Generation          string `json:"generation" gorm:"type:varchar(64);not null;index:idx_cost_hour_task_window,priority:3;uniqueIndex:uq_cost_hour_task_bucket,priority:2"`
-	TaskKey             string `json:"task_key" gorm:"type:varchar(64);not null;uniqueIndex:uq_cost_hour_task_bucket,priority:3"`
-	TaskID              string `json:"task_id" gorm:"type:text;not null"`
-	UserID              int    `json:"user_id"`
-	ChannelID           int    `json:"channel_id"`
-	FirstCreatedAt      int64  `json:"first_created_at" gorm:"type:bigint;not null"`
-	DirectDepartmentIDs string `json:"direct_department_ids" gorm:"type:text;not null"`
-	InitialLogCount     int64  `json:"initial_log_count" gorm:"type:bigint;not null"`
-	CreatedAt           int64  `json:"created_at" gorm:"autoCreateTime"`
+	ID                     int64  `json:"id" gorm:"primaryKey"`
+	DatasetID              int64  `json:"dataset_id" gorm:"type:bigint;not null;index:idx_cost_hour_task_window,priority:1;uniqueIndex:uq_cost_hour_task_bucket,priority:1"`
+	HourStart              int64  `json:"hour_start" gorm:"type:bigint;not null;index:idx_cost_hour_task_window,priority:2"`
+	Generation             string `json:"generation" gorm:"type:varchar(64);not null;index:idx_cost_hour_task_window,priority:3;uniqueIndex:uq_cost_hour_task_bucket,priority:2"`
+	TaskKey                string `json:"task_key" gorm:"type:varchar(64);not null;uniqueIndex:uq_cost_hour_task_bucket,priority:3"`
+	TaskID                 string `json:"task_id" gorm:"type:text;not null"`
+	UserID                 int    `json:"user_id"`
+	ChannelID              int    `json:"channel_id"`
+	FirstCreatedAt         int64  `json:"first_created_at" gorm:"type:bigint;not null"`
+	DirectDepartmentIDs    string `json:"direct_department_ids" gorm:"type:text;not null"`
+	BillingSource          string `json:"billing_source" gorm:"type:varchar(32)"`
+	SubscriptionID         int    `json:"subscription_id"`
+	SubscriptionSourceType string `json:"subscription_source_type" gorm:"type:varchar(32)"`
+	AllocationID           int    `json:"allocation_id"`
+	TenantID               int    `json:"tenant_id"`
+	DepartmentBudgetID     int    `json:"department_budget_id"`
+	BudgetScope            string `json:"budget_scope" gorm:"type:varchar(16)"`
+	BudgetType             string `json:"budget_type" gorm:"type:varchar(32)"`
+	CostOwnerDepartmentID  int    `json:"cost_owner_department_id"`
+	AttributionStatus      string `json:"attribution_status" gorm:"type:varchar(16)"`
+	InitialLogCount        int64  `json:"initial_log_count" gorm:"type:bigint;not null"`
+	CreatedAt              int64  `json:"created_at" gorm:"autoCreateTime"`
 }
 
 func (CostHourTaskRef) TableName() string { return "enterprise_cost_hour_task_refs" }

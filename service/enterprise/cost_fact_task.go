@@ -169,6 +169,9 @@ func (s *UsageAggregationService) runCostFactsTask(ctx context.Context, task *mo
 		return result, err
 	}
 	result.DatasetID = dataset.ID
+	if _, err := s.collectLegacyCostFactWindows(ctx, dataset, 500); err != nil {
+		return result, err
+	}
 	if dataset.Paused {
 		result.Paused = true
 		return result, nil

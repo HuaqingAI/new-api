@@ -54,7 +54,7 @@ afterEach(() => {
 function coverage(overrides: Partial<CostCoverage> = {}): CostCoverage {
   return {
     state: 'building',
-    fact_version: 'hourly-facts-v1',
+    fact_version: 'hourly-facts-funding-v2',
     requested_from: 100,
     requested_to: 200,
     target_through: 200,
@@ -218,7 +218,10 @@ it('refreshes a completed range once and reloads expanded branches with the new 
         as_of: 200,
         expires_at: 9999999999,
         timezone: 'Asia/Shanghai',
-        algorithm_version: 'test',
+        algorithm_version: 'daily-resource-quota-v3',
+        allocation_basis: 'daily_resource_quota',
+        department_attribution: 'funding_allocation_department_v1',
+        cost_read_mode: 'hourly_facts_v1',
         coverage_status: 'unverified',
       },
       cost_coverage: complete ? ready : coverage(),
@@ -248,6 +251,14 @@ it('refreshes a completed range once and reloads expanded branches with the new 
     resolveCoverage({ data: { success: true, data: ready } })
   )
   await waitFor(() => expect(hook.result.current.costContext?.id).toBe('new'))
+  expect(hook.result.current.costContext).toMatchObject({
+    algorithm_version: 'daily-resource-quota-v3',
+    department_attribution: 'funding_allocation_department_v1',
+    cost_read_mode: 'hourly_facts_v1',
+  })
+  expect(hook.result.current.costCoverage?.fact_version).toBe(
+    'hourly-facts-funding-v2'
+  )
   await waitFor(() => expect(branchContexts).toContain('new'))
   expect(branchContexts[0]).toBe('old')
   await act(async () => {

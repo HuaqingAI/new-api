@@ -69,7 +69,8 @@ func newUsageAggregationTestDB(t *testing.T) *gorm.DB {
 func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
 	t.Helper()
 	db := newUsageAggregationTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}))
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+	seedUsageCostFunding(t, db)
 	oldLogConsume := common.LogConsumeEnabled
 	common.LogConsumeEnabled = true
 	t.Cleanup(func() { common.LogConsumeEnabled = oldLogConsume })
@@ -84,6 +85,20 @@ func newUsageCostTestDB(t *testing.T) (*gorm.DB, int64) {
 	from, err := model.ParseCostDate("2026-11-01")
 	require.NoError(t, err)
 	return db, from
+}
+
+func seedUsageCostFunding(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.Create(&[]model.UserSubscription{
+		{Id: 101, UserId: 101, SourceType: model.SubscriptionSourceTypeEnterprise, SourceAllocationId: 101},
+		{Id: 102, UserId: 102, SourceType: model.SubscriptionSourceTypeEnterprise, SourceAllocationId: 102},
+		{Id: 201, UserId: 101, SourceType: model.SubscriptionSourceTypeEnterprise, SourceAllocationId: 201},
+	}).Error)
+	require.NoError(t, db.Create(&[]entmodel.QuotaAllocation{
+		{Id: 101, DepartmentBudgetId: 11, DepartmentId: 11, TargetUserId: 101, WalletId: 101, BudgetTypeSnapshot: entmodel.DepartmentBudgetTypeBalance, BudgetScopeSnapshot: entmodel.DepartmentBudgetScopeDepartment},
+		{Id: 102, DepartmentBudgetId: 12, DepartmentId: 12, TargetUserId: 102, WalletId: 102, BudgetTypeSnapshot: entmodel.DepartmentBudgetTypeSubscription, BudgetScopeSnapshot: entmodel.DepartmentBudgetScopeDepartment},
+		{Id: 201, DepartmentBudgetId: 12, DepartmentId: 12, TargetUserId: 101, WalletId: 201, BudgetTypeSnapshot: entmodel.DepartmentBudgetTypeSubscription, BudgetScopeSnapshot: entmodel.DepartmentBudgetScopeDepartment},
+	}).Error)
 }
 
 func TestUsageCostQueryFailuresReportSpecificReasons(t *testing.T) {
@@ -158,7 +173,7 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 				common.OptionMap = oldOptions
 				common.SetDatabaseTypes(mainType, logType)
 			})
-			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.Task{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
 			require.NoError(t, entmodel.AutoMigrate(db))
 			tx := db.Begin()
 			require.NoError(t, tx.Error)
@@ -178,16 +193,17 @@ func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
 			}).Error)
 			require.NoError(t, tx.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "hourly-shared", Status: "active"}).Error)
 			require.NoError(t, tx.Create(&model.SubscriptionCostPeriod{ID: 1, ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, RecordStatus: "active", PaymentStatus: "confirmed"}).Error)
+			seedUsageCostFunding(t, tx)
 			resourceID := int64(1)
 			require.NoError(t, tx.Create(&[]model.ChannelCostPolicy{
 				{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"},
 				{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"},
 			}).Error)
 			require.NoError(t, tx.Create(&[]model.Log{
-				{UserId: 101, ChannelId: 10, CreatedAt: from + 60, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 100},
-				{UserId: 102, ChannelId: 20, CreatedAt: from + 120, Type: model.LogTypeConsume, Quota: 1_500_000, PromptTokens: 200},
-				{UserId: 101, ChannelId: 30, CreatedAt: from + 180, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 300},
-				{UserId: 102, ChannelId: 10, CreatedAt: from + 1800, Type: model.LogTypeConsume, Quota: 700_000, Other: `{"is_task":true,"task_id":"late-final"}`},
+				{UserId: 101, ChannelId: 10, CreatedAt: from + 60, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 100, Other: `{"billing_source":"subscription","subscription_id":101}`},
+				{UserId: 102, ChannelId: 20, CreatedAt: from + 120, Type: model.LogTypeConsume, Quota: 1_500_000, PromptTokens: 200, Other: `{"billing_source":"subscription","subscription_id":102}`},
+				{UserId: 101, ChannelId: 30, CreatedAt: from + 180, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 300, Other: `{"billing_source":"subscription","subscription_id":101}`},
+				{UserId: 102, ChannelId: 10, CreatedAt: from + 1800, Type: model.LogTypeConsume, Quota: 700_000, Other: `{"billing_source":"subscription","subscription_id":102,"is_task":true,"task_id":"late-final"}`},
 			}).Error)
 			task := model.Task{TaskID: "late-final", UserId: 102, ChannelId: 10, Status: model.TaskStatusSubmitted, Quota: 700_000}
 			require.NoError(t, tx.Create(&task).Error)
@@ -312,7 +328,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 				common.LogConsumeEnabled, common.QuotaPerUnit = oldConsume, oldUnit
 				common.OptionMap = oldOptionMap
 			})
-			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}, &entmodel.Department{}, &entmodel.UserDepartment{}, &entmodel.UsageSnapshot{}, &entmodel.UsageScopeSnapshot{}, &entmodel.UsageCostQueryContext{}))
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &entmodel.QuotaAllocation{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}, &model.Task{}, &entmodel.Department{}, &entmodel.UserDepartment{}, &entmodel.UsageSnapshot{}, &entmodel.UsageScopeSnapshot{}, &entmodel.UsageCostQueryContext{}))
 			versionQuery := "SELECT version()"
 			if engine == "sqlite" {
 				versionQuery = "SELECT sqlite_version()"
@@ -367,9 +383,9 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 				engineering, operations      string
 				company, unassigned, accrued string
 			}{
-				{"exact allocation", 12_000_000, 8_000_000, 1, "7.000000", "10.000000", "17.000000", "4.000000", "22.000000"},
-				{"user remainder", 1, 8_000_000, 1, "3.000001", "6.000000", "9.000001", "0.000000", "10.000001"},
-				{"destination remainder", 1, 1, 0, "1.000002", "0.000000", "1.000002", "0.000000", "2.000002"},
+				{"exact allocation", 12_000_000, 8_000_000, 1, "5.000000", "12.000000", "17.000000", "4.000000", "22.000000"},
+				{"user remainder", 1, 8_000_000, 1, "1.000001", "8.000000", "9.000001", "0.000000", "10.000001"},
+				{"destination remainder", 1, 1, 0, "1.000001", "0.000001", "1.000002", "0.000000", "2.000002"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					common.OptionMap = map[string]string{}
@@ -388,6 +404,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					}
 					require.NoError(t, tx.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12, 13}).Update("parent_id", 1).Error)
 					middle, to := from+12*3600, from+86400
+					seedUsageCostFunding(t, tx)
 					require.NoError(t, tx.Create(&[]entmodel.UserDepartment{
 						{UserId: 101, DepartmentId: 11, LeftAt: middle, Status: constant.EnterpriseMembershipStatusActive},
 						{UserId: 101, DepartmentId: 11, ExternalSource: "alternate", LeftAt: middle, Status: constant.EnterpriseMembershipStatusActive},
@@ -418,16 +435,19 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					}).Error)
 					// ID order deliberately revisits both sides of the midday boundary.
 					logs := []model.Log{
-						{UserId: 101, ChannelId: 10, CreatedAt: middle + 1, Quota: tc.lateQuota},
+						{UserId: 101, ChannelId: 10, CreatedAt: middle + 1, Quota: tc.lateQuota, Other: `{"billing_source":"subscription","subscription_id":101}`},
 						{UserId: 103, ChannelId: 20, CreatedAt: from + 100, Quota: 1},
-						{UserId: 101, ChannelId: 10, CreatedAt: from + 200, Quota: 1},
-						{UserId: 101, ChannelId: 10, CreatedAt: middle, Quota: 1},
-						{UserId: 102, ChannelId: 20, CreatedAt: middle + 2, Quota: 1},
-						{UserId: 101, ChannelId: 30, CreatedAt: from + 300, Quota: 500_000},
-						{UserId: 102, ChannelId: 40, CreatedAt: from + 400, Quota: 1},
+						{UserId: 101, ChannelId: 10, CreatedAt: from + 200, Quota: 1, Other: `{"billing_source":"subscription","subscription_id":101}`},
+						{UserId: 101, ChannelId: 10, CreatedAt: middle, Quota: 1, Other: `{"billing_source":"subscription","subscription_id":101}`},
+						{UserId: 102, ChannelId: 20, CreatedAt: middle + 2, Quota: 1, Other: `{"billing_source":"subscription","subscription_id":102}`},
+						{UserId: 101, ChannelId: 30, CreatedAt: from + 300, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":101}`},
+						{UserId: 102, ChannelId: 40, CreatedAt: from + 400, Quota: 1, Other: `{"billing_source":"subscription","subscription_id":102}`},
 					}
 					for i := range logs {
-						logs[i].Type, logs[i].PromptTokens, logs[i].CompletionTokens, logs[i].Other = model.LogTypeConsume, 10, 1, "{}"
+						logs[i].Type, logs[i].PromptTokens, logs[i].CompletionTokens = model.LogTypeConsume, 10, 1
+						if logs[i].UserId == 101 && logs[i].CreatedAt >= middle {
+							logs[i].Other = `{"billing_source":"subscription","subscription_id":201}`
+						}
 					}
 					require.NoError(t, tx.Create(&logs).Error)
 					service := NewUsageAggregationService(tx)
@@ -505,6 +525,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 				seedUsageTestDepartment(t, tx, 12, "Normal owner")
 				require.NoError(t, tx.Create(&[]entmodel.UserDepartment{{UserId: 101, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive}, {UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive}}).Error)
 				to := from + 86400
+				seedUsageCostFunding(t, tx)
 				require.NoError(t, tx.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "completed-shared", Status: "active"}).Error)
 				require.NoError(t, tx.Create(&model.SubscriptionCostPeriod{ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, PaymentStatus: "confirmed", RecordStatus: "active"}).Error)
 				resourceID := int64(1)
@@ -516,14 +537,14 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					{TaskID: "metered-completed", UserId: 101, ChannelId: 30, Status: model.TaskStatusSuccess, Quota: 80, SubmitTime: from + 300, FinishTime: from + 1100},
 				}).Error)
 				require.NoError(t, tx.Create(&[]model.Log{
-					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"is_task":true,"task_id":"shared-completed"}`},
-					{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 1000, Quota: 20, Other: `{"is_task":true,"task_id":"shared-completed","actual_quota":80}`},
-					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 1000, Other: `{"is_task":true,"task_id":"pending"}`},
-					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 210, Quota: 7, Other: `{"is_task":true,"task_id":"missing"}`},
-					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 220, Quota: 9, Other: `{"is_task":true,"task_id":"unknown"}`},
-					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 300, Other: `{"is_task":true,"task_id":"metered-completed"}`},
-					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 1100, Quota: 80, Other: `{"is_task":true,"task_id":"metered-completed","pre_consumed_quota":0,"actual_quota":80}`},
-					{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 120, Other: "{}"},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"shared-completed"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 1000, Quota: 20, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"shared-completed","actual_quota":80}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 1000, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"pending"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 210, Quota: 7, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"missing"}`},
+					{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 220, Quota: 9, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"unknown"}`},
+					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 300, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"metered-completed"}`},
+					{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 1100, Quota: 80, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"metered-completed","pre_consumed_quota":0,"actual_quota":80}`},
+					{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 120, Other: `{"billing_source":"subscription","subscription_id":102}`},
 				}).Error)
 				service := NewUsageAggregationService(tx)
 				service.logDB = tx.Order("id DESC")
@@ -618,10 +639,10 @@ func TestUsageCostsShareOneResourceAcrossChannelsAndFreezeTreeExpansion(t *testi
 		{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
 	}).Error)
 	require.NoError(t, db.Create(&[]model.Log{
-		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100},
-		{UserId: 101, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200},
-		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 300, Quota: 300},
-		{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 500_000},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":101}`},
+		{UserId: 101, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200, Other: `{"billing_source":"subscription","subscription_id":101}`},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 300, Quota: 300, Other: `{"billing_source":"subscription","subscription_id":102}`},
+		{UserId: 101, ChannelId: 30, Type: model.LogTypeConsume, CreatedAt: from + 400, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":101}`},
 	}).Error)
 	service := NewUsageAggregationService(db)
 	_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
@@ -648,7 +669,7 @@ func TestUsageCostsShareOneResourceAcrossChannelsAndFreezeTreeExpansion(t *testi
 
 	// A late log changes a new report but cannot change an already-expanded
 	// branch's frozen denominator or turn its old root amount inconsistent.
-	require.NoError(t, db.Create(&model.Log{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 500, Quota: 600}).Error)
+	require.NoError(t, db.Create(&model.Log{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 500, Quota: 600, Other: `{"billing_source":"subscription","subscription_id":102}`}).Error)
 	frozen, err := service.GetDepartmentRankingWithCost(query, 999, true, root.CostContext.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "4.000000", *frozen.Items[0].Cost.CostUSD)
@@ -685,9 +706,9 @@ func TestUsageCostsUseDailyHistoricalBindingsAndMemberships(t *testing.T) {
 	require.NoError(t, db.Model(&entmodel.UserDepartment{}).Where("user_id = ?", 101).Update("left_at", middle).Error)
 	require.NoError(t, db.Create(&entmodel.UserDepartment{UserId: 101, DepartmentId: 12, JoinedAt: middle, Status: constant.EnterpriseMembershipStatusActive}).Error)
 	require.NoError(t, db.Create(&[]model.Log{
-		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100},
-		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: middle + 100, Quota: 100},
-		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: middle + 200, Quota: 900},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":101}`},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: middle + 100, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":201}`},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: middle + 200, Quota: 900, Other: `{"billing_source":"subscription","subscription_id":102}`},
 	}).Error)
 	service := NewUsageAggregationService(db)
 	for _, day := range []int64{from, middle} {
@@ -719,9 +740,9 @@ func TestUsageCostsSkipUnidentifiedLegacyTasksWithoutHidingKnownCosts(t *testing
 		{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resource, EffectiveFrom: from, RecordStatus: "active"},
 	}).Error)
 	require.NoError(t, db.Create(&[]model.Log{
-		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"is_task":true}`},
-		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200},
-		{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 300, Quota: 100, Other: `{"is_task":true}`},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true}`},
+		{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 200, Other: `{"billing_source":"subscription","subscription_id":102}`},
+		{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: from + 300, Quota: 100, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true}`},
 	}).Error)
 	service := NewUsageAggregationService(db)
 	_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: to})
@@ -791,17 +812,17 @@ func TestUsageCostsUseCompletedTaskQuotaWithoutCountingAdjustmentsTwice(t *testi
 				}
 			}
 			logs := []model.Log{
-				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: tc.initial, Other: `{"is_task":true,"task_id":"completed-cost-task"}`},
-				{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 500_000, Other: "{}"},
+				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: tc.initial, Other: `{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"completed-cost-task"}`},
+				{UserId: 102, ChannelId: 20, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: 500_000, Other: `{"billing_source":"subscription","subscription_id":102}`},
 			}
 			if tc.duplicate {
 				logs = append(logs, logs[0])
 			}
 			if tc.adjustment > 0 {
-				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: task.FinishTime, Quota: tc.adjustment, Other: fmt.Sprintf(`{"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
+				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: task.FinishTime, Quota: tc.adjustment, Other: fmt.Sprintf(`{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
 			}
 			if tc.refund > 0 {
-				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: task.FinishTime, Quota: tc.refund, Other: fmt.Sprintf(`{"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
+				logs = append(logs, model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeRefund, CreatedAt: task.FinishTime, Quota: tc.refund, Other: fmt.Sprintf(`{"billing_source":"subscription","subscription_id":101,"is_task":true,"task_id":"completed-cost-task","pre_consumed_quota":%d,"actual_quota":%d}`, tc.initial, tc.final)})
 			}
 			require.NoError(t, db.Create(&logs).Error)
 			if tc.crossDay {
@@ -862,7 +883,7 @@ func TestUsageCostsPreservePartialDayRoundingAndSourceBoundaries(t *testing.T) {
 		idle               string
 	}{
 		{name: "half day accrues half the fee", amount: 10_000_000, alice: 20, bob: 80, hours: 12, want: [3]string{"5.000000", "1.000000", "4.000000"}, idle: "0.000000"},
-		{name: "multiple departments split rather than duplicate cost", amount: 10_000_000, alice: 20, bob: 80, hours: 24, secondDepartment: true, want: [3]string{"10.000000", "1.000000", "9.000000"}, idle: "0.000000"},
+		{name: "multiple departments do not split the funding owner cost", amount: 10_000_000, alice: 20, bob: 80, hours: 24, secondDepartment: true, want: [3]string{"10.000000", "2.000000", "8.000000"}, idle: "0.000000"},
 		{name: "zero weight stays idle despite active users", amount: 10_000_000, hours: 24, want: [3]string{"0.000000", "0.000000", "0.000000"}, idle: "10.000000"},
 		{name: "micro dollar remainder goes to stable user", amount: 1, alice: 1, bob: 1, hours: 24, want: [3]string{"0.000001", "0.000001", "0.000000"}, idle: "0.000000"},
 		{name: "missing period cannot fall back to metered", alice: 20, bob: 80, hours: 24, missingPeriod: true},
@@ -882,8 +903,8 @@ func TestUsageCostsPreservePartialDayRoundingAndSourceBoundaries(t *testing.T) {
 				require.NoError(t, db.Create(&entmodel.UserDepartment{UserId: 101, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive}).Error)
 			}
 			require.NoError(t, db.Create(&[]model.Log{
-				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: int(tc.alice)},
-				{UserId: 102, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: int(tc.bob)},
+				{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 100, Quota: int(tc.alice), Other: `{"billing_source":"subscription","subscription_id":101}`},
+				{UserId: 102, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 200, Quota: int(tc.bob), Other: `{"billing_source":"subscription","subscription_id":102}`},
 			}).Error)
 			service := NewUsageAggregationService(db)
 			_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: from, WindowEnd: cutoff})

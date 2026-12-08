@@ -169,6 +169,16 @@ it('keeps estimated costs and their popover reasons without an estimate label in
   expect(
     within(popover).getByText('Current-day costs are estimates.')
   ).toBeVisible()
+  expect(
+    within(popover).getByText(
+      'Subscription fees are shared by daily resource usage. Costs follow the department that granted enterprise quota; public-pool quota follows the requesting department.'
+    )
+  ).toBeVisible()
+  expect(
+    within(popover).getByText(
+      'Department costs exclude wallet, personal-subscription and unknown-source usage. Quota still follows department membership.'
+    )
+  ).toBeVisible()
 })
 
 function department(

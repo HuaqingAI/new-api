@@ -11,6 +11,61 @@ import (
 	"gorm.io/gorm"
 )
 
+// collectLegacyCostFactWindows removes obsolete v1 windows from the shared
+// table. Other datasets and all source/usage records remain independent.
+func (s *UsageAggregationService) collectLegacyCostFactWindows(ctx context.Context, current entmodel.CostFactDataset, batchSize int) (int64, error) {
+	if current.ID <= 0 || current.SourceStoreID == "" || current.FactVersion != entmodel.CostFactVersion || batchSize <= 0 {
+		return 0, nil
+	}
+	var deleted int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var active entmodel.CostFactDataset
+		err := model.LockForUpdate(tx).Where("id = ?", current.ID).First(&active).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if active.SourceStoreID != current.SourceStoreID || active.FactVersion != entmodel.CostFactVersion {
+			return nil
+		}
+		var legacy entmodel.CostFactDataset
+		err = model.LockForUpdate(tx).Where("source_store_id = ? AND fact_version = ?", active.SourceStoreID, "hourly-facts-v1").First(&legacy).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Some database collations compare version/source strings without case.
+		if legacy.SourceStoreID != active.SourceStoreID || legacy.FactVersion != "hourly-facts-v1" || legacy.ID == active.ID {
+			return nil
+		}
+		var claims int64
+		if err := tx.Model(&entmodel.CostFactWindow{}).Where("dataset_id = ? AND state = ? AND claim_until > ?", legacy.ID, "building", time.Now().Unix()).Count(&claims).Error; err != nil {
+			return err
+		}
+		if claims > 0 {
+			return nil
+		}
+		var ids []int64
+		if err := tx.Model(&entmodel.CostFactWindow{}).Where("dataset_id = ?", legacy.ID).Order("hour_start, id").Limit(min(batchSize, 500)).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		result := tx.Where("dataset_id = ? AND id IN ?", legacy.ID, ids).Delete(&entmodel.CostFactWindow{})
+		deleted = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
 // auditCostFactWindows rotates through the complete retained history as well as
 // the recent 48 hours. Archived sources are deliberately never rescanned.
 func (s *UsageAggregationService) auditCostFactWindows(ctx context.Context, dataset entmodel.CostFactDataset) (int64, error) {

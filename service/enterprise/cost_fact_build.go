@@ -119,13 +119,17 @@ func (s *UsageAggregationService) buildCostFactWindow(ctx context.Context, windo
 		return result, err
 	}
 	result.fingerprint = members.fingerprint
+	fundingResolver, err := PrepareCostFundingResolver(ctx, s.db, s.logDB, window.HourStart, window.HourEnd)
+	if err != nil {
+		return result, err
+	}
 	buckets := make(map[string]*entmodel.CostHourFact)
 	refs := make(map[string]*entmodel.CostHourTaskRef)
 	const memoryBudget = 128 << 20
-	retainedBytes := 0
+	retainedBytes := fundingResolver.retainedBytes
 	var multiset big.Int
 	modulus := new(big.Int).Lsh(big.NewInt(1), 256)
-	rows, err := s.logDB.WithContext(ctx).Model(&model.Log{}).Select("user_id", "channel_id", "created_at", "quota", "prompt_tokens", "completion_tokens", "other").Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, window.HourStart, window.HourEnd).Rows()
+	rows, err := s.logDB.WithContext(ctx).Model(&model.Log{}).Select("user_id", "channel_id", "created_at", "quota", "prompt_tokens", "completion_tokens", "other", "request_id").Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, window.HourStart, window.HourEnd).Rows()
 	if err != nil {
 		return result, err
 	}
@@ -147,7 +151,12 @@ func (s *UsageAggregationService) buildCostFactWindow(ctx context.Context, windo
 		if err != nil {
 			return result, err
 		}
-		identity := fmt.Sprintf("%d/%d/%d/%d/%s", row.UserId, row.ChannelId, from, to, departments)
+		funding := fundingResolver.Resolve(row)
+		fundingIdentity, err := common.Marshal(funding)
+		if err != nil {
+			return result, err
+		}
+		identity := fmt.Sprintf("%d/%d/%d/%d/%s/%s", row.UserId, row.ChannelId, from, to, departments, fundingIdentity)
 		key := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 		fact := buckets[key]
 		if fact == nil {
@@ -160,8 +169,9 @@ func (s *UsageAggregationService) buildCostFactWindow(ctx context.Context, windo
 			}
 			retainedBytes += 1536 + 8*len(departments)
 			fact = &entmodel.CostHourFact{DatasetID: window.DatasetID, HourStart: window.HourStart, Generation: window.BuildingGeneration, BucketKey: key, UserID: row.UserId, ChannelID: row.ChannelId, SegmentFrom: from, SegmentTo: to, DirectDepartmentIDs: string(departments), DirectDepartmentSetHash: fmt.Sprintf("%x", sha256.Sum256(departments)), RawRequestCount: "0", RawQuota: "0", RawPromptTokens: "0", RawCompletionTokens: "0", NormalPositiveQuota: "0"}
+			funding.applyFact(fact)
 			buckets[key] = fact
-		} else if fact.UserID != row.UserId || fact.ChannelID != row.ChannelId || fact.SegmentFrom != from || fact.SegmentTo != to || fact.DirectDepartmentIDs != string(departments) {
+		} else if fact.UserID != row.UserId || fact.ChannelID != row.ChannelId || fact.SegmentFrom != from || fact.SegmentTo != to || fact.DirectDepartmentIDs != string(departments) || costFundingFromFact(*fact) != funding {
 			return result, fmt.Errorf("%w: bucket identity collision", ErrCostFactDataInvalid)
 		}
 		fact.RawRequestCount, err = addCostFactInteger(fact.RawRequestCount, 1)
@@ -187,7 +197,11 @@ func (s *UsageAggregationService) buildCostFactWindow(ctx context.Context, windo
 		isTask := gjson.Get(row.Other, "is_task").Bool() || gjson.Get(row.Other, "task_id").Exists() || gjson.Get(row.Other, "task_billing").Exists()
 		taskID := gjson.Get(row.Other, "task_id").String()
 		actualExists := gjson.Get(row.Other, "actual_quota").Exists()
-		canonical, err := common.Marshal([]any{row.UserId, row.ChannelId, row.CreatedAt, row.Quota, row.PromptTokens, row.CompletionTokens, isTask, taskID, actualExists})
+		fundingSignature, err := costFundingSignature(row, funding)
+		if err != nil {
+			return result, err
+		}
+		canonical, err := common.Marshal([]any{row.UserId, row.ChannelId, row.CreatedAt, row.Quota, row.PromptTokens, row.CompletionTokens, isTask, taskID, actualExists, string(fundingSignature)})
 		if err != nil {
 			return result, err
 		}
@@ -216,9 +230,15 @@ func (s *UsageAggregationService) buildCostFactWindow(ctx context.Context, windo
 					}
 					retainedBytes += 1024 + 8*payloadBytes
 					ref = &entmodel.CostHourTaskRef{DatasetID: window.DatasetID, Generation: window.BuildingGeneration, HourStart: window.HourStart, TaskKey: taskKey, TaskID: strings.Clone(taskID), UserID: row.UserId, ChannelID: row.ChannelId, FirstCreatedAt: row.CreatedAt, DirectDepartmentIDs: string(departments)}
+					funding.applyRef(ref)
 					refs[taskKey] = ref
 				} else if ref.TaskID != taskID || ref.UserID != row.UserId || ref.ChannelID != row.ChannelId {
 					return result, fmt.Errorf("%w: task identity collision", ErrCostFactDataInvalid)
+				}
+				if costFundingFromRef(*ref) != funding {
+					// Once the tuple disagrees, a later matching row must not make
+					// its financial attribution known again.
+					(CostFundingAttribution{AttributionStatus: CostFundingConflict}).applyRef(ref)
 				}
 				if ref.InitialLogCount == math.MaxInt64 {
 					return result, ErrUsageCostQueryLimit

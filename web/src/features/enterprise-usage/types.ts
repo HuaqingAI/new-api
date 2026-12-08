@@ -95,7 +95,7 @@ export type DepartmentUsageRankingItem = {
   cost_usd?: string | null
   metered_cost_usd?: string | null
   subscription_cost_usd?: string | null
-  known_cost_usd?: string
+  known_cost_usd?: string | null
   cost_status?: 'calculated' | 'estimated' | 'partial' | 'unavailable'
   cost_reason_codes?: string[]
 }
@@ -107,9 +107,42 @@ export type DepartmentCostContext = {
   timezone: string
   algorithm_version: string
   coverage_status: string
+  readiness_token?: string
+  cost_revision?: string
+  fact_version?: string
   idle_cost_usd?: string
   unassigned_cost_usd?: string
   accrued_subscription_cost_usd?: string
+}
+
+export type CostCoverage = {
+  state: string
+  fact_version: string
+  requested_from: number
+  requested_to: number
+  target_through: number
+  required_hours: number
+  ready_hours: number
+  pending_hours: number
+  building_hours: number
+  dirty_hours: number
+  skipped_hours: number
+  failed_hours: number
+  continuous_ready_through: number
+  coverage_revision: string
+  readiness_token: string
+  scheduler_state: string
+  has_skipped: boolean
+  retry_after_seconds: number | null
+  reason_codes: string[]
+  updated_at: number
+  cost_revision: string
+}
+
+export type CostCalculation = {
+  state: string
+  retryable: boolean
+  reason_codes: string[]
 }
 
 export type DepartmentUsageRankingResponse = {
@@ -125,6 +158,8 @@ export type DepartmentUsageRankingResponse = {
   data_through: number
   is_partial: boolean
   cost_context?: DepartmentCostContext | null
+  cost_coverage?: CostCoverage | null
+  cost_calculation?: CostCalculation | null
 }
 
 export type DepartmentUsageRankingBranchStatus =
@@ -149,6 +184,8 @@ export type DepartmentUsageRankingState = {
   error: Error | null
   notice: string | null
   costContext?: DepartmentCostContext | null
+  costCoverage?: CostCoverage | null
+  costCalculation?: CostCalculation | null
   bulkStatus: 'idle' | 'running' | 'complete' | 'partial' | 'stopped'
   progress: { completed: number; running: number; failed: number }
   canExpandAll: boolean

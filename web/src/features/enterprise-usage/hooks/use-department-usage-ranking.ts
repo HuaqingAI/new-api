@@ -17,8 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 
+import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { enterpriseUsageQueryKey, getDepartmentCostCoverage } from '../api'
+import {
+  costCoveragePollInterval,
+  isCostCoverage,
+  needsCostCoverageRefresh,
+} from '../lib/cost-coverage'
 import {
   DepartmentUsageRankingController,
   departmentRankingOptions,
@@ -58,6 +66,72 @@ export function useDepartmentUsageRanking(params: {
     controller.getSnapshot,
     controller.getSnapshot
   )
+  const refreshedCoverage = useRef(new Set<string>())
+  const coverage = useQuery({
+    queryKey: [
+      ...enterpriseUsageQueryKey,
+      'cost-coverage',
+      tenantId,
+      params.from,
+      params.to,
+    ],
+    queryFn: async ({ signal }) => {
+      const result = requireServerSuccess(
+        await getDepartmentCostCoverage({
+          tenantId,
+          from: params.from,
+          to: params.to,
+          signal,
+        })
+      ).data
+      if (!isCostCoverage(result, params.from, params.to)) {
+        throw new Error('Invalid cost coverage response')
+      }
+      return result
+    },
+    enabled:
+      params.enabled !== false &&
+      !!params.includeCost &&
+      !!root.data?.cost_coverage,
+    refetchInterval: (query) =>
+      costCoveragePollInterval(
+        query.state.dataUpdatedAt >= root.dataUpdatedAt
+          ? (query.state.data ?? root.data?.cost_coverage)
+          : root.data?.cost_coverage
+      ),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    retry: false,
+    meta: { errorToast: false },
+  })
+
+  useEffect(() => {
+    const displayed = root.data?.cost_coverage
+    const current = coverage.data
+    if (
+      params.enabled === false ||
+      !displayed ||
+      !current ||
+      coverage.dataUpdatedAt < root.dataUpdatedAt ||
+      !needsCostCoverageRefresh(displayed, current)
+    ) {
+      return
+    }
+    const key = `${tenantId}/${params.from}/${params.to}/${current.readiness_token}/${current.cost_revision}`
+    if (refreshedCoverage.current.has(key)) return
+    refreshedCoverage.current.add(key)
+    void controller.refresh()
+  }, [
+    controller,
+    coverage.data,
+    coverage.dataUpdatedAt,
+    root.dataUpdatedAt,
+    root.data?.cost_coverage,
+    params.enabled,
+    tenantId,
+    params.from,
+    params.to,
+  ])
   // Keep visible branches observed without bypassing the bounded request queue.
   useQueries({
     queries: snapshot.rows
@@ -90,6 +164,10 @@ export function useDepartmentUsageRanking(params: {
 
   return {
     ...snapshot,
+    costCoverage:
+      coverage.dataUpdatedAt >= root.dataUpdatedAt
+        ? (coverage.data ?? snapshot.costCoverage)
+        : snapshot.costCoverage,
     isLoading: root.isLoading,
     error: snapshot.error ?? root.error,
     toggle: controller.toggle,

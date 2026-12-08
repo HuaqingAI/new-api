@@ -19,6 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Consumption logs cannot be deleted until their hourly cost facts are ready.',
+  'Cost data preparation',
+  'Pause history backfill',
+  'Resume history backfill',
+  'Retry skipped hours',
+  'Rebuild cost data',
+  'Extend cost history',
+  'Completed with gaps',
+  'Cost configuration changed. Refresh the usage ranking.',
+  'Invalid cost coverage response',
   'Department usage changed. Historical costs need verification.',
   'Please select a date',
   'Enter a valid USD amount with up to 6 decimal places',

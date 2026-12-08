@@ -11,12 +11,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	managementcontroller "github.com/QuantumNous/new-api/controller"
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -46,6 +48,16 @@ func setupUsageRankingTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	}
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	require.NoError(t, err)
+	oldDatabaseType := common.MainDatabaseType()
+	switch db.Dialector.Name() {
+	case "mysql":
+		common.SetMainDatabaseType(common.DatabaseTypeMySQL)
+	case "postgres":
+		common.SetMainDatabaseType(common.DatabaseTypePostgreSQL)
+	default:
+		common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	}
+	t.Cleanup(func() { common.SetMainDatabaseType(oldDatabaseType) })
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
@@ -185,6 +197,9 @@ func TestUsageRankingAPIRejectsInvalidQueriesAndForeignParents(t *testing.T) {
 		"from=1&to=2&parent_id=", "from=1&to=2&parent_id=0", "from=1&to=2&parent_id=-1",
 		"from=1&to=2&parent_id=x", "from=1&to=2&parent_id=1.5", "from=1&to=2&parent_id=1&parent_id=2",
 		"from=1&to=2&tenant_id=-1", "from=1&to=2&tenant_id=x", "from=1&to=2&parent_id=50",
+		"from=1&to=2&include_cost=true&cost_read_mode=unknown",
+		"from=1&to=2&cost_read_mode=hourly_facts_v1",
+		"from=1&to=2&include_cost=false&cost_read_mode=hourly_facts_v1",
 	} {
 		t.Run(query, func(t *testing.T) {
 			response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet,
@@ -198,6 +213,122 @@ func TestUsageRankingAPIRejectsInvalidQueriesAndForeignParents(t *testing.T) {
 	response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, denied, http.MethodGet,
 		"/api/enterprise/usage/department-ranking?from=1&to=2", nil))
 	assert.False(t, response.Success)
+}
+
+func TestUsageFactsAPIKeepsQuotaAndNullableCostsWithoutReadingSourceLogs(t *testing.T) {
+	router, db := setupUsageRankingTest(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &entmodel.UsageCostQueryContext{}, &entmodel.CostFactDataset{}, &entmodel.CostFactPlan{}, &entmodel.CostFactWindow{}, &entmodel.CostFactSourceEvent{}))
+	oldLogDB := model.LOG_DB
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
+	// There is deliberately no logs table: a miss must remain a successful
+	// snapshot read instead of falling back to the raw consumption source.
+	from, err := model.ParseCostDate("2026-11-01")
+	require.NoError(t, err)
+	to := from + 86400
+	require.NoError(t, db.Create(&model.Option{Key: entservice.UsageAggregationWatermarkOptionKey(0), Value: strconv.FormatInt(to, 10)}).Error)
+	departmentID := 1
+	require.NoError(t, db.Create(&entmodel.Department{Id: departmentID, Name: "Ready quota"}).Error)
+	snapshot := entmodel.UsageScopeSnapshot{TenantId: 0, ScopeType: entmodel.UsageScopeTypeDepartment, ScopeKey: "department:1", DepartmentId: &departmentID, WindowStart: from, WindowEnd: to, RequestCount: 3, Quota: 12345}
+	require.NoError(t, snapshot.SetUserIds([]int{10, 11}))
+	require.NoError(t, db.Create(&snapshot).Error)
+	router.GET("/api/enterprise/usage/cost-coverage", middleware.EnterpriseAdmin(), GetDepartmentUsageCostCoverage)
+	query := fmt.Sprintf("from=%d&to=%d", from, to)
+	response := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-ranking?"+query+"&include_cost=true&cost_read_mode=hourly_facts_v1", nil))
+	require.True(t, response.Success, response.Message)
+	var ranking dtoenterprise.DepartmentUsageRankingResponse
+	require.NoError(t, common.Unmarshal(response.Data, &ranking))
+	require.Len(t, ranking.Items, 1)
+	assert.Equal(t, int64(12345), ranking.Items[0].Quota)
+	assert.Equal(t, int64(3), ranking.Items[0].RequestCount)
+	assert.Equal(t, int64(2), ranking.Items[0].UserCount)
+	require.NotNil(t, ranking.CostCoverage)
+	assert.Equal(t, "building", ranking.CostCoverage.State)
+	assert.Equal(t, int64(24), ranking.CostCoverage.RequiredHours)
+	assert.Nil(t, ranking.Items[0].CostUSD)
+	assert.Nil(t, ranking.Items[0].KnownCostUSD)
+	assert.Equal(t, "unavailable", ranking.Items[0].CostStatus)
+	require.NotNil(t, ranking.CostContext)
+	assert.Equal(t, "hourly_facts_v1", ranking.CostContext.CostReadMode)
+	assert.Contains(t, string(response.Data), `"known_cost_usd":null`)
+	coverageResponse := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/cost-coverage?"+query, nil))
+	require.True(t, coverageResponse.Success, coverageResponse.Message)
+	var coverage types.UsageCostCoverage
+	require.NoError(t, common.Unmarshal(coverageResponse.Data, &coverage))
+	assert.Equal(t, "building", coverage.State)
+	assert.Equal(t, int64(24), coverage.PendingHours)
+	assert.NotContains(t, string(coverageResponse.Data), "source_store_id")
+	assert.NotContains(t, string(coverageResponse.Data), "user_id")
+	var datasetCount int64
+	require.NoError(t, db.Model(&entmodel.CostFactDataset{}).Count(&datasetCount).Error)
+	assert.Zero(t, datasetCount, "reporting must not initialize a dataset or backfill")
+	wrongMode := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/department-ranking?"+query+"&include_cost=true&cost_context_id="+ranking.CostContext.ID, nil))
+	assert.False(t, wrongMode.Success)
+	for _, suffix := range []string{
+		fmt.Sprintf("from=%d&to=%d", from+3600, to),
+		fmt.Sprintf("from=%d&to=%d&tenant_id=-1", from, to),
+	} {
+		invalid := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/usage/cost-coverage?"+suffix, nil))
+		assert.False(t, invalid.Success)
+	}
+}
+
+func TestCostFactControlAPIKeepsReceiptsAndUnmaterializedPlanProgress(t *testing.T) {
+	router, db := setupUsageRankingTest(t)
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &entmodel.CostFactDataset{}, &entmodel.CostFactPlan{}, &entmodel.CostFactWindow{}, &entmodel.CostFactSourceEvent{}))
+	from, err := model.ParseCostDate("2026-11-01")
+	require.NoError(t, err)
+	to := from + 30*86400
+	dataset := entmodel.CostFactDataset{SourceStoreID: entmodel.CostFactSourceStoreID(), FactVersion: entmodel.CostFactVersion, State: "active", BootstrapFrom: from, BootstrapTo: to, LiveStart: to, LivePlannedThrough: to}
+	require.NoError(t, db.Create(&dataset).Error)
+	require.NoError(t, db.Create(&entmodel.CostFactPlan{DatasetID: dataset.ID, Kind: "bootstrap", State: "pending", From: from, To: to, TotalHours: 720, MaterializedFrom: to}).Error)
+	require.NoError(t, db.Create(&entmodel.CostFactWindow{DatasetID: dataset.ID, HourStart: from, HourEnd: from + 3600, State: "ready", ActiveGeneration: "controller-fixture"}).Error)
+	router.POST("/api/system-task/cost-facts/requests", managementcontroller.RequestCostFactOperation)
+	router.GET("/api/system-task/cost-facts/summary", managementcontroller.GetCostFactSummary)
+	request := entservice.CostFactControlRequest{Operation: "pause_history", RequestKey: "CaseSensitiveReceipt", DatasetID: strconv.FormatInt(dataset.ID, 10)}
+	var receipt entservice.CostFactRequestResult
+	for range 2 {
+		recorder := performEnterpriseRequest(t, router, http.MethodPost, "/api/system-task/cost-facts/requests", request)
+		require.Equal(t, http.StatusAccepted, recorder.Code)
+		var response enterpriseAPIResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		require.True(t, response.Success, response.Message)
+		var actual entservice.CostFactRequestResult
+		require.NoError(t, common.Unmarshal(response.Data, &actual))
+		if receipt.RequestID != "" {
+			assert.Equal(t, receipt.RequestID, actual.RequestID)
+		}
+		receipt = actual
+	}
+	request.RequestKey = "casesensitivereceipt"
+	differentRecorder := performEnterpriseRequest(t, router, http.MethodPost, "/api/system-task/cost-facts/requests", request)
+	require.Equal(t, http.StatusAccepted, differentRecorder.Code)
+	var different enterpriseAPIResponse
+	require.NoError(t, common.Unmarshal(differentRecorder.Body.Bytes(), &different))
+	require.True(t, different.Success, different.Message)
+	var second entservice.CostFactRequestResult
+	require.NoError(t, common.Unmarshal(different.Data, &second))
+	assert.NotEqual(t, receipt.RequestID, second.RequestID, "request keys retain case in every database collation")
+	request.Operation = "resume_history"
+	conflict := performEnterpriseRequest(t, router, http.MethodPost, "/api/system-task/cost-facts/requests", request)
+	assert.Equal(t, http.StatusConflict, conflict.Code)
+	summaryResponse := decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/system-task/cost-facts/summary", nil))
+	require.True(t, summaryResponse.Success, summaryResponse.Message)
+	var summary entservice.CostFactSummary
+	require.NoError(t, common.Unmarshal(summaryResponse.Data, &summary))
+	assert.Equal(t, int64(720), summary.TotalHours, "unmaterialized hours belong to the fixed plan denominator")
+	assert.Equal(t, int64(1), summary.ReadyHours)
+	require.NotNil(t, summary.Dataset)
+	assert.True(t, summary.Dataset.PauseHistory)
+	assert.False(t, summary.Dataset.Paused, "pausing history must keep the live lane enabled")
+	request.Operation, request.RequestKey, request.From, request.To = "rebuild", "repair-published-hour", from, from+3600
+	repair := performEnterpriseRequest(t, router, http.MethodPost, "/api/system-task/cost-facts/requests", request)
+	require.Equal(t, http.StatusAccepted, repair.Code)
+	summaryResponse = decodeEnterpriseAPIResponse(t, performEnterpriseRequest(t, router, http.MethodGet, "/api/system-task/cost-facts/summary", nil))
+	require.True(t, summaryResponse.Success, summaryResponse.Message)
+	require.NoError(t, common.Unmarshal(summaryResponse.Data, &summary))
+	assert.Equal(t, int64(720), summary.TotalHours)
+	assert.Zero(t, summary.ReadyHours, "the durable repair intent fences readiness before the worker expands it")
 }
 
 func TestUsageRankingAPIRejectsInvalidDepartmentForests(t *testing.T) {

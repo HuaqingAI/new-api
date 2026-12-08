@@ -20,6 +20,7 @@ import { api } from '@/lib/api'
 
 import type {
   ApiResponse,
+  CostCoverage,
   DepartmentUsageDetailResponse,
   DepartmentUsageOverviewResponse,
   DepartmentUsageRankingResponse,
@@ -51,7 +52,7 @@ export function departmentRankingQueryKey(params: {
     'subtree',
     'quota',
     'desc',
-    ...(params.includeCost ? ['cost'] : []),
+    ...(params.includeCost ? ['cost', 'hourly_facts_v1'] : []),
   ] as const
   if (params.parentId === undefined) return [...scope, 'root'] as const
   return [
@@ -78,7 +79,9 @@ export async function getDepartmentUsageRanking(params: {
       from: params.from,
       to: params.to,
       ...(params.parentId === undefined ? {} : { parent_id: params.parentId }),
-      ...(params.includeCost ? { include_cost: true } : {}),
+      ...(params.includeCost
+        ? { include_cost: true, cost_read_mode: 'hourly_facts_v1' }
+        : {}),
       ...(params.costContextId
         ? { cost_context_id: params.costContextId }
         : {}),
@@ -86,6 +89,24 @@ export async function getDepartmentUsageRanking(params: {
     signal: params.signal,
     // Query keys and the branch queue deduplicate reads within their own
     // cancellation lifecycle; the shared GET cache can retain an aborted read.
+    disableDuplicate: true,
+  })
+  return response.data
+}
+
+export async function getDepartmentCostCoverage(params: {
+  from: number
+  to: number
+  tenantId?: number
+  signal?: AbortSignal
+}): Promise<ApiResponse<CostCoverage>> {
+  const response = await api.get('/api/enterprise/usage/cost-coverage', {
+    params: {
+      tenant_id: params.tenantId ?? 0,
+      from: params.from,
+      to: params.to,
+    },
+    signal: params.signal,
     disableDuplicate: true,
   })
   return response.data

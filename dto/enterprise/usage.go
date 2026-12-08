@@ -46,6 +46,7 @@ type DepartmentUsageRankingQuery struct {
 	To            int64  `form:"to"`
 	IncludeCost   bool   `form:"include_cost"`
 	CostContextID string `form:"cost_context_id"`
+	CostReadMode  string `form:"cost_read_mode"`
 }
 
 type DepartmentUsageRankingItem struct {
@@ -64,6 +65,8 @@ type DepartmentUsageRankingItem struct {
 
 type DepartmentUsageRankingResponse struct {
 	CostContext      *types.UsageCostContext      `json:"cost_context,omitempty"`
+	CostCoverage     *types.UsageCostCoverage     `json:"cost_coverage,omitempty"`
+	CostCalculation  *types.UsageCostCalculation  `json:"cost_calculation,omitempty"`
 	TenantId         int                          `json:"tenant_id"`
 	ParentId         *int                         `json:"parent_id"`
 	From             int64                        `json:"from"`

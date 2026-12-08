@@ -354,6 +354,10 @@ func SetApiRouter(router *gin.Engine) {
 			systemTaskRoute.GET("/list", controller.ListSystemTasks)
 			systemTaskRoute.DELETE("/history", controller.DeleteSystemTaskHistory)
 			systemTaskRoute.GET("/current", controller.GetCurrentSystemTask)
+			systemTaskRoute.GET("/cost-facts/summary", controller.GetCostFactSummary)
+			systemTaskRoute.GET("/cost-facts/plans", controller.ListCostFactPlans)
+			systemTaskRoute.GET("/cost-facts/windows", controller.ListCostFactWindows)
+			systemTaskRoute.POST("/cost-facts/requests", controller.RequestCostFactOperation)
 			systemTaskRoute.GET("/:task_id", controller.GetSystemTask)
 		}
 		systemInfoRoute := apiRouter.Group("/system-info")

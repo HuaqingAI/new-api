@@ -1,15 +1,118 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	enterpriseService "github.com/QuantumNous/new-api/service/enterprise"
 
 	"github.com/gin-gonic/gin"
 )
+
+func GetCostFactSummary(c *gin.Context) {
+	query, ok := bindCostFactManagementQuery(c)
+	if !ok {
+		return
+	}
+	result, err := enterpriseService.NewUsageAggregationService(model.DB).GetCostFactSummary(c.Request.Context(), query.DatasetID)
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func ListCostFactPlans(c *gin.Context) {
+	query, ok := bindCostFactManagementQuery(c)
+	if !ok {
+		return
+	}
+	result, err := enterpriseService.NewUsageAggregationService(model.DB).ListCostFactPlans(c.Request.Context(), query)
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func ListCostFactWindows(c *gin.Context) {
+	query, ok := bindCostFactManagementQuery(c)
+	if !ok {
+		return
+	}
+	result, err := enterpriseService.NewUsageAggregationService(model.DB).ListCostFactWindows(c.Request.Context(), query)
+	if errors.Is(err, enterpriseService.ErrCostFactControlInvalid) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func RequestCostFactOperation(c *gin.Context) {
+	var input enterpriseService.CostFactControlRequest
+	if err := c.ShouldBindJSON(&input); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	result, err := enterpriseService.NewUsageAggregationService(model.DB).RequestCostFactOperation(c.Request.Context(), input, c.GetInt("id"))
+	switch {
+	case errors.Is(err, enterpriseService.ErrCostFactControlInvalid):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	case errors.Is(err, enterpriseService.ErrCostFactControlConflict):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Conflict"), gin.H{"code": "COST_FACT_REQUEST_CONFLICT"})
+		return
+	case err != nil:
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	// The durable request is already committed. The periodic scheduler also
+	// discovers it if this best-effort immediate wake-up cannot be enqueued.
+	_, _, _ = service.EnqueueSystemTask(model.SystemTaskTypeEnterpriseCostFacts, nil)
+	c.JSON(http.StatusAccepted, gin.H{"success": true, "message": "", "data": result})
+}
+
+func bindCostFactManagementQuery(c *gin.Context) (enterpriseService.CostFactListQuery, bool) {
+	var input struct {
+		DatasetID string `form:"dataset_id"`
+		Cursor    string `form:"cursor"`
+		From      int64  `form:"from"`
+		To        int64  `form:"to"`
+		State     string `form:"state"`
+		Limit     int    `form:"limit"`
+	}
+	var query enterpriseService.CostFactListQuery
+	if err := c.ShouldBindQuery(&input); err != nil || input.Limit < 0 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return query, false
+	}
+	query.From, query.To, query.State, query.Limit = input.From, input.To, input.State, input.Limit
+	if input.DatasetID != "" {
+		id, err := strconv.ParseInt(input.DatasetID, 10, 64)
+		if err != nil || id <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return query, false
+		}
+		query.DatasetID = id
+	}
+	if input.Cursor != "" {
+		cursor, err := strconv.ParseInt(input.Cursor, 10, 64)
+		if err != nil || cursor <= 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return query, false
+		}
+		query.Cursor = cursor
+	}
+	return query, true
+}
 
 func CreateLogCleanupSystemTask(c *gin.Context) {
 	targetTimestamp, _ := strconv.ParseInt(c.Query("target_timestamp"), 10, 64)

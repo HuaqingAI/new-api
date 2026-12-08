@@ -49,6 +49,7 @@ import {
 
 import type { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
 import type { DepartmentUsageRankingRow } from '../types'
+import { CostCoverageStatus } from './cost-coverage-status'
 import { UsageCostCell } from './usage-cost-cell'
 
 export type DepartmentUsageRankingTreeTableProps = {
@@ -98,6 +99,11 @@ export function DepartmentUsageRankingTreeTable(
           />
         </div>
         <DepartmentUsageExpansionStatus ranking={ranking} />
+        <CostCoverageStatus
+          coverage={ranking.costCoverage}
+          calculation={ranking.costCalculation}
+          onRetry={() => void ranking.refresh()}
+        />
         {ranking.costContext && ranking.costContext.as_of > 0 && (
           <p className='text-muted-foreground text-xs'>
             {t('Costs through {{time}} (Shanghai time)', {
@@ -108,15 +114,16 @@ export function DepartmentUsageRankingTreeTable(
             })}
           </p>
         )}
-        {ranking.costContext?.idle_cost_usd !== undefined && (
-          <p className='text-muted-foreground text-xs'>
-            {t('Idle cost')}:{' '}
-            {formatUSDCost(ranking.costContext.idle_cost_usd, locale)}
-            {' · '}
-            {t('Unassigned cost')}:{' '}
-            {formatUSDCost(ranking.costContext.unassigned_cost_usd, locale)}
-          </p>
-        )}
+        {ranking.costContext?.idle_cost_usd !== undefined &&
+          (!ranking.costCoverage || ranking.costCoverage.state === 'ready') && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Idle cost')}:{' '}
+              {formatUSDCost(ranking.costContext.idle_cost_usd, locale)}
+              {' · '}
+              {t('Unassigned cost')}:{' '}
+              {formatUSDCost(ranking.costContext.unassigned_cost_usd, locale)}
+            </p>
+          )}
         {ranking.notice ? (
           <p className='text-muted-foreground text-xs' role='status'>
             {t(ranking.notice)}
@@ -174,7 +181,11 @@ export function DepartmentUsageRankingTreeTable(
                     {formatQuota(row.quota)}
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
-                    <UsageCostCell item={row} />
+                    <UsageCostCell
+                      item={row}
+                      coverage={ranking.costCoverage}
+                      calculation={ranking.costCalculation}
+                    />
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
                     {formatNumber(row.user_count, locale)}

@@ -16,6 +16,7 @@ type usageCostTaskLog struct {
 }
 
 type usageCostTaskCharge struct {
+	TaskID    string
 	UserID    int
 	ChannelID int
 	CreatedAt int64
@@ -100,6 +101,7 @@ func resolveUsageCostTaskCharges(db *gorm.DB, taskLogs []usageCostTaskLog, settl
 			continue
 		}
 		charges = append(charges, usageCostTaskCharge{
+			TaskID: row.TaskID,
 			UserID: row.UserID, ChannelID: row.ChannelID,
 			CreatedAt: row.CreatedAt, Quota: task.Quota,
 		})

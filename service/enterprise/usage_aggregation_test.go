@@ -122,6 +122,158 @@ func TestUsageCostQueryFailuresReportSpecificReasons(t *testing.T) {
 	assert.Same(t, databaseError, usageCostQueryFailure(context.Background(), databaseError))
 }
 
+func TestUsageHourlyCostFactsDatabaseMatrix(t *testing.T) {
+	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			var dialector gorm.Dialector
+			switch engine {
+			case "sqlite":
+				dialector = sqlite.Open(filepath.Join(t.TempDir(), "hourly-cost.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_USAGE_COST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_MYSQL_DSN not configured")
+				}
+				dialector = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_USAGE_COST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_USAGE_COST_POSTGRES_DSN not configured")
+				}
+				dialector = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			require.NoError(t, err)
+			connection, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, connection.Close()) })
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			oldDB, oldLogDB, oldConsume, oldUnit := model.DB, model.LOG_DB, common.LogConsumeEnabled, common.QuotaPerUnit
+			oldOptions := common.OptionMap
+			common.OptionMap = map[string]string{}
+			common.SetDatabaseTypes(common.DatabaseType(engine), common.DatabaseType(engine))
+			model.DB, model.LOG_DB, common.LogConsumeEnabled, common.QuotaPerUnit = db, db, true, 500_000
+			t.Cleanup(func() {
+				model.DB, model.LOG_DB, common.LogConsumeEnabled, common.QuotaPerUnit = oldDB, oldLogDB, oldConsume, oldUnit
+				common.OptionMap = oldOptions
+				common.SetDatabaseTypes(mainType, logType)
+			})
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Log{}, &model.Task{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
+			require.NoError(t, entmodel.AutoMigrate(db))
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			model.DB, model.LOG_DB = tx, tx
+			t.Cleanup(func() { require.NoError(t, tx.Rollback().Error) })
+			from, err := model.ParseCostDate("2026-11-01")
+			require.NoError(t, err)
+			to := from + 86400
+			seedUsageTestDepartment(t, tx, 1, "Company")
+			seedUsageTestDepartment(t, tx, 11, "Engineering")
+			seedUsageTestDepartment(t, tx, 12, "Operations")
+			require.NoError(t, tx.Model(&entmodel.Department{}).Where("id IN ?", []int{11, 12}).Update("parent_id", 1).Error)
+			require.NoError(t, tx.Create(&[]entmodel.UserDepartment{
+				{UserId: 101, DepartmentId: 11, Status: constant.EnterpriseMembershipStatusActive},
+				{UserId: 101, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive},
+				{UserId: 102, DepartmentId: 12, Status: constant.EnterpriseMembershipStatusActive},
+			}).Error)
+			require.NoError(t, tx.Create(&model.SubscriptionCostResource{ID: 1, Name: "Shared", IdentityFingerprint: "hourly-shared", Status: "active"}).Error)
+			require.NoError(t, tx.Create(&model.SubscriptionCostPeriod{ID: 1, ResourceID: 1, PeriodStart: from, PeriodEnd: to, AmountUSDMicros: 10_000_000, RecordStatus: "active", PaymentStatus: "confirmed"}).Error)
+			resourceID := int64(1)
+			require.NoError(t, tx.Create(&[]model.ChannelCostPolicy{
+				{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"},
+				{ChannelID: 20, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"},
+			}).Error)
+			require.NoError(t, tx.Create(&[]model.Log{
+				{UserId: 101, ChannelId: 10, CreatedAt: from + 60, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 100},
+				{UserId: 102, ChannelId: 20, CreatedAt: from + 120, Type: model.LogTypeConsume, Quota: 1_500_000, PromptTokens: 200},
+				{UserId: 101, ChannelId: 30, CreatedAt: from + 180, Type: model.LogTypeConsume, Quota: 500_000, PromptTokens: 300},
+				{UserId: 102, ChannelId: 10, CreatedAt: from + 1800, Type: model.LogTypeConsume, Quota: 700_000, Other: `{"is_task":true,"task_id":"late-final"}`},
+			}).Error)
+			task := model.Task{TaskID: "late-final", UserId: 102, ChannelId: 10, Status: model.TaskStatusSubmitted, Quota: 700_000}
+			require.NoError(t, tx.Create(&task).Error)
+			s := NewUsageAggregationService(tx)
+			for hour := from; hour < to+86400; hour += 3600 {
+				_, err := s.AggregateWindow(UsageAggregationWindow{WindowStart: hour, WindowEnd: hour + 3600})
+				require.NoError(t, err)
+			}
+			query := UsageDepartmentRankingQuery{From: from, To: to}
+			pending, err := s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			require.Len(t, pending.Items, 1)
+			assert.Equal(t, int64(4), pending.Items[0].RequestCount)
+			assert.Nil(t, pending.Items[0].Cost.KnownCostUSD)
+			assert.Nil(t, pending.Items[0].Cost.CostUSD)
+			_, err = model.DeleteOldLogBatch(context.Background(), to, 100)
+			require.ErrorIs(t, err, model.ErrCostFactSourceNotReady, "startup cleanup must not race ahead of asynchronous bootstrap")
+			dataset, err := s.EnsureCostFactDataset(context.Background())
+			require.NoError(t, err)
+			for hour := from; hour < to; hour += 3600 {
+				window := entmodel.CostFactWindow{DatasetID: dataset.ID, HourStart: hour, HourEnd: hour + 3600, State: "pending"}
+				require.NoError(t, tx.Create(&window).Error)
+				window, claimed, err := s.claimCostFactWindow(context.Background(), window, "", "financial-test")
+				require.NoError(t, err)
+				require.True(t, claimed)
+				build, err := s.buildCostFactWindow(context.Background(), window)
+				require.NoError(t, err)
+				require.NoError(t, s.publishCostFactWindow(context.Background(), window, build))
+			}
+			legacy, err := s.GetDepartmentRankingWithCost(query, 999, true, "")
+			require.NoError(t, err)
+			facts, err := s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			require.Equal(t, "succeeded", facts.CostCalculation.State)
+			assert.Equal(t, legacy.Items, facts.Items)
+			assert.Equal(t, "11.000000", *facts.Items[0].Cost.CostUSD)
+			parent := 1
+			query.ParentId = &parent
+			before, err := s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			require.NoError(t, tx.Model(&task).Updates(map[string]any{"status": model.TaskStatusSuccess, "finish_time": to + 120, "quota": 1_000_000}).Error)
+			legacy, err = s.GetDepartmentRankingWithCost(query, 999, true, "")
+			require.NoError(t, err)
+			facts, err = s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			assert.Equal(t, legacy.Items, facts.Items, "late completion uses the original month's task reference")
+			assert.NotEqual(t, before.Items, facts.Items, "new task final quota changes allocation without rebuilding facts")
+			var generations []string
+			require.NoError(t, tx.Model(&entmodel.CostFactWindow{}).Order("hour_start").Pluck("active_generation", &generations).Error)
+			require.NoError(t, tx.Model(&model.SubscriptionCostPeriod{}).Where("id = ?", 1).Update("amount_usd_micros", 20_000_000).Error)
+			require.NoError(t, tx.Create(&model.Option{Key: "ChannelCostRevision", Value: "1"}).Error)
+			_, err = s.GetDepartmentRankingWithCostFacts(query, 999, true, facts.CostContext.ID)
+			require.ErrorIs(t, err, ErrUsageCostContextStale)
+			query.ParentId = nil
+			// The entire source is inaccessible during a new facts calculation.
+			// This guards against silently falling back to a monthly log scan.
+			const callback = "test:forbid-facts-log-read"
+			factReads := 0
+			guard := func(query *gorm.DB) {
+				if query.Statement.Table == "logs" {
+					query.AddError(errors.New("facts query must not read logs"))
+				}
+				if query.Statement.Table == "enterprise_cost_hour_facts" || query.Statement.Table == "enterprise_cost_hour_task_refs" {
+					_, bounded := query.Statement.Context.Deadline()
+					require.True(t, bounded, "fact reads must honor the cost calculation deadline")
+					factReads++
+				}
+			}
+			require.NoError(t, tx.Callback().Query().Before("gorm:query").Register(callback, guard))
+			require.NoError(t, tx.Callback().Row().Before("gorm:row").Register(callback, guard))
+			t.Cleanup(func() {
+				require.NoError(t, tx.Callback().Query().Remove(callback))
+				require.NoError(t, tx.Callback().Row().Remove(callback))
+			})
+			facts, err = s.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+			require.NoError(t, err)
+			require.Equal(t, "succeeded", facts.CostCalculation.State)
+			assert.Equal(t, "21.000000", *facts.Items[0].Cost.CostUSD)
+			assert.Positive(t, factReads)
+			var current []string
+			require.NoError(t, tx.Model(&entmodel.CostFactWindow{}).Order("hour_start").Pluck("active_generation", &current).Error)
+			assert.Equal(t, generations, current, "changing channel costs does not rebuild hourly consumption facts")
+		})
+	}
+}
+
 func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(engine, func(t *testing.T) {
@@ -322,7 +474,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					require.NoError(t, err)
 					require.NotNil(t, task.Items[0].Cost.CostUSD)
 					assert.Equal(t, "21.000000", *task.Items[0].Cost.CostUSD)
-					assert.Equal(t, "21.000000", task.Items[0].Cost.KnownCostUSD)
+					assert.Equal(t, "21.000000", *task.Items[0].Cost.KnownCostUSD)
 					assert.NotContains(t, task.Items[0].Cost.CostReasonCodes, "UNSUPPORTED_TASK_COST")
 					assert.NotContains(t, task.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
 					require.NoError(t, tx.Model(&model.Log{}).Where("id = ?", logs[1].Id).Updates(map[string]any{"other": "{}", "quota": -1}).Error)
@@ -331,7 +483,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					assert.Nil(t, invalid.Items[0].Cost.CostUSD)
 					assert.Contains(t, invalid.Items[0].Cost.CostReasonCodes, "INVALID_USAGE")
 					assert.Contains(t, invalid.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
-					assert.Equal(t, "1.000000", invalid.Items[0].Cost.KnownCostUSD)
+					assert.Equal(t, "1.000000", *invalid.Items[0].Cost.KnownCostUSD)
 					require.NoError(t, tx.Model(&model.Log{}).Where("id = ?", logs[1].Id).UpdateColumn("quota", 1).Error)
 					end := middle + 30
 					require.NoError(t, tx.Create(&model.ChannelCostPolicy{ChannelID: 10, CostMode: model.CostModeMetered, EffectiveFrom: middle - 30, EffectiveTo: &end, RecordStatus: "active"}).Error)
@@ -339,7 +491,7 @@ func TestUsageRealtimeCostQueryDatabaseMatrix(t *testing.T) {
 					require.NoError(t, err)
 					assert.Nil(t, overlap.Items[0].Cost.CostUSD)
 					assert.Contains(t, overlap.Items[0].Cost.CostReasonCodes, "INVALID_COST_BINDING")
-					assert.Equal(t, "1.000000", overlap.Items[0].Cost.KnownCostUSD)
+					assert.Equal(t, "1.000000", *overlap.Items[0].Cost.KnownCostUSD)
 				})
 			}
 
@@ -507,7 +659,7 @@ func TestUsageCostsShareOneResourceAcrossChannelsAndFreezeTreeExpansion(t *testi
 	require.NoError(t, err)
 	assert.Nil(t, refreshed.Items[0].Cost.CostUSD)
 	assert.Contains(t, refreshed.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
-	assert.Equal(t, "0.000000", refreshed.Items[0].Cost.KnownCostUSD, "mismatching source and department usage cannot produce a verified allocation")
+	assert.Equal(t, "0.000000", *refreshed.Items[0].Cost.KnownCostUSD, "mismatching source and department usage cannot produce a verified allocation")
 	require.NoError(t, db.Model(&entmodel.UsageCostQueryContext{}).Where("id = ?", root.CostContext.ID).Update("expires_at", 1).Error)
 	_, err = service.GetDepartmentRankingWithCost(query, 999, true, root.CostContext.ID)
 	assert.ErrorIs(t, err, ErrUsageCostContextExpired)

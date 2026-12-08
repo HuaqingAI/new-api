@@ -27,6 +27,7 @@ const (
 	SystemTaskTypeDingTalkFullSyncDispatch = "dingtalk_full_sync_dispatch"
 	SystemTaskTypeChannelBalance           = "channel_balance"
 	SystemTaskTypeCleanup                  = "system_task_cleanup"
+	SystemTaskTypeEnterpriseCostFacts      = "enterprise_cost_facts"
 
 	systemTaskCleanupBatchSize = 500
 )

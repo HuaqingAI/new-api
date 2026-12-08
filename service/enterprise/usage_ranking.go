@@ -13,10 +13,11 @@ import (
 var ErrInvalidUsageDepartmentHierarchy = errors.New("enterprise usage department hierarchy invalid")
 
 type UsageDepartmentRankingQuery struct {
-	TenantId int
-	ParentId *int
-	From     int64
-	To       int64
+	TenantId     int
+	ParentId     *int
+	From         int64
+	To           int64
+	CostReadMode string
 }
 
 type UsageDepartmentRankingItem struct {
@@ -35,6 +36,8 @@ type UsageDepartmentRankingItem struct {
 
 type UsageDepartmentRankingResult struct {
 	CostContext      *types.UsageCostContext
+	CostCoverage     *types.UsageCostCoverage
+	CostCalculation  *types.UsageCostCalculation
 	StructureVersion string
 	DataThrough      int64
 	IsPartial        bool

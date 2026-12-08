@@ -34,6 +34,7 @@ import type {
 } from '@/features/system-settings/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
+import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { SYSTEM_TASK_TYPE_LABEL } from '../constants'
@@ -164,9 +165,11 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
               </TableCell>
               <TableCell
                 className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
-                title={task.error || undefined}
+                title={
+                  task.error ? translateServerText(t, task.error) : undefined
+                }
               >
-                {task.error || '-'}
+                {task.error ? translateServerText(t, task.error) : '-'}
               </TableCell>
             </TableRow>
           )

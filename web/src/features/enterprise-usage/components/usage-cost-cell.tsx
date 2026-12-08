@@ -27,11 +27,38 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
 
-import type { DepartmentUsageRankingItem } from '../types'
+import type {
+  CostCalculation,
+  CostCoverage,
+  DepartmentUsageRankingItem,
+} from '../types'
 
-export function UsageCostCell(props: { item: DepartmentUsageRankingItem }) {
+export function UsageCostCell(props: {
+  item: DepartmentUsageRankingItem
+  coverage?: CostCoverage | null
+  calculation?: CostCalculation | null
+}) {
   const { t, i18n } = useTranslation()
   const item = props.item
+  if (
+    props.coverage &&
+    (props.coverage.state !== 'ready' || item.known_cost_usd === null)
+  ) {
+    if (props.calculation?.state === 'failed') {
+      return (
+        <span className='text-muted-foreground text-xs'>
+          {t('Cost calculation failed')}
+        </span>
+      )
+    }
+    return (
+      <span className='text-muted-foreground text-xs'>
+        {props.coverage.skipped_hours > 0
+          ? t('Cost data unavailable')
+          : t('Preparing cost data')}
+      </span>
+    )
+  }
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const estimated = item.cost_status === 'estimated'
   const incomplete =

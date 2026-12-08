@@ -28,6 +28,7 @@ import { listSystemTasks } from '@/features/system-settings/api'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { CostFactsPanel } from './cost-facts-panel'
 import { SystemTaskHistory } from './system-task-history'
 import { SystemTasksTable } from './system-tasks-table'
 
@@ -157,6 +158,7 @@ export function SystemTasksPanel() {
       </div>
       <div className='p-4 pt-0 sm:p-5 sm:pt-0'>
         <SystemTaskHistory activeRefreshAt={tasksQuery.dataUpdatedAt} />
+        <CostFactsPanel />
       </div>
     </section>
   )

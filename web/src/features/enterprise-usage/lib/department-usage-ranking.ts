@@ -48,6 +48,8 @@ type RankingSnapshot = Pick<
   | 'error'
   | 'notice'
   | 'costContext'
+  | 'costCoverage'
+  | 'costCalculation'
   | 'bulkStatus'
   | 'progress'
   | 'canExpandAll'
@@ -105,6 +107,7 @@ export function departmentRankingOptions(
           getServerErrorSources(error).some(
             (source) =>
               source.code === 'COST_CONTEXT_EXPIRED' ||
+              source.code === 'COST_CONTEXT_STALE' ||
               source.message === 'COST_CONTEXT_EXPIRED' ||
               source.message_key ===
                 'Cost calculation expired. Refresh the usage ranking.'
@@ -169,6 +172,9 @@ export function departmentRankingOptions(
         if (costContextId && response.cost_context.id !== costContextId) {
           throw new RankingCostContextExpired()
         }
+      }
+      if (scope.includeCost && costContextId && !response.cost_context) {
+        throw new RankingCostContextExpired()
       }
       if (structureVersion && response.structure_version !== structureVersion) {
         throw new RankingStructureChanged()
@@ -694,6 +700,8 @@ export class DepartmentUsageRankingController {
       rows,
       error: this.error,
       costContext: this.rootData()?.cost_context,
+      costCoverage: this.rootData()?.cost_coverage,
+      costCalculation: this.rootData()?.cost_calculation,
       notice: this.notice,
       bulkStatus: this.bulkStatus,
       progress: {

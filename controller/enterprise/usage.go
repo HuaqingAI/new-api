@@ -166,14 +166,16 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 		From:     req.From,
 		To:       req.To,
 	}
-	if len(req.CostContextID) > 64 || req.CostContextID != "" && !req.IncludeCost {
+	if len(req.CostContextID) > 64 || req.CostContextID != "" && !req.IncludeCost || req.CostReadMode != "" && (req.CostReadMode != "hourly_facts_v1" || !req.IncludeCost) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	service := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context()))
 	var result entservice.UsageDepartmentRankingResult
 	var err error
-	if req.IncludeCost {
+	if req.CostReadMode == "hourly_facts_v1" {
+		result, err = service.GetDepartmentRankingWithCostFacts(query, c.GetInt("id"), c.GetInt("role") == common.RoleRootUser, req.CostContextID)
+	} else if req.IncludeCost {
 		result, err = service.GetDepartmentRankingWithCost(query, c.GetInt("id"), c.GetInt("role") == common.RoleRootUser, req.CostContextID)
 	} else {
 		result, err = service.GetDepartmentRanking(query)
@@ -185,6 +187,8 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusOK, costQueryError, gin.H{"code": costQueryError.Code})
 		case errors.Is(err, entservice.ErrUsageCostContextExpired):
 			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_EXPIRED"})
+		case errors.Is(err, entservice.ErrUsageCostContextStale):
+			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(err.Error()), gin.H{"code": "COST_CONTEXT_STALE"})
 		case errors.Is(err, entservice.ErrUsageCostQueryLimit), errors.Is(err, model.ErrCostConflict):
 			common.ApiErrorT(c, err.Error())
 		case errors.Is(err, entservice.ErrInvalidUsageSummaryQuery):
@@ -216,6 +220,8 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 	}
 	common.ApiSuccess(c, dtoenterprise.DepartmentUsageRankingResponse{
 		CostContext:      result.CostContext,
+		CostCoverage:     result.CostCoverage,
+		CostCalculation:  result.CostCalculation,
 		TenantId:         tenantId,
 		ParentId:         req.ParentId,
 		From:             req.From,
@@ -228,6 +234,32 @@ func GetDepartmentUsageRanking(c *gin.Context) {
 		IsPartial:        result.IsPartial,
 		Items:            items,
 	})
+}
+
+func GetDepartmentUsageCostCoverage(c *gin.Context) {
+	var req dtoenterprise.DepartmentUsageOverviewQuery
+	if err := c.ShouldBindQuery(&req); err != nil || req.From <= 0 || req.To <= req.From {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	tenantID, ok := requestTenantId(c, req.TenantId)
+	if !ok {
+		return
+	}
+	coverage, err := entservice.NewUsageAggregationService(model.DB.WithContext(c.Request.Context())).GetUsageCostCoverage(entservice.UsageDepartmentRankingQuery{
+		TenantId: tenantID,
+		From:     req.From,
+		To:       req.To,
+	})
+	if errors.Is(err, entservice.ErrInvalidUsageSummaryQuery) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, coverage)
 }
 
 func GetDepartmentUsagePeers(c *gin.Context) {

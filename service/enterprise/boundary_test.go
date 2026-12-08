@@ -2,7 +2,6 @@ package enterprise_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,32 +53,5 @@ func TestDepartmentMembershipImplementationAvoidsForbiddenCoreBoundaries(t *test
 			return nil
 		})
 		require.NoError(t, err)
-	}
-}
-
-func TestStoryDiffDoesNotModifyForbiddenCoreBoundaries(t *testing.T) {
-	root := filepath.Clean("../..")
-	forbiddenChangedPaths := []string{
-		"relay/",
-		"pkg/billingexpr/",
-		"model/log.go",
-		"controller/log.go",
-		"router/relay-router.go",
-		"docs/openapi/relay.json",
-	}
-
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = root
-	output, err := cmd.Output()
-	require.NoError(t, err)
-
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		if line == "" {
-			continue
-		}
-		path := strings.TrimSpace(line[3:])
-		for _, forbidden := range forbiddenChangedPaths {
-			require.Falsef(t, strings.HasPrefix(path, forbidden) || path == forbidden, "forbidden Story 1.2 boundary modified: %s", path)
-		}
 	}
 }

@@ -2,12 +2,14 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -154,7 +156,20 @@ func ensureLogRequestId(log *Log) {
 
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
-	return LOG_DB.Create(log).Error
+	if err := LOG_DB.Create(log).Error; err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if log.Type == LogTypeConsume && log.CreatedAt < now-now%3600 && DB != nil {
+		if err := DB.Transaction(func(tx *gorm.DB) error {
+			return entmodel.InvalidateCostFactRange(tx, log.CreatedAt, log.CreatedAt+1, "source_change", log.UserId)
+		}); err != nil {
+			// Source and main stores may be separate. The background source audit
+			// repairs a missed notification; a persisted log must remain a success.
+			common.SysError(fmt.Sprintf("cost fact late-log invalidation failed: %v", err))
+		}
+	}
+	return nil
 }
 
 func applyLogIdentifierFilters(tx *gorm.DB, requestId string, upstreamRequestId string, clientRequestId string, inboundRequestId string) *gorm.DB {
@@ -884,6 +899,9 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 	}
 	if nil != ctx.Err() {
 		return 0, ctx.Err()
+	}
+	if err := preserveCostFactsBeforeLogCleanup(ctx, targetTimestamp); err != nil {
+		return 0, err
 	}
 
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {

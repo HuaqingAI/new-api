@@ -2142,7 +2142,7 @@ function DepartmentUsageDetailPanel(props: {
                 ) : null}
               </>
             ) : null}
-            <div className='grid gap-4 xl:grid-cols-[1.1fr_0.9fr]'>
+            <div className='grid grid-cols-1 gap-4'>
               <Card>
                 <CardHeader>
                   <CardTitle>{t('Usage Trend')}</CardTitle>

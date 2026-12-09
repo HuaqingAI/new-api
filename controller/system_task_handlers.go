@@ -32,7 +32,7 @@ type enterpriseCostFactsHandler struct{}
 
 func (enterpriseCostFactsHandler) Type() string            { return model.SystemTaskTypeEnterpriseCostFacts }
 func (enterpriseCostFactsHandler) Enabled() bool           { return common.IsMasterNode }
-func (enterpriseCostFactsHandler) Interval() time.Duration { return 30 * time.Second }
+func (enterpriseCostFactsHandler) Interval() time.Duration { return time.Minute }
 func (enterpriseCostFactsHandler) NewPayload() any         { return nil }
 func (enterpriseCostFactsHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	result, err := enterpriseService.RunCostFactsTask(ctx, task, runnerID)

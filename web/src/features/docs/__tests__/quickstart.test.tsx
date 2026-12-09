@@ -19,8 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterContextProvider,
+  RouterProvider,
 } from '@tanstack/react-router'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -30,6 +32,7 @@ import { describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n/config'
 
 import { DocsGuide } from '..'
+import { SkillMarketplacePage } from '../skill-marketplace-page'
 import { DocsTutorialPage } from '../tutorial-page'
 import { TUTORIAL_DOCS } from '../tutorials'
 
@@ -63,9 +66,48 @@ function renderDocsGuide() {
 }
 
 function renderTutorialPage(toolId: string, systemId: string) {
+  const router = createRouter({
+    routeTree: createRootRoute(),
+    history: createMemoryHistory({
+      initialEntries: [`/docs/tutorials/${toolId}/${systemId}`],
+    }),
+  })
   return render(
     <I18nextProvider i18n={i18n}>
-      <DocsTutorialPage toolId={toolId} systemId={systemId} />
+      <RouterContextProvider router={router}>
+        <DocsTutorialPage toolId={toolId} systemId={systemId} />
+      </RouterContextProvider>
+    </I18nextProvider>
+  )
+}
+
+async function renderDocsRoutes(initialEntry = '/docs') {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+  const root = createRootRoute()
+  const docs = createRoute({
+    getParentRoute: () => root,
+    path: '/docs',
+    component: DocsGuide,
+  })
+  const skills = createRoute({
+    getParentRoute: () => root,
+    path: '/docs/skills',
+    component: SkillMarketplacePage,
+  })
+  const imageGuide = createRoute({
+    getParentRoute: () => root,
+    path: '/docs/generate-image',
+    component: () => <h1>Image generation guide destination</h1>,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([docs, skills, imageGuide]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  })
+  await router.load()
+
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <RouterProvider router={router} />
     </I18nextProvider>
   )
 }
@@ -80,13 +122,21 @@ function mockClipboardWrite() {
 }
 
 describe('DocsGuide', () => {
-  it('links the skill guide outside the existing tool selection', () => {
+  it('links to the skill marketplace while removing the skill card from the documentation page', () => {
     renderDocsGuide()
 
-    expect(screen.getByRole('link', { name: '查看使用指南' })).toHaveAttribute(
-      'href',
-      '/docs/generate-image'
-    )
+    expect(
+      screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    ).toHaveAttribute('href', '/docs/skills')
+    expect(
+      screen.queryByRole('link', { name: i18n.t('View usage guide') })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', {
+        name: i18n.t('HTH Image Generation Skill'),
+      })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('HTH 生图 Skill')).not.toBeInTheDocument()
     const toolSelection = screen.getByRole('radiogroup', {
       name: '选择你使用的工具',
     })
@@ -94,6 +144,64 @@ describe('DocsGuide', () => {
     expect(
       within(toolSelection).queryByText('HTH 生图 Skill')
     ).not.toBeInTheDocument()
+  })
+
+  it('opens the skill marketplace from the navigation and returns to the documentation guide', async () => {
+    const user = userEvent.setup()
+    await renderDocsRoutes()
+
+    await user.click(
+      screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    )
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: i18n.t('Skill Marketplace'),
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', {
+        name: i18n.t('HTH Image Generation Skill'),
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    ).toHaveAttribute('aria-current', 'page')
+
+    await user.click(
+      screen.getByRole('link', { name: i18n.t('Back to documentation') })
+    )
+
+    expect(
+      await screen.findByRole('radiogroup', { name: '选择你使用的工具' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('heading', {
+        name: i18n.t('HTH Image Generation Skill'),
+      })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    ).not.toHaveAttribute('aria-current')
+  })
+
+  it('opens the existing image generation guide from a directly loaded skill marketplace', async () => {
+    const user = userEvent.setup()
+    await renderDocsRoutes('/docs/skills')
+    const guide = screen.getByRole('link', {
+      name: i18n.t('View usage guide'),
+    })
+
+    expect(screen.queryByText(i18n.t('Extensions'))).not.toBeInTheDocument()
+    expect(guide).toHaveAttribute('href', '/docs/generate-image')
+    await user.click(guide)
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Image generation guide destination',
+      })
+    ).toBeVisible()
   })
 
   it('creates one tutorial document for each tool and system pair', () => {

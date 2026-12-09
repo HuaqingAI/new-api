@@ -16,25 +16,45 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
+
 import { ThemeSwitch } from '@/components/theme-switch'
+import { Button } from '@/components/ui/button'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 export function DocsTopBar() {
+  const { t } = useTranslation()
   const { systemName, logo } = useSystemConfig()
 
   return (
     <header className='bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky top-0 z-30 border-b backdrop-blur'>
       <div className='mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 md:px-8'>
-        <a href='/' className='flex min-w-0 items-center gap-2.5'>
-          <span className='bg-primary/10 flex size-7 shrink-0 items-center justify-center rounded-lg'>
-            <img
-              src={logo}
-              alt={systemName}
-              className='size-5 rounded-md object-contain'
-            />
-          </span>
-          <span className='truncate text-base font-semibold'>{systemName}</span>
-        </a>
+        <div className='flex min-w-0 items-center gap-4 sm:gap-6'>
+          <a href='/' className='flex min-w-0 items-center gap-2.5'>
+            <span className='bg-primary/10 flex size-7 shrink-0 items-center justify-center rounded-lg'>
+              <img
+                src={logo}
+                alt={systemName}
+                className='size-5 rounded-md object-contain'
+              />
+            </span>
+            <span className='truncate text-base font-semibold'>
+              {systemName}
+            </span>
+          </a>
+
+          <nav className='shrink-0'>
+            <Button
+              role='link'
+              variant='ghost'
+              className='text-muted-foreground data-[status=active]:bg-muted data-[status=active]:text-primary h-9'
+              render={<Link to='/docs/skills' />}
+            >
+              {t('Skill Marketplace')}
+            </Button>
+          </nav>
+        </div>
 
         <div className='flex min-w-0 items-center gap-3'>
           <ThemeSwitch />

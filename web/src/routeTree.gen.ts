@@ -31,6 +31,7 @@ import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as DocsGenerateImageRouteImport } from './routes/docs/generate-image'
+import { Route as DocsSkillsRouteImport } from './routes/docs/skills'
 import { Route as DownloadsIndexRouteImport } from './routes/downloads/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
@@ -200,6 +201,11 @@ const DocsIndexRoute = DocsIndexRouteImport.update({
 const DocsGenerateImageRoute = DocsGenerateImageRouteImport.update({
   id: '/docs/generate-image',
   path: '/docs/generate-image',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsSkillsRoute = DocsSkillsRouteImport.update({
+  id: '/docs/skills',
+  path: '/docs/skills',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DownloadsIndexRoute = DownloadsIndexRouteImport.update({
@@ -578,6 +584,7 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -660,6 +667,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
   '/docs': typeof DocsIndexRoute
@@ -746,6 +754,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -831,6 +840,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/docs/generate-image'
+    | '/docs/skills'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -913,6 +923,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/docs/generate-image'
+    | '/docs/skills'
     | '/oauth/$provider'
     | '/about'
     | '/docs'
@@ -998,6 +1009,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/chat2link'
     | '/docs/generate-image'
+    | '/docs/skills'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -1075,6 +1087,7 @@ export interface RootRouteChildren {
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
   DocsGenerateImageRoute: typeof DocsGenerateImageRoute
+  DocsSkillsRoute: typeof DocsSkillsRoute
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
@@ -1240,6 +1253,13 @@ declare module '@tanstack/react-router' {
       path: '/docs/generate-image'
       fullPath: '/docs/generate-image'
       preLoaderRoute: typeof DocsGenerateImageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/skills': {
+      id: '/docs/skills'
+      path: '/docs/skills'
+      fullPath: '/docs/skills'
+      preLoaderRoute: typeof DocsSkillsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/downloads/': {
@@ -1875,6 +1895,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors500Route: errors500Route,
   errors503Route: errors503Route,
   DocsGenerateImageRoute: DocsGenerateImageRoute,
+  DocsSkillsRoute: DocsSkillsRoute,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
   DocsIndexRoute: DocsIndexRoute,

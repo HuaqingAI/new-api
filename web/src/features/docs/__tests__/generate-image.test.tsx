@@ -97,7 +97,7 @@ function renderGenerateImagePage(release?: GenerateImageRelease) {
 }
 
 describe('generate-image installation prompt', () => {
-  it('includes release v1.1 and seven installation steps without a checksum or credential setup instructions', () => {
+  it('includes release v1.1 and four installation steps without the removed download, archive, or offline test requirements', () => {
     const prompt = buildGenerateImageInstallPrompt(GENERATE_IMAGE_RELEASE)
 
     expect(prompt).toContain(
@@ -113,26 +113,29 @@ describe('generate-image installation prompt', () => {
     expect(prompt).toContain('%USERPROFILE%\\.agents\\skills')
     expect(prompt).toContain('~/.agents/skills')
     expect(prompt).not.toMatch(/Linux|WSL/i)
-    expect(prompt.match(/^\d+\./gm)).toEqual([
-      '1.',
-      '2.',
-      '3.',
-      '4.',
-      '5.',
-      '6.',
-      '7.',
-    ])
+    expect(prompt.match(/^\d+\./gm)).toEqual(['1.', '2.', '3.', '4.'])
     for (const requirement of [
+      '先确认当前运行 Codex 的系统为 Windows 或 macOS，并检查可用的 Python 3.11+ 命令',
       '不要把同名 Skill 同时安装到多个目录',
       '备份必须放在 Codex 不扫描的目录中',
       '保留已有 .env 等本地配置',
-      '下载检查失败时停止安装',
-      '不允许压缩包中的文件写到目标目录之外',
-      '--help、--list-models 和一个不带远程输入的 --dry-run',
-      '不调用生图接口，不生成图片',
+      '3. 最后报告：实际安装目录、Skill 版本、下载检查结果、Python 版本、离线检查结果、是否有旧版本备份，以及还有什么步骤尚未完成。',
+      '4. 给我一条安装完成后可以发送的示例，例如：使用 $generate-image 生成一张白色陶瓷杯的产品照片，背景简洁，图片保存到当前工作目录的 output/generate-image 中。',
+      '如果当前会话不能访问网络、不能操作本机文件或不能写入用户级技能目录，请明确说明受限的步骤，并提供对应的手动操作方法',
       '不要声称已经完成未执行的操作',
     ]) {
       expect(prompt).toContain(requirement)
+    }
+    for (const removedRequirement of [
+      '将上面的完整 HTTPS 地址作为一个 URL 下载到临时目录',
+      '下载检查失败时停止安装',
+      '检查压缩包中的 SKILL.md',
+      '不允许压缩包中的文件写到目标目录之外',
+      '先阅读安装后的 SKILL.md',
+      '--help、--list-models 和一个不带远程输入的 --dry-run',
+      '不调用生图接口，不生成图片',
+    ]) {
+      expect(prompt).not.toContain(removedRequirement)
     }
   })
 

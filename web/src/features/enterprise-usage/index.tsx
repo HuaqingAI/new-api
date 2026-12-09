@@ -111,8 +111,11 @@ import {
   formatEnterpriseUserSecondary,
 } from '@/features/enterprise-organization/lib/user-display'
 import type { DepartmentTreeNode } from '@/features/enterprise-organization/types'
+import { downloadCsv } from '@/features/usage-logs/lib/export'
+import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatNumber, formatQuota } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -128,12 +131,16 @@ import {
   DepartmentUsageRankingTreeTable,
   type DepartmentUsageRankingTreeTableProps,
 } from './components/DepartmentUsageRankingTreeTable'
-import { UsageCostCell } from './components/usage-cost-cell'
+import {
+  BudgetConsumedQuotaCell,
+  UsageCostCell,
+} from './components/usage-cost-cell'
 import { useDepartmentUsageOverview } from './hooks/use-department-usage-overview'
 import { useDepartmentUsagePeers } from './hooks/use-department-usage-peers'
 import { useDepartmentUsageRanking } from './hooks/use-department-usage-ranking'
 import { useDepartmentUsageSection } from './hooks/use-department-usage-section'
 import { useDepartmentUsageSummary } from './hooks/use-department-usage-summary'
+import { buildDepartmentRankingCSV } from './lib/department-ranking-csv'
 import { shouldRefreshSelectedDepartmentUsage } from './lib/department-usage-refresh'
 import {
   formatDateInputValue,
@@ -1326,6 +1333,15 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                               {label}
                             </Button>
                           ))}
+                          <DepartmentSummaryExportButton
+                            items={peerItems}
+                            title={t('Peer Department Usage Ranking')}
+                            coverage={props.peers?.cost_coverage}
+                            calculation={props.peers?.cost_calculation}
+                            disabled={
+                              props.peerLoading || !!props.peerErrorMessage
+                            }
+                          />
                         </div>
                       </div>
                     </CardHeader>
@@ -1379,6 +1395,9 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                               <TableHead>{t('Completion Tokens')}</TableHead>
                               <TableHead>{t('Quota')}</TableHead>
                               <TableHead className='text-right'>
+                                {t('Budget consumed quota')}
+                              </TableHead>
+                              <TableHead className='text-right'>
                                 {t('Usage cost')}
                               </TableHead>
                               <TableHead>{t('Users')}</TableHead>
@@ -1408,6 +1427,13 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
                                   {formatNumber(item.completion_tokens)}
                                 </TableCell>
                                 <TableCell>{formatQuota(item.quota)}</TableCell>
+                                <TableCell className='text-right tabular-nums'>
+                                  <BudgetConsumedQuotaCell
+                                    item={item}
+                                    coverage={props.peers?.cost_coverage}
+                                    calculation={props.peers?.cost_calculation}
+                                  />
+                                </TableCell>
                                 <TableCell className='text-right'>
                                   <UsageCostCell
                                     item={item}
@@ -1704,11 +1730,22 @@ function DepartmentChildUsageTable(props: {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>{t('Child Department Usage Ranking')}</CardTitle>
-        <CardDescription>
-          {t('Each child department includes its complete subtree usage.')}
-        </CardDescription>
+      <CardHeader className='gap-3'>
+        <div className='flex flex-wrap items-start justify-between gap-3'>
+          <div className='space-y-1'>
+            <CardTitle>{t('Child Department Usage Ranking')}</CardTitle>
+            <CardDescription>
+              {t('Each child department includes its complete subtree usage.')}
+            </CardDescription>
+          </div>
+          <DepartmentSummaryExportButton
+            items={props.items}
+            title={t('Child Department Usage Ranking')}
+            coverage={props.coverage}
+            calculation={props.calculation}
+            disabled={props.query?.isLoading || !!props.query?.error}
+          />
+        </div>
       </CardHeader>
       <CardContent className='overflow-x-auto'>
         <DepartmentAnalysisSectionState query={props.query}>
@@ -1725,6 +1762,9 @@ function DepartmentChildUsageTable(props: {
                   <TableHead>{t('Prompt Tokens')}</TableHead>
                   <TableHead>{t('Completion Tokens')}</TableHead>
                   <TableHead>{t('Quota')}</TableHead>
+                  <TableHead className='text-right'>
+                    {t('Budget consumed quota')}
+                  </TableHead>
                   <TableHead className='text-right'>
                     {t('Usage cost')}
                   </TableHead>
@@ -1744,6 +1784,13 @@ function DepartmentChildUsageTable(props: {
                       {formatNumber(item.completion_tokens)}
                     </TableCell>
                     <TableCell>{formatQuota(item.quota)}</TableCell>
+                    <TableCell className='text-right tabular-nums'>
+                      <BudgetConsumedQuotaCell
+                        item={item}
+                        coverage={props.coverage}
+                        calculation={props.calculation}
+                      />
+                    </TableCell>
                     <TableCell className='text-right'>
                       <UsageCostCell
                         item={item}
@@ -1780,6 +1827,43 @@ function EnterpriseUsageTableSkeleton() {
       <Skeleton className='h-10 w-full' />
       <Skeleton className='h-10 w-full' />
     </div>
+  )
+}
+
+function DepartmentSummaryExportButton(props: {
+  items: DepartmentUsageSummaryItem[]
+  title: string
+  coverage?: CostCoverage | null
+  calculation?: CostCalculation | null
+  disabled?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  return (
+    <Button
+      type='button'
+      size='sm'
+      variant='outline'
+      disabled={props.disabled}
+      onClick={() => {
+        try {
+          const csv = buildDepartmentRankingCSV(props.items, {
+            t,
+            locale: toIntlLocale(i18n.resolvedLanguage || i18n.language),
+            coverage: props.coverage,
+            calculation: props.calculation,
+          })
+          downloadCsv(
+            `${props.title}-${dayjs().format('YYYYMMDD-HHmmss')}.csv`,
+            [csv]
+          )
+        } catch (error) {
+          handleServerError(error, t('Request failed'))
+        }
+      }}
+    >
+      <Download className='size-4' />
+      {t('Export CSV')}
+    </Button>
   )
 }
 
@@ -2430,6 +2514,9 @@ function DepartmentUserRankingTable(props: {
             <TableHead>{t('Requests')}</TableHead>
             <TableHead>{t('Tokens')}</TableHead>
             <TableHead>{t('Quota')}</TableHead>
+            <TableHead className='text-right'>
+              {t('Budget consumed quota')}
+            </TableHead>
             <TableHead className='text-right'>{t('Usage cost')}</TableHead>
           </TableRow>
         </TableHeader>
@@ -2437,7 +2524,7 @@ function DepartmentUserRankingTable(props: {
           {props.items.length === 0 ? (
             <TableRow>
               <TableCell
-                colSpan={5}
+                colSpan={6}
                 className='text-muted-foreground text-center'
               >
                 {t('No department members consumed within this time range')}
@@ -2470,6 +2557,13 @@ function DepartmentUserRankingTable(props: {
                 <TableCell>{formatNumber(item.request_count)}</TableCell>
                 <TableCell>{formatNumber(item.token_count)}</TableCell>
                 <TableCell>{formatQuota(item.quota)}</TableCell>
+                <TableCell className='text-right tabular-nums'>
+                  <BudgetConsumedQuotaCell
+                    item={item}
+                    coverage={props.coverage}
+                    calculation={props.calculation}
+                  />
+                </TableCell>
                 <TableCell className='text-right'>
                   <UsageCostCell
                     item={item}

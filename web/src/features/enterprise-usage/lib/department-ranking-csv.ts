@@ -22,15 +22,20 @@ import { toCsvLine } from '@/features/usage-logs/lib/export'
 import { formatUSDCost } from '@/lib/currency'
 import { formatNumber, formatQuota } from '@/lib/format'
 
-import type {
-  CostCalculation,
-  CostCoverage,
-  DepartmentUsageRankingRow,
-} from '../types'
+import type { CostCalculation, CostCoverage, UsageCostAmounts } from '../types'
+import { formatBudgetConsumedQuota } from './budget-consumed-quota'
 
 /** The downloader adds the UTF-8 BOM; every returned CSV line ends in CRLF. */
 export function buildDepartmentRankingCSV(
-  rows: DepartmentUsageRankingRow[],
+  rows: (UsageCostAmounts & {
+    dept_name: string
+    request_count: number
+    prompt_tokens: number
+    completion_tokens: number
+    quota: number
+    user_count: number
+    path?: string[]
+  })[],
   options: {
     t: TFunction
     locale?: Intl.LocalesArgument
@@ -45,6 +50,7 @@ export function buildDepartmentRankingCSV(
       options.t('Prompt Tokens'),
       options.t('Completion Tokens'),
       options.t('Quota'),
+      options.t('Budget consumed quota'),
       options.t('Usage cost'),
       options.t('Active Usage Users'),
     ]),
@@ -72,11 +78,12 @@ export function buildDepartmentRankingCSV(
     }
     lines.push(
       toCsvLine([
-        row.path.length ? row.path.join(' / ') : row.dept_name,
+        row.path?.length ? row.path.join(' / ') : row.dept_name,
         formatNumber(row.request_count, options.locale),
         formatNumber(row.prompt_tokens, options.locale),
         formatNumber(row.completion_tokens, options.locale),
         formatQuota(row.quota),
+        formatBudgetConsumedQuota(row.budget_consumed_quota, options),
         cost,
         formatNumber(row.user_count, options.locale),
       ])

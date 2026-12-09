@@ -27,7 +27,7 @@ var ErrUsageCostQueryLimit = errors.New("The cost query is too large. Select a s
 var errUsageCostPolicyBoundary = errors.New("cost policy boundaries must use Shanghai calendar days")
 
 const UsageCostReadModeHourlyFacts = "hourly_facts_v1"
-const usageCostAlgorithmVersion = "daily-resource-quota-v3"
+const usageCostAlgorithmVersion = "daily-resource-quota-v4"
 const usageCostDepartmentAttribution = "funding_allocation_department_v1"
 
 // UsageCostQueryError distinguishes the query safeguards in API responses.
@@ -149,11 +149,12 @@ type usageCostPool struct {
 }
 
 type usageCostDepartment struct {
-	Metered      big.Int
-	Subscription big.Int
-	Reasons      map[string]struct{}
-	Unknown      bool
-	Planned      bool
+	BudgetConsumedQuota big.Int
+	Metered             big.Int
+	Subscription        big.Int
+	Reasons             map[string]struct{}
+	Unknown             bool
+	Planned             bool
 }
 
 type usageCostDayStats struct {
@@ -215,7 +216,7 @@ func (s *UsageAggregationService) getDepartmentRankingWithCost(query UsageDepart
 		if err := common.UnmarshalJsonStr(stored.Data, &snapshot); err != nil {
 			return UsageDepartmentRankingResult{}, err
 		}
-		if snapshot.Context.CostReadMode != readMode || snapshot.Context.DepartmentAttribution != usageCostDepartmentAttribution {
+		if snapshot.Context.CostReadMode != readMode || snapshot.Context.DepartmentAttribution != usageCostDepartmentAttribution || snapshot.Context.AlgorithmVersion != usageCostAlgorithmVersion {
 			return UsageDepartmentRankingResult{}, ErrUsageCostContextExpired
 		}
 		if readMode == UsageCostReadModeHourlyFacts {
@@ -511,6 +512,7 @@ func usageCostAmounts(cost *usageCostDepartment, calculation usageCostCalculatio
 		known.SetInt64(0)
 	}
 	total, metered, subscription := formatUsageCostMicros(known), formatUsageCostMicros(&cost.Metered), formatUsageCostMicros(&cost.Subscription)
+	budgetConsumedQuota := cost.BudgetConsumedQuota.String()
 	reasons := map[string]struct{}{"HISTORICAL_COVERAGE_UNVERIFIED": {}}
 	for reason := range cost.Reasons {
 		reasons[reason] = struct{}{}
@@ -524,7 +526,13 @@ func usageCostAmounts(cost *usageCostDepartment, calculation usageCostCalculatio
 	if cost.Planned {
 		reasons["PLANNED_SUBSCRIPTION_PERIOD"] = struct{}{}
 	}
-	result := &types.UsageCostAmounts{CostUSD: &total, MeteredCostUSD: &metered, SubscriptionCostUSD: &subscription, KnownCostUSD: &total, CostStatus: "estimated", CostReasonCodes: make([]string, 0, len(reasons))}
+	result := &types.UsageCostAmounts{BudgetConsumedQuota: &budgetConsumedQuota, CostUSD: &total, MeteredCostUSD: &metered, SubscriptionCostUSD: &subscription, KnownCostUSD: &total, CostStatus: "estimated", CostReasonCodes: make([]string, 0, len(reasons))}
+	if _, changed := cost.Reasons["DEPARTMENT_USAGE_CHANGED"]; changed {
+		result.BudgetConsumedQuota = nil
+	}
+	if _, incomplete := calculation.Reasons["SOURCE_LOGS_INCOMPLETE"]; incomplete {
+		result.BudgetConsumedQuota = nil
+	}
 	if cost.Unknown || calculation.GlobalIssue {
 		result.CostUSD = nil
 		result.CostStatus = "partial"
@@ -821,6 +829,16 @@ func (s *UsageAggregationService) calculateUsageCostsWithSource(from, asOf, sett
 		pool.Participants[participant] = struct{}{}
 		if result.UserDepartments[participant] == nil {
 			result.UserDepartments[participant] = &usageCostDepartment{Reasons: make(map[string]struct{})}
+		}
+		if costQuota.Sign() > 0 && ownerDepartmentID > 0 {
+			// Keep the funding-owned quota before cost allocation and rounding.
+			// Missing resource prices must not erase known budget consumption.
+			userCost := result.UserDepartments[participant]
+			userCost.BudgetConsumedQuota.Add(&userCost.BudgetConsumedQuota, costQuota)
+			for _, ancestorID := range ancestors[ownerDepartmentID] {
+				cost := result.Departments[ancestorID]
+				cost.BudgetConsumedQuota.Add(&cost.BudgetConsumedQuota, costQuota)
+			}
 		}
 		return nil
 	}

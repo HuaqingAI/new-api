@@ -31,6 +31,7 @@ export type UsageModelDistributionItem = {
 }
 
 export type UsageCostAmounts = {
+  budget_consumed_quota?: string | null
   cost_usd?: string | null
   metered_cost_usd?: string | null
   subscription_cost_usd?: string | null

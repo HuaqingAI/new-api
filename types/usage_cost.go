@@ -1,8 +1,10 @@
 package types
 
 // UsageCostAmounts describes reporting costs; none of these values change a
-// user's wallet or the quota charged for a request. Amounts are USD decimals.
+// user's wallet or the quota charged for a request. Costs are USD decimals;
+// BudgetConsumedQuota is an exact integer in raw quota units.
 type UsageCostAmounts struct {
+	BudgetConsumedQuota *string  `json:"budget_consumed_quota"`
 	CostUSD             *string  `json:"cost_usd"`
 	MeteredCostUSD      *string  `json:"metered_cost_usd"`
 	SubscriptionCostUSD *string  `json:"subscription_cost_usd"`

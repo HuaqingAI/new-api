@@ -59,7 +59,7 @@ import type { useDepartmentUsageRanking } from '../hooks/use-department-usage-ra
 import { buildDepartmentRankingCSV } from '../lib/department-ranking-csv'
 import type { DepartmentUsageRankingRow } from '../types'
 import { CostCoverageStatus } from './cost-coverage-status'
-import { UsageCostCell } from './usage-cost-cell'
+import { BudgetConsumedQuotaCell, UsageCostCell } from './usage-cost-cell'
 
 export type DepartmentUsageRankingTreeTableProps = {
   ranking: ReturnType<typeof useDepartmentUsageRanking>
@@ -109,6 +109,11 @@ export function DepartmentUsageRankingTreeTable(
     { id: 'input', header: t('Prompt Tokens'), className: 'text-right' },
     { id: 'output', header: t('Completion Tokens'), className: 'text-right' },
     { id: 'quota', header: <>{t('Quota')} ↓</>, className: 'text-right' },
+    {
+      id: 'budget_consumed_quota',
+      header: t('Budget consumed quota'),
+      className: 'text-right',
+    },
     { id: 'cost', header: t('Usage cost'), className: 'text-right' },
     { id: 'users', header: t('Active Usage Users'), className: 'text-right' },
     { id: 'actions', header: t('Actions'), className: 'text-right' },
@@ -243,6 +248,13 @@ export function DepartmentUsageRankingTreeTable(
                     {formatQuota(row.quota)}
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
+                    <BudgetConsumedQuotaCell
+                      item={row}
+                      coverage={ranking.costCoverage}
+                      calculation={ranking.costCalculation}
+                    />
+                  </TableCell>
+                  <TableCell className='text-right tabular-nums'>
                     <UsageCostCell
                       item={row}
                       coverage={ranking.costCoverage}
@@ -373,7 +385,7 @@ function DepartmentUsageBranchStatus(props: {
 
   return (
     <TableRow>
-      <TableCell colSpan={8} className='py-3'>
+      <TableCell colSpan={9} className='py-3'>
         <div
           className='flex items-center gap-3'
           aria-busy={loading || undefined}

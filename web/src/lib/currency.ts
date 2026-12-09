@@ -554,6 +554,85 @@ export function formatQuotaWithCurrency(
   return formatCurrencyFromUSD(amountUSD, options)
 }
 
+/** Format an exact nonnegative integer quota without losing API precision. */
+export function formatQuotaStringWithCurrency(
+  quota: string | null | undefined,
+  options?: Pick<
+    CurrencyFormatOptions,
+    'digitsLarge' | 'digitsSmall' | 'locale'
+  >
+): string {
+  if (quota == null || !/^\d+$/.test(quota)) return '—'
+  const amount = Number(quota)
+  if (Number.isSafeInteger(amount)) {
+    return formatQuotaWithCurrency(amount, options)
+  }
+
+  const { config, meta } = getCurrencyDisplay()
+  const merged = mergeOptions(options)
+  let numerator = BigInt(quota)
+  let denominator = 1n
+  if (meta.kind === 'tokens') {
+    const tenths = (numerator + 50n) / 100n
+    return `${removeTrailingZeros(`${tenths / 10n}.${tenths % 10n}`)}k`
+  }
+  if (
+    !Number.isFinite(config.quotaPerUnit) ||
+    config.quotaPerUnit <= 0 ||
+    !Number.isFinite(meta.exchangeRate) ||
+    meta.exchangeRate < 0
+  ) {
+    return '—'
+  }
+  const [unitNumerator, unitDenominator] = positiveDecimalFraction(
+    config.quotaPerUnit
+  )
+  const [rateNumerator, rateDenominator] = positiveDecimalFraction(
+    meta.exchangeRate
+  )
+  numerator *= rateNumerator * unitDenominator
+  denominator = rateDenominator * unitNumerator
+  const digits =
+    numerator >= denominator ? merged.digitsLarge : merged.digitsSmall
+  if (numerator > 0n) {
+    const [minimumNumerator, minimumDenominator] = positiveDecimalFraction(
+      10 ** -digits
+    )
+    if (numerator * minimumDenominator < minimumNumerator * denominator) {
+      numerator = minimumNumerator
+      denominator = minimumDenominator
+    }
+  }
+  const scale = 10n ** BigInt(digits)
+  const rounded = (2n * numerator * scale + denominator) / (2n * denominator)
+  const fraction = (rounded % scale).toString().padStart(digits, '0')
+  const decimal = `${rounded / scale}.${fraction}`
+  const formatter = new Intl.NumberFormat(merged.locale, {
+    ...(meta.kind === 'currency'
+      ? {
+          style: 'currency',
+          currency: meta.currencyCode,
+          currencyDisplay: 'narrowSymbol',
+        }
+      : {}),
+    notation: 'standard',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  })
+  // Intl accepts decimal strings exactly; TypeScript's signature omits strings.
+  const formatted = formatter.format(decimal as unknown as number)
+  return meta.kind === 'custom' ? `${meta.symbol} ${formatted}` : formatted
+}
+
+function positiveDecimalFraction(value: number): [bigint, bigint] {
+  const [coefficient, exponent = '0'] = value.toString().split('e')
+  const [integer, fraction = ''] = coefficient.split('.')
+  const numerator = BigInt(integer + fraction)
+  const shift = Number(exponent) - fraction.length
+  if (shift >= 0) return [numerator * 10n ** BigInt(shift), 1n]
+  return [numerator, 10n ** BigInt(-shift)]
+}
+
 /**
  * Get the current currency label for UI display.
  *

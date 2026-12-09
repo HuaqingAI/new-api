@@ -26,12 +26,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
 import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { formatUSDCost } from '@/lib/currency'
 
 import { DepartmentUsageRankingTreeTable } from '../components/DepartmentUsageRankingTreeTable'
+import { BudgetConsumedQuotaCell } from '../components/usage-cost-cell'
 import { useDepartmentUsageRanking } from '../hooks/use-department-usage-ranking'
 import type {
   DepartmentUsageRankingItem,
@@ -41,6 +43,27 @@ import type {
 } from '../types'
 
 const clients: QueryClient[] = []
+
+it('updates budget consumption formatting when the interface language changes', async () => {
+  const instance = createInstance()
+  await instance.init({
+    lng: 'en',
+    fallbackLng: 'en',
+    resources: { en, fr },
+    keySeparator: false,
+    interpolation: { escapeValue: false },
+  })
+  const view = render(
+    <I18nextProvider i18n={instance}>
+      <BudgetConsumedQuotaCell item={{ budget_consumed_quota: '750000' }} />
+    </I18nextProvider>
+  )
+  expect(view.container).toHaveTextContent('$1.5')
+  await act(async () => {
+    await instance.changeLanguage('fr')
+  })
+  expect(view.container.textContent).toMatch(/^1,5\s\$$/)
+})
 
 it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid'])(
   'formats actual costs in USD for %s without converting missing values into zero',
@@ -103,15 +126,15 @@ it.each([
       </I18nextProvider>
     )
     const rows = screen.getAllByRole('row')
-    expect(within(rows[1]).getAllByRole('cell')[5]).toHaveTextContent('$0.00')
-    expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent('—')
-    expect(within(rows[2]).getAllByRole('cell')[5]).not.toHaveTextContent(
+    expect(within(rows[1]).getAllByRole('cell')[6]).toHaveTextContent('$0.00')
+    expect(within(rows[2]).getAllByRole('cell')[6]).toHaveTextContent('—')
+    expect(within(rows[2]).getAllByRole('cell')[6]).not.toHaveTextContent(
       '$0.00'
     )
-    expect(within(rows[2]).getAllByRole('cell')[5]).toHaveTextContent(label)
-    expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent('—')
-    expect(within(rows[3]).getAllByRole('cell')[5]).toHaveTextContent(label)
-    expect(within(rows[4]).getAllByRole('cell')[5]).toHaveTextContent(
+    expect(within(rows[2]).getAllByRole('cell')[6]).toHaveTextContent(label)
+    expect(within(rows[3]).getAllByRole('cell')[6]).toHaveTextContent('—')
+    expect(within(rows[3]).getAllByRole('cell')[6]).toHaveTextContent(label)
+    expect(within(rows[4]).getAllByRole('cell')[6]).toHaveTextContent(
       /^(?:US)?\$1\.00$/
     )
     expect(
@@ -152,14 +175,15 @@ it('keeps estimated costs and their popover reasons without an estimate label in
     screen.queryByText('Estimate', { exact: true })
   ).not.toBeInTheDocument()
   const headers = screen.getAllByRole('columnheader')
-  const header = headers[5]
+  const header = headers[6]
   expect(header).toHaveTextContent(/^Usage cost$/)
   expect(headers[4]).toHaveTextContent('Quota ↓')
-  expect(headers[6]).toHaveTextContent('Active Usage Users')
+  expect(headers[5]).toHaveTextContent('Budget consumed quota')
+  expect(headers[7]).toHaveTextContent('Active Usage Users')
   const rows = screen.getAllByRole('row').slice(1)
   expect(rows).toHaveLength(2)
   expect(
-    rows.map((element) => within(element).getAllByRole('cell')[5].textContent)
+    rows.map((element) => within(element).getAllByRole('cell')[6].textContent)
   ).toEqual(['$1.00', '$2.00'])
   const user = userEvent.setup()
   await user.click(
@@ -180,6 +204,37 @@ it('keeps estimated costs and their popover reasons without an estimate label in
       'Department costs exclude wallet, personal-subscription and unknown-source usage. Quota still follows department membership.'
     )
   ).toBeVisible()
+})
+
+it('shows zero budget consumption and keeps unknown amounts distinct while cost is partial', () => {
+  render(
+    <DepartmentUsageRankingTreeTable
+      ranking={state({
+        rows: [
+          row({ budget_consumed_quota: '0' }),
+          row({
+            dept_id: 2,
+            dept_name: 'Unknown budget',
+            budget_consumed_quota: null,
+          }),
+          row({
+            dept_id: 3,
+            dept_name: 'Known budget',
+            budget_consumed_quota: '500000',
+            cost_status: 'partial',
+            cost_usd: null,
+          }),
+        ],
+      })}
+      onSelectDepartment={vi.fn()}
+    />
+  )
+  expect(
+    screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((element) => within(element).getAllByRole('cell')[5].textContent)
+  ).toEqual(['$0', '—', '$1'])
 })
 
 function department(
@@ -519,13 +574,18 @@ it('opens five levels with the keyboard, preserves server sibling order and keep
     'Department 8',
     'Department 9',
   ])
-  expect(screen.getAllByRole('columnheader')).toHaveLength(8)
+  expect(screen.getAllByRole('columnheader')).toHaveLength(9)
   expect(
     screen
       .getAllByRole('columnheader')
-      .slice(4, 7)
+      .slice(4, 8)
       .map((header) => header.textContent)
-  ).toEqual(['Quota ↓', 'Usage cost', 'Active Usage Users'])
+  ).toEqual([
+    'Quota ↓',
+    'Budget consumed quota',
+    'Usage cost',
+    'Active Usage Users',
+  ])
   const leaf = screen.getByText('Department 5', { exact: true }).closest('tr')
   expect(leaf).not.toBeNull()
   await user.click(
@@ -704,7 +764,7 @@ it.each([
   }
 )
 
-it('renders a failed branch across all eight columns and retries only its parent', async () => {
+it('renders a failed branch across all nine columns and retries only its parent', async () => {
   const user = userEvent.setup()
   const ranking = state({
     rows: [
@@ -722,7 +782,7 @@ it('renders a failed branch across all eight columns and retries only its parent
     />
   )
   const error = screen.getByText('Branch unavailable')
-  expect(error.closest('td')).toHaveAttribute('colspan', '8')
+  expect(error.closest('td')).toHaveAttribute('colspan', '9')
   expect(error.closest('[aria-live]')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(ranking.retry).toHaveBeenCalledExactlyOnceWith(1)
@@ -757,7 +817,7 @@ it('keeps more than twenty zero-usage roots visible and confines a wide table to
   expect(table).toHaveClass('min-w-[1150px]')
   expect(table.parentElement).toHaveClass('overflow-x-auto')
   const firstRow = screen.getAllByRole('row')[1]
-  expect(within(firstRow).getAllByRole('cell')).toHaveLength(8)
+  expect(within(firstRow).getAllByRole('cell')).toHaveLength(9)
   expect(within(firstRow).getAllByRole('cell', { name: '0' })).toHaveLength(4)
 })
 

@@ -1136,6 +1136,7 @@
     "Browse rankings by category": "カテゴリ別にランキングを表示",
     "Browser": "ブラウザー",
     "Budget #{{budgetId}}": "予算 #{{budgetId}}",
+    "Budget consumed quota": "予算消費枠",
     "Budget delegation adjusted": "予算委譲を調整しました",
     "Budget delegation created": "予算委譲を作成しました",
     "Budget delegation rejected": "予算委任を拒否済み",

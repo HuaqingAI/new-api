@@ -27,7 +27,21 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
 
+import { formatBudgetConsumedQuota } from '../lib/budget-consumed-quota'
 import type { CostCalculation, CostCoverage, UsageCostAmounts } from '../types'
+
+export function BudgetConsumedQuotaCell(props: {
+  item: UsageCostAmounts
+  coverage?: CostCoverage | null
+  calculation?: CostCalculation | null
+}) {
+  const { i18n } = useTranslation()
+  return formatBudgetConsumedQuota(props.item.budget_consumed_quota, {
+    locale: toIntlLocale(i18n.resolvedLanguage || i18n.language),
+    coverage: props.coverage,
+    calculation: props.calculation,
+  })
+}
 
 export function UsageCostCell(props: {
   item: UsageCostAmounts

@@ -218,16 +218,19 @@ func applyUsageSummaryCosts(snapshot usageCostSnapshot, items []UsageDepartmentS
 // usageCostAmountSum retains decimal precision and incomplete-cost semantics
 // when combining already allocated user or department amounts.
 type usageCostAmountSum struct {
-	values      [4]big.Rat
-	missing     [4]bool
-	status      string
-	reasonCodes map[string]struct{}
+	values              [4]big.Rat
+	missing             [4]bool
+	budgetConsumedQuota big.Int
+	budgetQuotaMissing  bool
+	status              string
+	reasonCodes         map[string]struct{}
 }
 
 func (sum *usageCostAmountSum) sourceChanged() {
 	sum.status = "partial"
 	sum.missing = [4]bool{true, true, true, false}
 	sum.values[3].SetInt64(0)
+	sum.budgetQuotaMissing = true
 	sum.reasonCodes["DEPARTMENT_USAGE_CHANGED"] = struct{}{}
 }
 
@@ -240,6 +243,13 @@ func (sum *usageCostAmountSum) add(amount *types.UsageCostAmounts) {
 	}
 	if amount == nil {
 		amount = &types.UsageCostAmounts{CostStatus: "unavailable"}
+	}
+	if amount.BudgetConsumedQuota == nil {
+		sum.budgetQuotaMissing = true
+	} else if value, ok := new(big.Int).SetString(*amount.BudgetConsumedQuota, 10); !ok || value.Sign() < 0 {
+		sum.budgetQuotaMissing = true
+	} else {
+		sum.budgetConsumedQuota.Add(&sum.budgetConsumedQuota, value)
 	}
 	if amount.CostStatus == "unavailable" || amount.CostStatus == "partial" && sum.status != "unavailable" {
 		sum.status = amount.CostStatus
@@ -275,5 +285,10 @@ func (sum *usageCostAmountSum) amounts() *types.UsageCostAmounts {
 		reasons = append(reasons, reason)
 	}
 	slices.Sort(reasons)
-	return &types.UsageCostAmounts{CostUSD: values[0], MeteredCostUSD: values[1], SubscriptionCostUSD: values[2], KnownCostUSD: values[3], CostStatus: sum.status, CostReasonCodes: reasons}
+	var budgetConsumedQuota *string
+	if !sum.budgetQuotaMissing {
+		value := sum.budgetConsumedQuota.String()
+		budgetConsumedQuota = &value
+	}
+	return &types.UsageCostAmounts{BudgetConsumedQuota: budgetConsumedQuota, CostUSD: values[0], MeteredCostUSD: values[1], SubscriptionCostUSD: values[2], KnownCostUSD: values[3], CostStatus: sum.status, CostReasonCodes: reasons}
 }

@@ -1700,26 +1700,38 @@ func TestUsageExportBuildsCSVFromUserRankingForTenantAndDepartmentScope(t *testi
 }
 
 func TestUsageExportWritesExactUSDCostAndLeavesUnknownTotalsBlank(t *testing.T) {
+	oldQuotaUnit := common.QuotaPerUnit
+	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
+	common.QuotaPerUnit = 500_000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuotaUnit
+		operation_setting.GetGeneralSetting().QuotaDisplayType = oldDisplayType
+	})
 	total, known, zero := "12.345678", "3.123456", "0.000000"
+	budget, hugeBudget, zeroBudget := "500000", "9223372036854775808", "0"
+	preciseBudget := "9223372036854772499"
 	result := DepartmentUsageExportResult{
 		IncludeCost: true,
 		Rows: []DepartmentUsageExportRow{
-			{UserId: 101, Cost: &types.UsageCostAmounts{CostUSD: &total, KnownCostUSD: &total, CostStatus: "estimated"}},
-			{UserId: 102, Cost: &types.UsageCostAmounts{KnownCostUSD: &known, CostStatus: "partial"}},
-			{UserId: 103, Cost: &types.UsageCostAmounts{CostUSD: &zero, KnownCostUSD: &zero, CostStatus: "estimated"}},
+			{UserId: 101, Cost: &types.UsageCostAmounts{BudgetConsumedQuota: &budget, CostUSD: &total, KnownCostUSD: &total, CostStatus: "estimated"}},
+			{UserId: 102, Cost: &types.UsageCostAmounts{BudgetConsumedQuota: &hugeBudget, KnownCostUSD: &known, CostStatus: "partial"}},
+			{UserId: 103, Cost: &types.UsageCostAmounts{BudgetConsumedQuota: &zeroBudget, CostUSD: &zero, KnownCostUSD: &zero, CostStatus: "estimated"}},
 			{UserId: 104, Cost: &types.UsageCostAmounts{CostStatus: "unavailable"}},
+			{UserId: 105, Cost: &types.UsageCostAmounts{BudgetConsumedQuota: &preciseBudget, KnownCostUSD: &known, CostStatus: "partial"}},
 		},
 	}
 	var buffer bytes.Buffer
 	require.NoError(t, (&UsageExportService{}).WriteDepartmentUsageCSV(&buffer, result))
 	records, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buffer.String(), "\ufeff"))).ReadAll()
 	require.NoError(t, err)
-	require.Len(t, records, 5)
-	assert.Equal(t, []string{"成本"}, records[0][12:])
-	assert.Equal(t, []string{"$12.345678"}, records[1][12:])
-	assert.Equal(t, []string{""}, records[2][12:])
-	assert.Equal(t, []string{"$0.000000"}, records[3][12:])
-	assert.Equal(t, []string{""}, records[4][12:])
+	require.Len(t, records, 6)
+	assert.Equal(t, []string{"预算消耗额度", "成本"}, records[0][12:])
+	assert.Equal(t, []string{"$1", "$12.345678"}, records[1][12:])
+	assert.Equal(t, []string{"$18446744073709.55", ""}, records[2][12:])
+	assert.Equal(t, []string{"$0", "$0.000000"}, records[3][12:])
+	assert.Equal(t, []string{"", ""}, records[4][12:])
+	assert.Equal(t, []string{"$18446744073709.54", ""}, records[5][12:])
 }
 
 func TestUsageExportSortsDepartmentNamesWithStableTieBreakers(t *testing.T) {

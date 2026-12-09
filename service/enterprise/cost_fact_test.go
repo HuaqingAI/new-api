@@ -460,6 +460,8 @@ func TestCostFundingOwnersPreserveUnattributedResourceDenominator(t *testing.T) 
 					item := byID[original.DeptId]
 					require.NotNil(t, item.Cost.CostUSD, "hourly=%t department=%d", hourly, item.DeptId)
 					assert.Equal(t, want[item.DeptId], *item.Cost.CostUSD, "hourly=%t department=%d", hourly, item.DeptId)
+					require.NotNil(t, item.Cost.BudgetConsumedQuota)
+					assert.Equal(t, map[int]string{11: "10000000", 12: "20000000"}[item.DeptId], *item.Cost.BudgetConsumedQuota)
 					assert.Equal(t, original.Quota, item.Quota)
 					assert.Equal(t, original.RequestCount, item.RequestCount)
 					assert.Equal(t, int64(50_000_000), item.Quota, "membership usage remains independent of funding ownership")
@@ -471,6 +473,18 @@ func TestCostFundingOwnersPreserveUnattributedResourceDenominator(t *testing.T) 
 					assert.Equal(t, "10.000000", *report.CostContext.AccruedSubscriptionCostUSD)
 					assert.Equal(t, "0.000000", *report.CostContext.IdleCostUSD)
 				}
+				rootQuery := query
+				rootQuery.ParentId = nil
+				var root UsageDepartmentRankingResult
+				if hourly {
+					root, err = s.GetDepartmentRankingWithCostFacts(rootQuery, 999, true, report.CostContext.ID)
+				} else {
+					root, err = s.GetDepartmentRankingWithCost(rootQuery, 999, true, report.CostContext.ID)
+				}
+				require.NoError(t, err)
+				require.Len(t, root.Items, 1)
+				require.NotNil(t, root.Items[0].Cost.BudgetConsumedQuota)
+				assert.Equal(t, "30000000", *root.Items[0].Cost.BudgetConsumedQuota, "ancestor budget consumption counts each grant once")
 			}
 			var historical model.Log
 			require.NoError(t, db.First(&historical, logs[5].Id).Error)
@@ -488,6 +502,8 @@ func TestCostFundingOwnersPreserveUnattributedResourceDenominator(t *testing.T) 
 						if item.DeptId == 11 {
 							require.NotNil(t, item.Cost.CostUSD)
 							assert.Equal(t, "0.000000", *item.Cost.CostUSD, "invalid published funding cannot charge a department")
+							require.NotNil(t, item.Cost.BudgetConsumedQuota)
+							assert.Equal(t, "0", *item.Cost.BudgetConsumedQuota)
 							assert.Equal(t, int64(50_000_000), item.Quota)
 						}
 					}
@@ -530,6 +546,8 @@ func TestCostFundingTaskPrivateDataBackfillsOriginalMonth(t *testing.T) {
 			for _, item := range before.Items {
 				require.NotNil(t, item.Cost.CostUSD)
 				assert.Equal(t, "0.000000", *item.Cost.CostUSD)
+				require.NotNil(t, item.Cost.BudgetConsumedQuota)
+				assert.Equal(t, "0", *item.Cost.BudgetConsumedQuota, "pending task reservations are not budget consumption")
 			}
 			require.NoError(t, db.Model(&task).Updates(map[string]any{"status": model.TaskStatusSuccess, "finish_time": to + 120, "quota": 1_000_000}).Error)
 			for _, hourly := range []bool{false, true} {
@@ -547,6 +565,12 @@ func TestCostFundingTaskPrivateDataBackfillsOriginalMonth(t *testing.T) {
 						want = "2.000000"
 					}
 					assert.Equal(t, want, *item.Cost.CostUSD, "hourly=%t department=%d", hourly, item.DeptId)
+					require.NotNil(t, item.Cost.BudgetConsumedQuota)
+					wantBudgetQuota := "0"
+					if item.DeptId == 12 && !conflict {
+						wantBudgetQuota = "1000000"
+					}
+					assert.Equal(t, wantBudgetQuota, *item.Cost.BudgetConsumedQuota, "final task quota is counted once in its funding department")
 					wantQuota := int64(500_000)
 					if conflict {
 						wantQuota += 250_000
@@ -559,9 +583,54 @@ func TestCostFundingTaskPrivateDataBackfillsOriginalMonth(t *testing.T) {
 			for _, item := range next.Items {
 				require.NotNil(t, item.Cost.CostUSD)
 				assert.Equal(t, "0.000000", *item.Cost.CostUSD, "settlement adjustment cannot duplicate the original task cost")
+				require.NotNil(t, item.Cost.BudgetConsumedQuota)
+				assert.Equal(t, "0", *item.Cost.BudgetConsumedQuota)
 			}
 		})
 	}
+}
+
+func TestBudgetConsumptionPreservesKnownQuotaAndRejectsIncompleteSources(t *testing.T) {
+	db, from := newUsageCostTestDB(t)
+	to := from + 86400
+	require.NoError(t, db.Create(&model.Log{UserId: 101, ChannelId: 10, Type: model.LogTypeConsume, CreatedAt: from + 10, Quota: 123, Other: `{"billing_source":"subscription","subscription_id":101}`}).Error)
+	service := NewUsageAggregationService(db)
+	for hour := from; hour < to; hour += 3600 {
+		_, err := service.AggregateWindow(UsageAggregationWindow{WindowStart: hour, WindowEnd: hour + 3600})
+		require.NoError(t, err)
+	}
+	buildUsageCostTestFacts(t, service, from, to)
+	resourceID := int64(1)
+	require.NoError(t, db.Create(&model.SubscriptionCostResource{ID: resourceID, Name: "Unpriced resource", IdentityFingerprint: "budget-consumption", Status: "active"}).Error)
+	require.NoError(t, db.Create(&model.ChannelCostPolicy{ChannelID: 10, CostMode: model.CostModeSubscription, SubscriptionResourceID: &resourceID, EffectiveFrom: from, RecordStatus: "active"}).Error)
+	query := UsageDepartmentRankingQuery{From: from, To: to}
+	report, err := service.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+	require.NoError(t, err)
+	require.Len(t, report.Items, 1)
+	cost := report.Items[0].Cost
+	assert.Nil(t, cost.CostUSD)
+	assert.Contains(t, cost.CostReasonCodes, "SUBSCRIPTION_PERIOD_MISSING")
+	require.NotNil(t, cost.BudgetConsumedQuota)
+	assert.Equal(t, "123", *cost.BudgetConsumedQuota, "a missing price does not erase known budget consumption")
+
+	var stored entmodel.UsageCostQueryContext
+	require.NoError(t, db.Where("id = ?", report.CostContext.ID).First(&stored).Error)
+	var old usageCostSnapshot
+	require.NoError(t, common.UnmarshalJsonStr(stored.Data, &old))
+	old.Context.AlgorithmVersion = "daily-resource-quota-v3"
+	old.Items[0].Cost.BudgetConsumedQuota = nil
+	data, err := common.Marshal(old)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&stored).Update("data", string(data)).Error)
+	_, err = service.GetDepartmentRankingWithCostFacts(query, 999, true, report.CostContext.ID)
+	assert.ErrorIs(t, err, ErrUsageCostContextExpired, "old snapshots cannot silently omit budget consumption")
+
+	require.NoError(t, db.Model(&entmodel.UsageScopeSnapshot{}).Where("tenant_id = ? AND scope_type = ?", 0, entmodel.UsageScopeTypeTenant).UpdateColumn("request_count", gorm.Expr("request_count + 1")).Error)
+	report, err = service.GetDepartmentRankingWithCostFacts(query, 999, true, "")
+	require.NoError(t, err)
+	require.Len(t, report.Items, 1)
+	assert.Nil(t, report.Items[0].Cost.BudgetConsumedQuota, "incomplete consumption data is not a known zero")
+	assert.Contains(t, report.Items[0].Cost.CostReasonCodes, "SOURCE_LOGS_INCOMPLETE")
 }
 
 func TestCostFactsNeverReadLegacyDatasetAsFundingFacts(t *testing.T) {

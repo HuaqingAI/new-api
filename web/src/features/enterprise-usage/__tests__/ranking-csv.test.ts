@@ -29,6 +29,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { formatBudgetConsumedQuota } from '../lib/budget-consumed-quota'
 import { buildDepartmentRankingCSV } from '../lib/department-ranking-csv'
 import type {
   CostCalculation,
@@ -63,6 +64,7 @@ function row(
     completion_tokens: 90,
     quota: 750000,
     user_count: 12,
+    budget_consumed_quota: '500000',
     cost_usd: '12.345678',
     known_cost_usd: '12.345678',
     cost_status: 'estimated',
@@ -113,15 +115,15 @@ async function translator(language = 'en') {
   return instance.t
 }
 
-it('exports the seven visible ranking columns in order with displayed numbers and two-decimal USD cost', async () => {
+it('exports the eight visible ranking columns in order with displayed numbers and two-decimal USD cost', async () => {
   const csv = buildDepartmentRankingCSV([row()], {
     t: await translator(),
     locale: 'en-US',
   })
 
   expect(csv).toBe(
-    '"Department","Requests","Prompt Tokens","Completion Tokens","Quota","Usage cost","Active Usage Users"\r\n' +
-      '"Company","1,234","5,678","90","$1.5","$12.35","12"\r\n'
+    '"Department","Requests","Prompt Tokens","Completion Tokens","Quota","Budget consumed quota","Usage cost","Active Usage Users"\r\n' +
+      '"Company","1,234","5,678","90","$1.5","$1","$12.35","12"\r\n'
   )
   expect(csv.startsWith('\uFEFF')).toBe(false)
 })
@@ -158,6 +160,7 @@ it('exports zero usage and zero cost as displayed values and keeps an empty expo
         prompt_tokens: 0,
         completion_tokens: 0,
         quota: 0,
+        budget_consumed_quota: '0',
         user_count: 0,
         cost_usd: '0.000000',
       }),
@@ -165,7 +168,7 @@ it('exports zero usage and zero cost as displayed values and keeps an empty expo
     options
   )
 
-  expect(csv).toContain('"Company","0","0","0","$0","$0.00","0"\r\n')
+  expect(csv).toContain('"Company","0","0","0","$0","$0","$0.00","0"\r\n')
   expect(buildDepartmentRankingCSV([], options)).toBe(
     csv.slice(0, csv.indexOf('\r\n') + 2)
   )
@@ -234,7 +237,7 @@ it('translates the header and incomplete cost marker with the current translator
   )
 
   expect(csv).toContain(
-    '"部门","请求数","输入 Tokens","输出 Tokens","额度","成本","活跃用量用户"\r\n'
+    '"部门","请求数","输入 Tokens","输出 Tokens","额度","预算消耗额度","成本","活跃用量用户"\r\n'
   )
   expect(csv).toContain(',"— 不完整","12"\r\n')
 })
@@ -252,5 +255,119 @@ it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid'])(
       `"${formatNumber(1234, locale)}","${formatNumber(5678, locale)}"`
     )
     expect(csv).toContain(`,"${formatUSDCost('12.345678', locale)}","12"\r\n`)
+    expect(csv).toContain(
+      `,"${formatBudgetConsumedQuota('500000', { locale })}",`
+    )
+  }
+)
+
+it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid'])(
+  'preserves fractional currency digits above the safe integer range for %s',
+  (language) => {
+    const locale = toIntlLocale(language)
+    const expected = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: 'USD',
+      currencyDisplay: 'narrowSymbol',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format('1000000000000000000.01' as unknown as number)
+    expect(
+      formatBudgetConsumedQuota('500000000000000000005000', { locale })
+    ).toBe(expected)
+  }
+)
+
+it.each([
+  { quota: null, expected: '—' },
+  { quota: undefined, expected: '—' },
+  { quota: 'invalid', expected: '—' },
+  { quota: '-1', expected: '—' },
+  { quota: '1.5', expected: '—' },
+  { quota: '9007199254740993', expected: '$18,014,398,509.48' },
+  {
+    quota: '500000000000000000005000',
+    expected: '$1,000,000,000,000,000,000.01',
+  },
+  { quota: '0', expected: '$0' },
+  { quota: '500000', expected: '$1' },
+])(
+  'exports budget consumed quota $quota without inventing or rounding amounts',
+  async ({ quota, expected }) => {
+    const csv = buildDepartmentRankingCSV(
+      [row({ budget_consumed_quota: quota })],
+      {
+        t: await translator(),
+        locale: 'en-US',
+      }
+    )
+    expect(csv).toContain(`,"$1.5","${expected}","$12.35",`)
+  }
+)
+
+it('keeps known budget consumption when a financial configuration makes cost partial', async () => {
+  const csv = buildDepartmentRankingCSV(
+    [
+      row({
+        budget_consumed_quota: '500000',
+        cost_usd: null,
+        cost_status: 'partial',
+      }),
+    ],
+    { t: await translator(), locale: 'en-US', coverage: coverage() }
+  )
+  expect(csv).toContain(',"$1.5","$1","— Incomplete",')
+})
+
+it.each([
+  { type: 'USD' as const, expected: '$1,000,000,000,000,000,000.01' },
+  { type: 'CNY' as const, expected: '¥7,000,000,000,000,000,000.07' },
+  { type: 'CUSTOM' as const, expected: '€ 900,000,000,000,000,000.01' },
+  { type: 'TOKENS' as const, expected: '500000000000000000005k' },
+])(
+  'formats exact large budget consumption in configured $type units',
+  ({ type, expected }) => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: type,
+        usdExchangeRate: 7,
+        customCurrencySymbol: '€',
+        customCurrencyExchangeRate: 0.9,
+      },
+    })
+    expect(
+      formatBudgetConsumedQuota('500000000000000000005000', { locale: 'en-US' })
+    ).toBe(expected)
+  }
+)
+
+it('preserves the existing minimum display amount with a very large quota conversion unit', () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1e30 },
+  })
+  expect(
+    formatBudgetConsumedQuota('10000000000000000', { locale: 'en-US' })
+  ).toBe('$0.0001')
+})
+
+it.each([
+  { coverage: coverage({ state: 'building' }) },
+  {
+    calculation: {
+      state: 'failed',
+      retryable: true,
+      reason_codes: [],
+    } as CostCalculation,
+  },
+])(
+  'does not export stale budget consumption while facts or calculation are unavailable',
+  async (state) => {
+    const csv = buildDepartmentRankingCSV([row()], {
+      t: await translator(),
+      locale: 'en-US',
+      ...state,
+    })
+    expect(csv).toContain(',"$1.5","—",')
   }
 )

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,7 +392,7 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 		"额度",
 	}
 	if result.IncludeCost {
-		headers = append(headers, "成本")
+		headers = append(headers, "预算消耗额度", "成本")
 	}
 	if err := csvWriter.Write(headers); err != nil {
 		return err
@@ -413,11 +414,15 @@ func (s *UsageExportService) WriteDepartmentUsageCSV(writer io.Writer, result De
 			formatDisplayQuota(row.Quota),
 		}
 		if result.IncludeCost {
+			budgetConsumed := ""
 			total := ""
-			if row.Cost != nil && row.Cost.CostUSD != nil {
-				total = "$" + *row.Cost.CostUSD
+			if row.Cost != nil {
+				budgetConsumed = formatBudgetConsumedQuota(row.Cost.BudgetConsumedQuota)
+				if row.Cost.CostUSD != nil {
+					total = "$" + *row.Cost.CostUSD
+				}
 			}
-			values = append(values, total)
+			values = append(values, budgetConsumed, total)
 		}
 		if err := csvWriter.Write(values); err != nil {
 			return err
@@ -490,6 +495,54 @@ func formatDisplayQuota(quota int64) string {
 	usd := float64(quota) / common.QuotaPerUnit
 	value := usd * operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
 	number := formatQuotaAmount(value)
+	symbol := operation_setting.GetCurrencySymbol()
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeCustom {
+		return strings.TrimSpace(symbol + " " + number)
+	}
+	return symbol + number
+}
+
+func formatBudgetConsumedQuota(text *string) string {
+	if text == nil {
+		return ""
+	}
+	quota, ok := new(big.Int).SetString(*text, 10)
+	if !ok || quota.Sign() < 0 {
+		return ""
+	}
+	if quota.IsInt64() && quota.Int64() <= common.MaxWalletQuota {
+		return formatDisplayQuota(quota.Int64())
+	}
+	value := new(big.Rat).SetInt(quota)
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		value.Quo(value, big.NewRat(1000, 1))
+		return strings.TrimRight(strings.TrimRight(value.FloatString(1), "0"), ".") + "k"
+	}
+	if common.QuotaPerUnit <= 0 || math.IsInf(common.QuotaPerUnit, 0) || math.IsNaN(common.QuotaPerUnit) {
+		return quota.String()
+	}
+	quotaUnit, ok := new(big.Rat).SetString(strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64))
+	if !ok {
+		return quota.String()
+	}
+	rate, ok := new(big.Rat).SetString(strconv.FormatFloat(operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate), 'f', -1, 64))
+	if !ok {
+		return quota.String()
+	}
+	value.Quo(value, quotaUnit).Mul(value, rate)
+	digits := 4
+	threshold := big.NewRat(1, 10_000)
+	if new(big.Rat).Abs(value).Cmp(big.NewRat(1, 1)) >= 0 {
+		digits = 2
+		threshold = big.NewRat(1, 100)
+	}
+	if value.Sign() != 0 && new(big.Rat).Abs(value).Cmp(threshold) < 0 {
+		if value.Sign() < 0 {
+			threshold.Neg(threshold)
+		}
+		value = threshold
+	}
+	number := strings.TrimRight(strings.TrimRight(value.FloatString(digits), "0"), ".")
 	symbol := operation_setting.GetCurrencySymbol()
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeCustom {
 		return strings.TrimSpace(symbol + " " + number)

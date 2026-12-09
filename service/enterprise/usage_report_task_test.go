@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -430,10 +431,13 @@ func TestUsageReportHourlyCostsDatabaseMatrix(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, connection.Close()) })
 			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
 			oldDB, oldLogDB, oldUnit, oldOptions := model.DB, model.LOG_DB, common.QuotaPerUnit, common.OptionMap
+			oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
 			common.SetDatabaseTypes(common.DatabaseType(engine), common.DatabaseType(engine))
 			common.QuotaPerUnit, common.OptionMap = 500_000, map[string]string{}
+			operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 			t.Cleanup(func() {
 				model.DB, model.LOG_DB, common.QuotaPerUnit, common.OptionMap = oldDB, oldLogDB, oldUnit, oldOptions
+				operation_setting.GetGeneralSetting().QuotaDisplayType = oldDisplayType
 				common.SetDatabaseTypes(mainType, logType)
 			})
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Log{}, &model.Task{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.SubscriptionCostResource{}, &model.SubscriptionCostPeriod{}, &model.ChannelCostPolicy{}))
@@ -483,6 +487,7 @@ func TestUsageReportHourlyCostsDatabaseMatrix(t *testing.T) {
 			})
 			sent := 0
 			var wantCosts map[string]string
+			var wantBudgetQuotas map[string]string
 			service := NewUsageReportServiceForTest(tx, func() time.Time { return now }, func(subject string, _ string, content string, attachments []common.EmailAttachment) error {
 				sent++
 				assert.Contains(t, subject, "2026-11-01 ~ 2026-11-01")
@@ -491,21 +496,27 @@ func TestUsageReportHourlyCostsDatabaseMatrix(t *testing.T) {
 				records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(attachments[0].Content, []byte{0xef, 0xbb, 0xbf}))).ReadAll()
 				require.NoError(t, err)
 				require.NotEmpty(t, records)
+				assert.Equal(t, "预算消耗额度", records[0][len(records[0])-2])
 				assert.Equal(t, "成本", records[0][len(records[0])-1])
 				costs := make(map[string]string)
+				budgetQuotas := make(map[string]string)
 				for _, row := range records[1:] {
 					assert.Equal(t, "2026-11-01", row[2])
 					assert.Equal(t, "2026-11-01", row[3])
 					costs[row[4]] = row[len(row)-1]
+					budgetQuotas[row[4]] = row[len(row)-2]
 				}
 				assert.Equal(t, wantCosts, costs, "reuse exact metered/subscription allocation and leave unknown costs blank")
+				assert.Equal(t, wantBudgetQuotas, budgetQuotas, "scheduled and immediate report attachments retain budget consumption even when resource costs are unknown")
 				return nil
 			})
 			for _, scope := range []struct {
-				department *int
-				costs      map[string]string
-			}{{costs: map[string]string{"101": "$3.500000", "102": "$7.500000", "103": ""}}, {department: intPtr(11), costs: map[string]string{"101": "$3.500000", "103": ""}}} {
+				department   *int
+				costs        map[string]string
+				budgetQuotas map[string]string
+			}{{costs: map[string]string{"101": "$3.500000", "102": "$7.500000", "103": ""}, budgetQuotas: map[string]string{"101": "$2", "102": "$3", "103": "$1"}}, {department: intPtr(11), costs: map[string]string{"101": "$3.500000", "103": ""}, budgetQuotas: map[string]string{"101": "$2", "103": "$1"}}} {
 				wantCosts = scope.costs
+				wantBudgetQuotas = scope.budgetQuotas
 				job, err := service.SaveConfig(UsageReportConfigInput{DepartmentId: scope.department, IncludeDescendants: true, Receivers: []string{"test@example.invalid"}, Frequency: entmodel.UsageReportFrequencyDaily, RangeType: entmodel.UsageReportRangeToday, Enabled: boolPtr(true)})
 				require.NoError(t, err)
 				require.NoError(t, tx.Model(&entmodel.UsageReportJob{}).Where("id = ?", job.Id).Update("next_run_at", now.Unix()-1).Error)

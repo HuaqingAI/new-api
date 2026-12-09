@@ -26,6 +26,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -52,6 +53,7 @@ afterEach(() => {
   clients.forEach((client) => client.clear())
   clients.length = 0
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const coverage: CostCoverage = {
@@ -79,6 +81,7 @@ const coverage: CostCoverage = {
 }
 
 const cost = {
+  budget_consumed_quota: '500000',
   cost_usd: '1.250000',
   known_cost_usd: '1.250000',
   metered_cost_usd: '1.000000',
@@ -243,6 +246,58 @@ it.each([
     if (section !== 'children') {
       expect(screen.getByText('Child')).toBeVisible()
     }
+  }
+)
+
+it.each([
+  { title: 'Child Department Usage Ranking', budget: '0', expected: '$0' },
+  { title: 'Peer Department Usage Ranking', budget: null, expected: '—' },
+])(
+  'exports the displayed budget consumption from $title',
+  async ({ title, budget, expected }) => {
+    const item = {
+      ...department,
+      budget_consumed_quota: budget,
+      cost_usd: null,
+    }
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:department-summary')
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL = createObjectURL
+        static revokeObjectURL = vi.fn()
+      }
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    renderDetail({
+      detail: { ...detail, child_departments: [item] },
+      peerItems: [item],
+    })
+    const card = screen
+      .getByText(title)
+      .closest('[data-slot="card"]') as HTMLElement
+    const headers = within(card).getAllByRole('columnheader')
+    const budgetIndex = headers.findIndex(
+      (header) => header.textContent === 'Budget consumed quota'
+    )
+    const dataRow = within(card).getAllByRole('row')[1]
+    expect(within(dataRow).getAllByRole('cell')[budgetIndex]).toHaveTextContent(
+      expected
+    )
+    await userEvent
+      .setup()
+      .click(within(card).getByRole('button', { name: 'Export CSV' }))
+    expect(createObjectURL).toHaveBeenCalledOnce()
+    const csv = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.addEventListener('load', () => resolve(String(reader.result)), {
+        once: true,
+      })
+      reader.addEventListener('error', reject, { once: true })
+      reader.readAsText(createObjectURL.mock.calls[0][0])
+    })
+    expect(csv).toContain('"Quota","Budget consumed quota","Usage cost"')
+    expect(csv).toContain(`,"${expected}","—",`)
   }
 )
 
@@ -417,6 +472,10 @@ it.each([
     expect(
       within(card).getByRole('button', { name: 'Usage cost details' })
     ).toHaveTextContent('$1.25')
+    expect(
+      within(card).getByRole('columnheader', { name: 'Budget consumed quota' })
+    ).toBeVisible()
+    expect(within(card).getByRole('cell', { name: '$1' })).toBeVisible()
     if (title === 'Child Department Usage Ranking') {
       expect(
         within(card)
@@ -428,6 +487,7 @@ it.each([
         'Prompt Tokens',
         'Completion Tokens',
         'Quota',
+        'Budget consumed quota',
         'Usage cost',
         'Users',
         'Actions',

@@ -440,6 +440,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/enterprise/dingtalk/config", RootAuth(), ok)
 	router.PUT("/api/enterprise/departments/:id/members/:user_id/username", UserAuth(), ok)
 	router.GET("/api/agent-platform/resources", AdminAuth(), ok)
+	router.GET("/api/agent-platform/skills/:id/package/download", AdminAuth(), ok)
 	router.GET("/api/aionui/client-packages", AdminAuth(), ok)
 	router.POST("/api/aionui/client-packages", AdminAuth(), ok)
 	router.POST("/api/subscription/self/reorder", UserAuth(), ok)
@@ -490,6 +491,11 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "read scope cannot write enterprise budgets", method: http.MethodPost, path: "/api/enterprise/departments/1/budget", token: enterpriseRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "agent resource scope", path: "/api/agent-platform/resources", token: agentRead, status: http.StatusOK},
 		{name: "agent scope cannot elevate a member to administrator", path: "/api/agent-platform/resources", token: memberAgent, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "skill download URL requires the granted read scope", path: "/api/agent-platform/skills/res_skill/package/download?redirect=false", token: agentRead, status: http.StatusOK},
+		{name: "skill download URL rejects an unrelated scope", path: "/api/agent-platform/skills/res_skill/package/download?redirect=false", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "skill download URL cannot elevate a member to administrator", path: "/api/agent-platform/skills/res_skill/package/download?redirect=false", token: memberAgent, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{name: "skill download URL rejects an expired token", path: "/api/agent-platform/skills/res_skill/package/download?redirect=false", token: expired, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED", reason: "expired"},
+		{name: "skill download URL rejects an anonymous request", path: "/api/agent-platform/skills/res_skill/package/download?redirect=false", status: http.StatusUnauthorized, code: "AUTH_UNAUTHORIZED"},
 		{name: "client release scope", path: "/api/aionui/client-packages", token: clientRead, status: http.StatusOK},
 		{name: "agent scope cannot read client releases", path: "/api/aionui/client-packages", token: agentRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "read scope cannot upload client releases", method: http.MethodPost, path: "/api/aionui/client-packages", token: clientRead, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
@@ -528,12 +534,17 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 				method = http.MethodGet
 			}
 			request := httptest.NewRequest(method, test.path, nil)
-			request.Header.Set("Authorization", "Bearer "+test.token)
+			if test.token != "" {
+				request.Header.Set("Authorization", "Bearer "+test.token)
+			}
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			assert.Equal(t, test.status, response.Code, response.Body.String())
 			if test.code != "" {
 				assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
+			}
+			if test.token == "" {
+				return
 			}
 			var audit model.AuditLog
 			require.NoError(t, model.LOG_DB.Where("category = ?", model.AuditCategoryAccessToken).Order("id desc").First(&audit).Error)

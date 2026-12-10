@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import axios from 'axios'
 
 import { api } from '@/lib/api'
+import { createServerError } from '@/lib/server-error-message'
 
 export type AgentPlatformResourceType = 'mcp' | 'skill' | 'knowledge' | 'agent'
 export type AgentPlatformAgentCliType = 'opencode' | 'codex'
@@ -557,6 +558,19 @@ export async function getAgentPlatformPublishDefaults(resourceId: string) {
   return res.data
 }
 
-export function getAgentPlatformSkillPackageDownloadUrl(resourceId: string) {
-  return `${RESOURCE_ENDPOINTS.skill.endpoint}/${encodeURIComponent(resourceId)}/package/download`
+export async function getAgentPlatformSkillPackageDownloadUrl(
+  resourceId: string
+): Promise<string> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: { url?: string }
+  }>(
+    `${RESOURCE_ENDPOINTS.skill.endpoint}/${encodeURIComponent(resourceId)}/package/download`,
+    { params: { redirect: false } }
+  )
+  if (!res.data.success || !res.data.data?.url) {
+    throw createServerError(res.data)
+  }
+  return res.data.data.url
 }

@@ -135,9 +135,14 @@ func UploadSkillPackage(c *gin.Context) {
 }
 
 func DownloadSkillPackage(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	url, err := skillService().PackageDownloadURL(c.Param("id"))
 	if err != nil {
 		writeResourceError(c, err)
+		return
+	}
+	if c.Query("redirect") == "false" {
+		common.ApiSuccess(c, gin.H{"url": url})
 		return
 	}
 	c.Redirect(302, url)

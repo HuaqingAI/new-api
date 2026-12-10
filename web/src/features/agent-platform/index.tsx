@@ -1289,6 +1289,18 @@ function ResourceDetailSheet(props: {
   const isDisabled = item?.status.trim().toLowerCase() === 'disabled'
   const detailFailed =
     props.detailResponse != null && props.detailResponse.success === false
+  const downloadMutation = useMutation({
+    mutationFn: (resource: AgentPlatformDetailItem) =>
+      getAgentPlatformSkillPackageDownloadUrl(resource.resource_id),
+    onSuccess: (url, resource) => {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = resource.file_name || `${resource.resource_id}.zip`
+      document.body.append(link)
+      link.click()
+      link.remove()
+    },
+  })
   const [selectedVersion, setSelectedVersion] = useState('')
   const versionsQuery = useQuery({
     queryKey: ['agent-platform', item?.resource_id, 'versions'],
@@ -1402,17 +1414,12 @@ function ResourceDetailSheet(props: {
                   <Button
                     size='sm'
                     variant='outline'
-                    render={
-                      <a
-                        href={getAgentPlatformSkillPackageDownloadUrl(
-                          item.resource_id
-                        )}
-                      >
-                        <Download className='size-4' />
-                        {t('Download package')}
-                      </a>
-                    }
-                  />
+                    disabled={downloadMutation.isPending}
+                    onClick={() => downloadMutation.mutate(item)}
+                  >
+                    <Download className='size-4' />
+                    {t('Download package')}
+                  </Button>
                 ) : null}
                 <Button
                   size='sm'

@@ -196,8 +196,8 @@ describe('Employee quota request wallet entry', () => {
       )
 
       for (const expected of [
-        '需要更多额度？',
-        '从钱包申请额度',
+        '部门预算额度申请',
+        '提交前请选择部门和预算池。',
         '目标部门',
         '目标预算池',
         '已选申请范围',
@@ -211,6 +211,13 @@ describe('Employee quota request wallet entry', () => {
       }
       assert.doesNotMatch(html, /Target Budget Pool/)
       assert.doesNotMatch(html, /Submit quota request/)
+      assert.doesNotMatch(html, /需要更多额度？/)
+      assert.doesNotMatch(html, /从钱包申请额度/)
+      assert.doesNotMatch(
+        html,
+        /无需打开企业治理工作台，即可从钱包发起额度申请。/
+      )
+      assert.doesNotMatch(html, /提交前请选择一个有效部门及其可用预算池。/)
     } finally {
       await i18n.changeLanguage(previousLanguage)
     }
@@ -226,9 +233,8 @@ describe('Employee quota request wallet entry', () => {
     )
 
     for (const expected of [
-      'Need more quota?',
-      'Apply for quota from your wallet',
-      'Choose an active department and one of its available budget pools before submitting.',
+      'Department budget quota request',
+      'Choose a department and budget pool before submitting.',
       'Target Department',
       'Target Budget Pool',
       'Selected request scope',
@@ -242,6 +248,12 @@ describe('Employee quota request wallet entry', () => {
     }
 
     assert.doesNotMatch(html, /Enterprise Organization/)
+    assert.doesNotMatch(html, /Need more quota\?/)
+    assert.doesNotMatch(html, /Apply for quota from your wallet/)
+    assert.doesNotMatch(
+      html,
+      /Choose an active department and one of its available budget pools before submitting\./
+    )
   })
 
   test('renders wallet quota request amounts as a fixed monetary input', () => {

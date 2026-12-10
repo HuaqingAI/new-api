@@ -303,24 +303,12 @@ export function EmployeeQuotaRequestCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t('Need more quota?')}</CardTitle>
+        <CardTitle>{t('Department budget quota request')}</CardTitle>
         <CardDescription>
-          {t(
-            'Apply for quota from your wallet without opening the enterprise governance workspace.'
-          )}
+          {t('Choose a department and budget pool before submitting.')}
         </CardDescription>
       </CardHeader>
       <CardContent className='space-y-4'>
-        <div className='rounded-lg border p-3'>
-          <div className='text-sm font-medium'>
-            {t('Apply for quota from your wallet')}
-          </div>
-          <div className='text-muted-foreground mt-1 text-xs'>
-            {t(
-              'Choose an active department and one of its available budget pools before submitting.'
-            )}
-          </div>
-        </div>
         {!user ? (
           <Empty className='min-h-[140px] border'>
             <EmptyHeader>

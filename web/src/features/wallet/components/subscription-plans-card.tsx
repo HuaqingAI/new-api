@@ -294,7 +294,7 @@ export function SubscriptionPlansCard() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [subscriptionFilter, setSubscriptionFilter] =
-    useState<SubscriptionDisplayFilter>('all')
+    useState<SubscriptionDisplayFilter>('available')
 
   const fetchPlans = useCallback(async () => {
     try {

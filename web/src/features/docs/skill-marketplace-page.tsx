@@ -68,6 +68,30 @@ export function SkillMarketplacePage() {
             <ArrowRight aria-hidden='true' data-icon='inline-end' />
           </Button>
         </section>
+        <section
+          aria-labelledby='hose-use-entry'
+          className='bg-card mt-5 flex flex-col gap-5 rounded-xl border p-5 md:flex-row md:items-center md:justify-between md:p-6'
+        >
+          <div>
+            <h2 id='hose-use-entry' className='text-xl font-bold'>
+              {t('Hose Expense Management Skill')}
+            </h2>
+            <p className='text-muted-foreground mt-3 text-sm leading-7'>
+              {t(
+                'Copy a prompt to let Codex download and install hose-use for document search, submission and approvals, covering all Hose expense management requests.'
+              )}
+            </p>
+          </div>
+          <Button
+            role='link'
+            variant='outline'
+            className='h-11 shrink-0'
+            render={<Link to='/docs/hose-use' />}
+          >
+            {t('View usage guide')}
+            <ArrowRight aria-hidden='true' data-icon='inline-end' />
+          </Button>
+        </section>
       </main>
     </div>
   )

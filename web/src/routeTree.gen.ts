@@ -31,6 +31,7 @@ import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as DocsGenerateImageRouteImport } from './routes/docs/generate-image'
+import { Route as DocsHoseUseRouteImport } from './routes/docs/hose-use'
 import { Route as DocsSkillsRouteImport } from './routes/docs/skills'
 import { Route as DownloadsIndexRouteImport } from './routes/downloads/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
@@ -201,6 +202,11 @@ const DocsIndexRoute = DocsIndexRouteImport.update({
 const DocsGenerateImageRoute = DocsGenerateImageRouteImport.update({
   id: '/docs/generate-image',
   path: '/docs/generate-image',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsHoseUseRoute = DocsHoseUseRouteImport.update({
+  id: '/docs/hose-use',
+  path: '/docs/hose-use',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsSkillsRoute = DocsSkillsRouteImport.update({
@@ -584,6 +590,7 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/hose-use': typeof DocsHoseUseRoute
   '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
@@ -667,6 +674,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/hose-use': typeof DocsHoseUseRoute
   '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
@@ -754,6 +762,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/docs/generate-image': typeof DocsGenerateImageRoute
+  '/docs/hose-use': typeof DocsHoseUseRoute
   '/docs/skills': typeof DocsSkillsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
@@ -840,6 +849,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/docs/generate-image'
+    | '/docs/hose-use'
     | '/docs/skills'
     | '/oauth/$provider'
     | '/about/'
@@ -923,6 +933,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/docs/generate-image'
+    | '/docs/hose-use'
     | '/docs/skills'
     | '/oauth/$provider'
     | '/about'
@@ -1009,6 +1020,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/chat2link'
     | '/docs/generate-image'
+    | '/docs/hose-use'
     | '/docs/skills'
     | '/oauth/$provider'
     | '/about/'
@@ -1087,6 +1099,7 @@ export interface RootRouteChildren {
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
   DocsGenerateImageRoute: typeof DocsGenerateImageRoute
+  DocsHoseUseRoute: typeof DocsHoseUseRoute
   DocsSkillsRoute: typeof DocsSkillsRoute
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
@@ -1253,6 +1266,13 @@ declare module '@tanstack/react-router' {
       path: '/docs/generate-image'
       fullPath: '/docs/generate-image'
       preLoaderRoute: typeof DocsGenerateImageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/hose-use': {
+      id: '/docs/hose-use'
+      path: '/docs/hose-use'
+      fullPath: '/docs/hose-use'
+      preLoaderRoute: typeof DocsHoseUseRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs/skills': {
@@ -1895,6 +1915,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors500Route: errors500Route,
   errors503Route: errors503Route,
   DocsGenerateImageRoute: DocsGenerateImageRoute,
+  DocsHoseUseRoute: DocsHoseUseRoute,
   DocsSkillsRoute: DocsSkillsRoute,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,

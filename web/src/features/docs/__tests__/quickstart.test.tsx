@@ -32,6 +32,7 @@ import { describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n/config'
 
 import { DocsGuide } from '..'
+import { HoseUseDocsPage } from '../hose-use-page'
 import { SkillMarketplacePage } from '../skill-marketplace-page'
 import { DocsTutorialPage } from '../tutorial-page'
 import { TUTORIAL_DOCS } from '../tutorials'
@@ -99,8 +100,13 @@ async function renderDocsRoutes(initialEntry = '/docs') {
     path: '/docs/generate-image',
     component: () => <h1>Image generation guide destination</h1>,
   })
+  const hoseGuide = createRoute({
+    getParentRoute: () => root,
+    path: '/docs/hose-use',
+    component: HoseUseDocsPage,
+  })
   const router = createRouter({
-    routeTree: root.addChildren([docs, skills, imageGuide]),
+    routeTree: root.addChildren([docs, skills, imageGuide, hoseGuide]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   })
   await router.load()
@@ -189,7 +195,10 @@ describe('DocsGuide', () => {
   it('opens the existing image generation guide from a directly loaded skill marketplace', async () => {
     const user = userEvent.setup()
     await renderDocsRoutes('/docs/skills')
-    const guide = screen.getByRole('link', {
+    const imageEntry = screen.getByRole('region', {
+      name: i18n.t('HTH Image Generation Skill'),
+    })
+    const guide = within(imageEntry).getByRole('link', {
       name: i18n.t('View usage guide'),
     })
 
@@ -200,6 +209,42 @@ describe('DocsGuide', () => {
     expect(
       await screen.findByRole('heading', {
         name: 'Image generation guide destination',
+      })
+    ).toBeVisible()
+  })
+
+  it('opens the Hose guide from its marketplace card and returns to both Skill entries', async () => {
+    const user = userEvent.setup()
+    await renderDocsRoutes('/docs/skills')
+    const hoseEntry = screen.getByRole('region', {
+      name: i18n.t('Hose Expense Management Skill'),
+    })
+    const guide = within(hoseEntry).getByRole('link', {
+      name: i18n.t('View usage guide'),
+    })
+
+    expect(guide).toHaveAttribute('href', '/docs/hose-use')
+    await user.click(guide)
+
+    expect(
+      await screen.findByRole('region', { name: i18n.t('Installation prompt') })
+    ).toBeVisible()
+    await user.click(
+      screen.getByRole('link', { name: i18n.t('Back to Skill Marketplace') })
+    )
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: i18n.t('Skill Marketplace'),
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('region', { name: i18n.t('HTH Image Generation Skill') })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('region', {
+        name: i18n.t('Hose Expense Management Skill'),
       })
     ).toBeVisible()
   })

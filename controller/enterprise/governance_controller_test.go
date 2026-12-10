@@ -45,7 +45,7 @@ func setupGovernanceIdentityTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &entmodel.AdminAction{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &entmodel.AdminAction{}, &entmodel.Department{}, &entmodel.DepartmentBudget{}, &entmodel.AlertRule{}))
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	previousDB := model.DB
@@ -226,8 +226,126 @@ func TestGovernanceTimelineAPIKeepsIdentityEnrichmentWithinVisiblePage(t *testin
 	assert.Equal(t, "Actor Admin", result.Items[0].ActorDisplayName)
 	assert.Equal(t, "bob", result.Items[0].Target.Username)
 	assert.Equal(t, "Bob", result.Items[0].Target.DisplayName)
+	assert.Equal(t, "Engineering", result.Items[0].Target.DepartmentName)
 	assert.NotContains(t, string(response.Data), "hidden-user")
 	assert.NotContains(t, string(response.Data), "Hidden User")
+}
+
+func TestGovernanceTimelineAPIReturnsNamedObjectTargets(t *testing.T) {
+	router, db := setupGovernanceIdentityTest(t)
+	require.NoError(t, db.Create(&[]entmodel.Department{
+		{Id: 16, Name: "AI Native"},
+		{Id: 17, Name: "Platform"},
+		{Id: 77, TenantId: 7, Name: "Other tenant department"},
+	}).Error)
+	require.NoError(t, db.Create(&[]entmodel.DepartmentBudget{
+		{Id: 91, DepartmentId: 16, Name: "Native budget"},
+		{Id: 92, ScopeType: entmodel.DepartmentBudgetScopePublic, Name: "Shared budget"},
+		{Id: 93, DepartmentId: 16},
+		{Id: 97, TenantId: 7, DepartmentId: 77, Name: "Other tenant budget"},
+	}).Error)
+	require.NoError(t, db.Create(&[]entmodel.AlertRule{
+		{Id: 94, Name: "Cost guard"},
+		{Id: 98, TenantId: 7, Name: "Other tenant rule"},
+	}).Error)
+	cases := []struct {
+		name           string
+		action         string
+		objectType     string
+		objectID       string
+		payload        string
+		targetType     string
+		objectName     string
+		departmentID   int
+		departmentName string
+	}{
+		{
+			name: "budget resize", action: entservice.AdminActionDepartmentBudgetResize,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "91", payload: `{"department_id":16,"budget_id":91}`,
+			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
+		},
+		{
+			name: "rejected creation targets department", action: entservice.AdminActionDepartmentBudgetReject,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "16", payload: `{"department_id":16}`,
+			targetType: "enterprise_department", objectName: "AI Native", departmentID: 16, departmentName: "AI Native",
+		},
+		{
+			name: "rejected resize keeps budget target", action: entservice.AdminActionDepartmentBudgetResizeReject,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "91", payload: `{"department_id":16,"budget_id":91}`,
+			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
+		},
+		{
+			name: "rejected delegation targets source budget", action: entservice.AdminActionBudgetDelegationReject,
+			objectType: entservice.AdminObjectBudgetDelegation, objectID: "91", payload: `{"source_department_id":16,"source_budget_id":91,"target_department_id":17,"target_budget_id":93}`,
+			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
+		},
+		{
+			name: "public budget uses current name", action: entservice.AdminActionPublicBudgetCreate,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "92", payload: `{"budget_id":92,"name":"Previous name"}`,
+			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Shared budget",
+		},
+		{
+			name: "unnamed budget", action: entservice.AdminActionDepartmentBudgetResume,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "93", payload: `{"department_id":16,"budget_id":93}`,
+			targetType: entservice.AdminObjectDepartmentBudget, departmentID: 16, departmentName: "AI Native",
+		},
+		{
+			name: "alert rule", action: entservice.AdminActionAlertRuleSave,
+			objectType: entservice.AdminObjectAlertRule, objectID: "94", payload: `{}`,
+			targetType: entservice.AdminObjectAlertRule, objectName: "Cost guard",
+		},
+		{
+			name: "deleted rule retains name snapshot", action: entservice.AdminActionAlertRuleDelete,
+			objectType: entservice.AdminObjectAlertRule, objectID: "95", payload: `{"name":"Deleted rule"}`,
+			targetType: entservice.AdminObjectAlertRule, objectName: "Deleted rule",
+		},
+		{
+			name: "other tenant department is not enriched", action: entservice.AdminActionDepartmentBudgetReject,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "77", payload: `{"department_id":77}`,
+			targetType: "enterprise_department", departmentID: 77,
+		},
+		{
+			name: "other tenant budget is not enriched", action: entservice.AdminActionPublicBudgetResize,
+			objectType: entservice.AdminObjectDepartmentBudget, objectID: "97", payload: `{"budget_id":97}`,
+			targetType: entservice.AdminObjectDepartmentBudget,
+		},
+		{
+			name: "other tenant rule is not enriched", action: entservice.AdminActionAlertRuleSave,
+			objectType: entservice.AdminObjectAlertRule, objectID: "98", payload: `{}`,
+			targetType: entservice.AdminObjectAlertRule,
+		},
+		{
+			name: "unrelated entity keeps type and id", action: entservice.AdminActionDingTalkSyncStart,
+			objectType: entservice.AdminObjectDingTalkSyncTask, objectID: "200", payload: `{}`,
+			targetType: entservice.AdminObjectDingTalkSyncTask,
+		},
+	}
+	for i, tc := range cases {
+		require.NoError(t, db.Create(&entmodel.AdminAction{
+			ActionId: i + 1, ActorId: 999, ActionType: tc.action, ObjectType: tc.objectType,
+			ObjectId: tc.objectID, Payload: tc.payload, CreatedAt: 1717117200 + int64(i),
+		}).Error)
+	}
+	recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type=admin_action&page=1&page_size=20", nil)
+	response := decodeEnterpriseAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	result := decodeEnterpriseData[dtoenterprise.GovernanceTimelineResponse](t, response)
+	require.Len(t, result.Items, len(cases))
+	targets := make(map[int]dtoenterprise.GovernanceTimelineTarget, len(result.Items))
+	for _, item := range result.Items {
+		targets[item.SourceId] = item.Target
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := targets[i+1]
+			assert.Equal(t, tc.targetType, target.ObjectType)
+			assert.Equal(t, tc.objectID, target.ObjectId)
+			assert.Equal(t, tc.objectName, target.ObjectName)
+			assert.Equal(t, tc.departmentID, target.DepartmentId)
+			assert.Equal(t, tc.departmentName, target.DepartmentName)
+		})
+	}
+	assert.Contains(t, string(response.Data), `"object_name":"Native budget"`)
 }
 
 func TestGovernanceNotificationListAndResendAPI(t *testing.T) {

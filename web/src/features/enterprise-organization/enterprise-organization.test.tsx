@@ -369,7 +369,7 @@ describe('Enterprise organization department tree workflow', () => {
     assert.doesNotMatch(collapsedHtml, /Platform/)
     assert.match(collapsedHtml, /aria-label="Collapse department"/)
     assert.match(collapsedHtml, /aria-label="Expand department"/)
-    assert.match(collapsedHtml, /bg-muted\/50/)
+    assert.match(collapsedHtml, /bg-primary\/15/)
 
     const expandedHtml = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}>
@@ -385,7 +385,7 @@ describe('Enterprise organization department tree workflow', () => {
 
     assert.match(expandedHtml, /Platform/)
     assert.match(expandedHtml, /Parent ID 2/)
-    assert.match(expandedHtml, /bg-muted\/50/)
+    assert.match(expandedHtml, /bg-primary\/15/)
   })
 
   test('renders department tree bulk expand and collapse actions', () => {
@@ -1326,7 +1326,7 @@ describe('Enterprise organization department tree workflow', () => {
     ])
   })
 
-  test('renders governance timeline trace, delivery failure reason, and resend action', () => {
+  test('renders governance timeline traces with collapsed notification summaries', () => {
     const knownActions = [
       ['enterprise.organization.membership.replace', 'Membership replaced'],
       ['enterprise.organization.membership.add', 'Membership added'],
@@ -1456,8 +1456,7 @@ describe('Enterprise organization department tree workflow', () => {
       'governance:2',
       'Owner Alice',
       'Final failed',
-      'webhook request failed',
-      'Resend',
+      'Notifications: 1',
       '80 quota',
       'Approx. $0.0002',
       ...knownActions.map(([, label]) => label),
@@ -1465,6 +1464,9 @@ describe('Enterprise organization department tree workflow', () => {
       assert.match(html, new RegExp(escapeRegExp(expected)))
     }
     assert.doesNotMatch(html, /enterprise\.organization\./)
+    assert.doesNotMatch(html, /webhook request failed/)
+    assert.doesNotMatch(html, />Resend</)
+    assert.match(html, /aria-expanded="false"/)
   })
 
   test('renders governance notification action summary for delivery-only rows', () => {
@@ -1530,9 +1532,12 @@ describe('Enterprise organization department tree workflow', () => {
     assert.match(html, />Alice</)
     assert.match(html, />alice · #2001</)
     assert.match(html, /Fulfilled/)
-    assert.match(html, /Not configured/)
-    assert.match(html, /governance notification channel is not configured/)
-    assert.match(html, /Attempt 0\/4/)
+    assert.match(html, /Not sent/)
+    assert.doesNotMatch(
+      html,
+      /governance notification channel is not configured/
+    )
+    assert.doesNotMatch(html, /Attempt 0\/4/)
     assert.doesNotMatch(html, /Final failed/)
     assert.doesNotMatch(html, /Resend/)
   })
@@ -1584,10 +1589,9 @@ describe('Enterprise organization department tree workflow', () => {
       for (const expected of [
         '治理时间线与通知投递',
         '动作',
-        '通知状态',
+        '通知投递',
         '额度申请已批准',
         '最终失败',
-        '重新发送',
         '未知治理动作',
         '未知投递状态',
         'quota_request:42',
@@ -1595,6 +1599,8 @@ describe('Enterprise organization department tree workflow', () => {
       ]) {
         assert.match(html, new RegExp(escapeRegExp(expected)))
       }
+      assert.doesNotMatch(html, /webhook request failed/)
+      assert.doesNotMatch(html, />重新发送</)
       assert.doesNotMatch(
         html,
         /enterprise\.organization\.future_action\.full\.internal\.key/
@@ -1609,7 +1615,18 @@ describe('Enterprise organization department tree workflow', () => {
     const requiredKeys = [
       'Governance Timeline and Notification Delivery',
       'Action',
-      'Notification Status',
+      'Processing Result',
+      'Notification Delivery',
+      'Recorded',
+      'Budget Pool',
+      'Department: {{department}}',
+      'Notifications: {{count}}',
+      '{{status}}: {{count}}',
+      'Not sent',
+      'DingTalk notifications are not configured; not sent',
+      'Configure DingTalk notifications',
+      'Configuration applies to future notifications. These records will not be sent automatically.',
+      'Diagnostic details',
       'Final failed',
       'Not configured',
       'Resend',

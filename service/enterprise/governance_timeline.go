@@ -46,6 +46,7 @@ type GovernanceTimelineTarget struct {
 	DisplayName    string `json:"display_name"`
 	ObjectType     string `json:"object_type"`
 	ObjectId       string `json:"object_id"`
+	ObjectName     string `json:"object_name"`
 }
 
 type GovernanceTimelineItem struct {
@@ -149,6 +150,9 @@ func (s *GovernanceTimelineService) List(query GovernanceTimelineQuery) (Governa
 		items = items[start:end]
 	}
 	userIDs := make(map[int]struct{})
+	departmentIDs := make(map[int]struct{})
+	budgetIDs := make(map[int]struct{})
+	ruleIDs := make(map[int]struct{})
 	for _, item := range items {
 		if item.ActorId > 0 {
 			userIDs[item.ActorId] = struct{}{}
@@ -156,10 +160,53 @@ func (s *GovernanceTimelineService) List(query GovernanceTimelineQuery) (Governa
 		if item.Target.UserId > 0 {
 			userIDs[item.Target.UserId] = struct{}{}
 		}
+		if item.Target.DepartmentId > 0 {
+			departmentIDs[item.Target.DepartmentId] = struct{}{}
+		}
+		objectID, err := strconv.Atoi(item.Target.ObjectId)
+		if err != nil || objectID <= 0 {
+			continue
+		}
+		switch item.Target.ObjectType {
+		case AdminObjectDepartmentBudget:
+			budgetIDs[objectID] = struct{}{}
+		case AdminObjectAlertRule:
+			ruleIDs[objectID] = struct{}{}
+		}
 	}
 	identities, err := loadCurrentUserIdentities(s.db, mapKeysInt(userIDs))
 	if err != nil {
 		return GovernanceTimelineResult{}, err
+	}
+	departmentNames := make(map[int]string, len(departmentIDs))
+	if len(departmentIDs) > 0 {
+		var departments []entmodel.Department
+		if err := s.db.Select("id", "name").Where("tenant_id = ? AND id IN ?", query.TenantId, mapKeysInt(departmentIDs)).Find(&departments).Error; err != nil {
+			return GovernanceTimelineResult{}, err
+		}
+		for _, department := range departments {
+			departmentNames[department.Id] = department.Name
+		}
+	}
+	budgetNames := make(map[int]string, len(budgetIDs))
+	if len(budgetIDs) > 0 {
+		var budgets []entmodel.DepartmentBudget
+		if err := s.db.Select("id", "name").Where("tenant_id = ? AND id IN ?", query.TenantId, mapKeysInt(budgetIDs)).Find(&budgets).Error; err != nil {
+			return GovernanceTimelineResult{}, err
+		}
+		for _, budget := range budgets {
+			budgetNames[budget.Id] = budget.Name
+		}
+	}
+	ruleNames := make(map[int]string, len(ruleIDs))
+	if len(ruleIDs) > 0 {
+		var rules []entmodel.AlertRule
+		if err := s.db.Select("id", "name").Where("tenant_id = ? AND id IN ?", query.TenantId, mapKeysInt(ruleIDs)).Find(&rules).Error; err != nil {
+			return GovernanceTimelineResult{}, err
+		}
+		for _, rule := range rules {
+			ruleNames[rule.Id] = rule.Name
+		}
 	}
 	for i := range items {
 		if identity, ok := identities[items[i].ActorId]; ok {
@@ -169,6 +216,22 @@ func (s *GovernanceTimelineService) List(query GovernanceTimelineQuery) (Governa
 		if identity, ok := identities[items[i].Target.UserId]; ok {
 			items[i].Target.Username = identity.Username
 			items[i].Target.DisplayName = identity.DisplayName
+		}
+		if name, ok := departmentNames[items[i].Target.DepartmentId]; ok {
+			items[i].Target.DepartmentName = name
+		}
+		objectID, _ := strconv.Atoi(items[i].Target.ObjectId)
+		switch items[i].Target.ObjectType {
+		case "enterprise_department":
+			items[i].Target.ObjectName = items[i].Target.DepartmentName
+		case AdminObjectDepartmentBudget:
+			if name, ok := budgetNames[objectID]; ok {
+				items[i].Target.ObjectName = name
+			}
+		case AdminObjectAlertRule:
+			if name, ok := ruleNames[objectID]; ok {
+				items[i].Target.ObjectName = name
+			}
 		}
 	}
 	return GovernanceTimelineResult{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
@@ -550,6 +613,21 @@ func targetFromAdminAction(action entmodel.AdminAction) GovernanceTimelineTarget
 	if payload != nil {
 		target.DepartmentId = intFromMap(payload, "department_id", "source_department_id", "target_department_id")
 		target.UserId = intFromMap(payload, "user_id", "requester_user_id", "target_user_id")
+		if action.ObjectType == AdminObjectDepartmentBudget || action.ObjectType == AdminObjectAlertRule {
+			target.ObjectName = stringFromMap(payload, "name")
+		}
+	}
+	switch action.ActionType {
+	case AdminActionDepartmentBudgetReject:
+		target.ObjectType = "enterprise_department"
+		if target.DepartmentId > 0 {
+			target.ObjectId = strconv.Itoa(target.DepartmentId)
+		}
+	case AdminActionBudgetDelegationReject:
+		target.ObjectType = AdminObjectDepartmentBudget
+		if budgetID := intFromMap(payload, "source_budget_id"); budgetID > 0 {
+			target.ObjectId = strconv.Itoa(budgetID)
+		}
 	}
 	return target
 }

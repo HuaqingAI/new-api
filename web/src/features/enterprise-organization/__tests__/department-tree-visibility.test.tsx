@@ -24,8 +24,10 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import userEvent from '@testing-library/user-event'
+import { useState, type ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -79,11 +81,128 @@ function setupDepartmentTree(nodes: DepartmentTreeNode[]) {
   return { ...renderHook(() => useDepartmentTree(), { wrapper }), get }
 }
 
+function SelectableDepartmentTree(props: {
+  onSelect?: (departmentId: number) => void
+}) {
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState(3)
+  const [expandedIds, setExpandedIds] = useState([1, 2])
+  return (
+    <DepartmentTree
+      nodes={[
+        department(1, 'Company', [
+          department(2, 'Engineering', [department(3, 'Platform')]),
+          department(4, 'Design'),
+        ]),
+      ]}
+      expandedIds={expandedIds}
+      selectedDepartmentId={selectedDepartmentId}
+      onSelectDepartment={(departmentId) => {
+        setSelectedDepartmentId(departmentId)
+        props.onSelect?.(departmentId)
+      }}
+      onToggleExpand={(departmentId) =>
+        setExpandedIds((current) =>
+          current.includes(departmentId)
+            ? current.filter((id) => id !== departmentId)
+            : [...current, departmentId]
+        )
+      }
+    />
+  )
+}
+
 afterEach(() => {
   cleanup()
   for (const client of clients) client.clear()
   clients.length = 0
   vi.restoreAllMocks()
+})
+
+it('highlights a selected nested department with theme backgrounds, a persistent hover color and leading marker', () => {
+  render(<SelectableDepartmentTree />)
+  const selected = screen.getByRole('treeitem', { selected: true })
+  const other = screen.getByRole('treeitem', { name: /Engineering/ })
+  const selectedButton = within(selected).getByRole('button', {
+    name: /Platform/,
+  })
+  const marker = selectedButton.querySelector('svg[aria-hidden="true"]')
+
+  expect(selected).toHaveAttribute('aria-level', '3')
+  expect(selected).toHaveClass(
+    'bg-primary/15',
+    'hover:bg-primary/20',
+    'dark:bg-primary/25',
+    'dark:hover:bg-primary/30',
+    'shadow-[inset_4px_0_0_var(--primary)]'
+  )
+  expect(other).not.toHaveClass('bg-primary/15')
+  expect(selectedButton).toHaveAttribute('aria-pressed', 'true')
+  expect(marker).toHaveClass('size-4', 'shrink-0', 'opacity-100')
+})
+
+it('moves the selected marker without changing its reserved size or collapsing the selected branch', async () => {
+  const user = userEvent.setup()
+  const onSelect = vi.fn()
+  render(<SelectableDepartmentTree onSelect={onSelect} />)
+  const previousRow = screen.getByRole('treeitem', { name: /Platform/ })
+  const nextRow = screen.getByRole('treeitem', { name: /Engineering/ })
+  const previousButton = within(previousRow).getByRole('button', {
+    name: /Platform/,
+  })
+  const nextButton = within(nextRow).getByRole('button', {
+    name: /Engineering/,
+  })
+  const previousMarker = previousButton.querySelector('svg[aria-hidden="true"]')
+  const nextMarker = nextButton.querySelector('svg[aria-hidden="true"]')
+
+  expect(nextMarker).toHaveClass('size-4', 'shrink-0', 'opacity-0')
+  await user.click(nextButton)
+
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(2)
+  expect(nextRow).toHaveAttribute('aria-selected', 'true')
+  expect(previousRow).toHaveAttribute('aria-selected', 'false')
+  expect(previousRow).not.toHaveClass('bg-primary/15')
+  expect(nextRow).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Platform', { exact: true })).toBeVisible()
+  expect(nextMarker).toHaveClass('size-4', 'shrink-0', 'opacity-100')
+  expect(previousMarker).toHaveClass('size-4', 'shrink-0', 'opacity-0')
+})
+
+it('keeps expansion and selection as separate keyboard actions with the selected state intact', async () => {
+  const user = userEvent.setup()
+  const onSelect = vi.fn()
+  render(<SelectableDepartmentTree onSelect={onSelect} />)
+  const row = screen.getByRole('treeitem', { name: /Engineering/ })
+  await user.click(
+    within(row).getByRole('button', { name: 'Collapse department' })
+  )
+
+  expect(row).toHaveAttribute('aria-expanded', 'false')
+  expect(
+    screen.queryByText('Platform', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(onSelect).not.toHaveBeenCalled()
+
+  await user.keyboard('{Enter}')
+  expect(row).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Platform', { exact: true })).toBeVisible()
+  await user.tab()
+  expect(within(row).getByRole('button', { name: /Engineering/ })).toHaveFocus()
+  await user.keyboard(' ')
+
+  expect(row).toHaveAttribute('aria-selected', 'true')
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(2)
+  await user.tab({ shift: true })
+  await user.keyboard('{Enter}')
+
+  expect(row).toHaveAttribute('aria-expanded', 'false')
+  expect(row).toHaveAttribute('aria-selected', 'true')
+  expect(onSelect).toHaveBeenCalledTimes(1)
+  await user.keyboard(' ')
+
+  expect(row).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Platform', { exact: true })).toBeVisible()
+  expect(onSelect).toHaveBeenCalledTimes(1)
 })
 
 it('hides disabled roots and deep branches, including enabled descendants of disabled parents', async () => {

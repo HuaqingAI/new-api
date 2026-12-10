@@ -316,6 +316,7 @@ export type GovernanceTimelineTarget = {
   display_name: string
   object_type: string
   object_id: string
+  object_name?: string
 }
 
 export type GovernanceTimelineItem = {

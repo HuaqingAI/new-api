@@ -70,6 +70,7 @@ func mapGovernanceTimelineItem(item entservice.GovernanceTimelineItem) dtoenterp
 			DisplayName:    item.Target.DisplayName,
 			ObjectType:     item.Target.ObjectType,
 			ObjectId:       item.Target.ObjectId,
+			ObjectName:     item.Target.ObjectName,
 		},
 		QuotaDelta:    item.QuotaDelta,
 		BeforeQuota:   item.BeforeQuota,

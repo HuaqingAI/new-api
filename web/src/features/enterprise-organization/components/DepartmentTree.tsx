@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
   History,
@@ -109,8 +110,10 @@ function DepartmentTreeRow({
         aria-selected={isSelected}
         aria-expanded={hasChildren ? isExpanded : undefined}
         className={cn(
-          'grid grid-cols-[minmax(260px,1.5fr)_120px_130px_160px_120px] gap-3 px-4 py-3 text-sm',
-          isSelected ? 'bg-muted/50' : undefined
+          'grid grid-cols-[minmax(260px,1.5fr)_120px_130px_160px_120px] gap-3 px-4 py-3 text-sm transition-colors',
+          isSelected
+            ? 'bg-primary/15 shadow-[inset_4px_0_0_var(--primary)] hover:bg-primary/20 dark:bg-primary/25 dark:hover:bg-primary/30'
+            : 'hover:bg-muted/50'
         )}
       >
         <div className='flex min-w-0 items-center gap-2'>
@@ -139,32 +142,43 @@ function DepartmentTreeRow({
               <Minus className='text-muted-foreground/60 size-4' />
             )}
           </div>
-          <button
+          <Button
             type='button'
+            variant='ghost'
             className={cn(
-              'min-w-0 text-left',
+              'h-auto min-w-0 flex-1 shrink justify-start gap-2 p-0 text-left whitespace-normal hover:bg-transparent dark:hover:bg-transparent',
               onSelectDepartment ? 'cursor-pointer' : undefined
             )}
+            aria-pressed={isSelected}
             onClick={() => onSelectDepartment?.(node.id)}
           >
-            <div className='truncate font-medium'>{node.name}</div>
-            <div className='text-muted-foreground mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
-              <span>{t('ID {{id}}', { id: node.id })}</span>
-              {node.parent_id == null ? (
-                <span>{t('Root department')}</span>
-              ) : (
-                <span>{t('Parent ID {{id}}', { id: node.parent_id })}</span>
+            <Check
+              aria-hidden='true'
+              className={cn(
+                'text-foreground size-4 shrink-0',
+                isSelected ? 'opacity-100' : 'opacity-0'
               )}
-              {node.name_history.length > 0 ? (
-                <span className='inline-flex items-center gap-1'>
-                  <History className='size-3' />
-                  {t('{{count}} historical name(s)', {
-                    count: node.name_history.length,
-                  })}
-                </span>
-              ) : null}
-            </div>
-          </button>
+            />
+            <span className='min-w-0'>
+              <span className='block truncate font-medium'>{node.name}</span>
+              <span className='text-muted-foreground mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
+                <span>{t('ID {{id}}', { id: node.id })}</span>
+                {node.parent_id == null ? (
+                  <span>{t('Root department')}</span>
+                ) : (
+                  <span>{t('Parent ID {{id}}', { id: node.parent_id })}</span>
+                )}
+                {node.name_history.length > 0 ? (
+                  <span className='inline-flex items-center gap-1'>
+                    <History className='size-3' />
+                    {t('{{count}} historical name(s)', {
+                      count: node.name_history.length,
+                    })}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+          </Button>
         </div>
         <div className='flex items-center'>
           <DepartmentStatusBadge status={node.status} />

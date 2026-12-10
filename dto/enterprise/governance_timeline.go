@@ -22,6 +22,7 @@ type GovernanceTimelineTarget struct {
 	DisplayName    string `json:"display_name"`
 	ObjectType     string `json:"object_type"`
 	ObjectId       string `json:"object_id"`
+	ObjectName     string `json:"object_name"`
 }
 
 type GovernanceTimelineItem struct {

@@ -31,7 +31,6 @@ import {
   Landmark,
   PauseCircle,
   PlayCircle,
-  Send,
   ShieldCheck,
   RefreshCw,
   RotateCcw,
@@ -170,6 +169,8 @@ import {
 import { DepartmentTree } from './components/DepartmentTree'
 import { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkActions'
 import { EnterpriseUserDisplay } from './components/EnterpriseUserDisplay'
+import { GovernanceNotificationSummary } from './components/GovernanceNotificationSummary'
+import { GovernanceTargetDisplay } from './components/GovernanceTargetDisplay'
 import { useDepartmentTree } from './hooks/use-department-tree'
 import {
   createRenameUsernameSchema,
@@ -181,6 +182,7 @@ import {
   __testRenderApiMessage,
   __testRenderUsernameMutationMessage,
 } from './lib/form-schemas'
+import { governanceActionLabel } from './lib/governance-display'
 import {
   findDepartmentNode,
   getCollapsedDepartmentIds,
@@ -5427,8 +5429,8 @@ export function GovernanceActivityCard({
                 <TableHead>{t('Actor')}</TableHead>
                 <TableHead>{t('Target')}</TableHead>
                 <TableHead>{t('Quota Change')}</TableHead>
-                <TableHead>{t('Status')}</TableHead>
-                <TableHead>{t('Notification Status')}</TableHead>
+                <TableHead>{t('Processing Result')}</TableHead>
+                <TableHead>{t('Notification Delivery')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -5456,17 +5458,21 @@ export function GovernanceActivityCard({
                         userId={item.actor_id || null}
                       />
                     </TableCell>
-                    <TableCell>{renderGovernanceTarget(item, t)}</TableCell>
+                    <TableCell>
+                      <GovernanceTargetDisplay target={item.target} />
+                    </TableCell>
                     <TableCell>
                       <QuotaAmountDisplay quota={item.quota_delta} />
                     </TableCell>
                     <TableCell>
                       <Badge variant='secondary'>
-                        {enterpriseBudgetStatusLabel(item.status, t)}
+                        {item.status === 'recorded'
+                          ? t('Recorded')
+                          : enterpriseBudgetStatusLabel(item.status, t)}
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <GovernanceNotificationDeliveryList
+                      <GovernanceNotificationSummary
                         items={deliveries}
                         resendPendingId={resendPendingId}
                         onResend={onResend}
@@ -5481,7 +5487,7 @@ export function GovernanceActivityCard({
         {notificationItems.some(
           (item) => !timelineTraceIds.has(item.trace_id)
         ) ? (
-          <GovernanceNotificationDeliveryList
+          <GovernanceNotificationSummary
             items={notificationItems.filter(
               (item) => !timelineTraceIds.has(item.trace_id)
             )}
@@ -5492,198 +5498,6 @@ export function GovernanceActivityCard({
       </CardContent>
     </Card>
   )
-}
-
-function GovernanceNotificationDeliveryList({
-  items,
-  resendPendingId,
-  onResend,
-}: {
-  items: GovernanceNotificationItem[]
-  resendPendingId?: number | null
-  onResend?: (deliveryId: number) => void
-}) {
-  const { t } = useTranslation()
-
-  if (items.length === 0) {
-    return <span className='text-muted-foreground text-xs'>-</span>
-  }
-
-  return (
-    <div className='flex min-w-[220px] flex-col gap-2'>
-      {items.map((item) => (
-        <div key={item.id} className='rounded-md border p-2'>
-          <div className='mb-2 text-xs font-medium'>
-            {governanceActionLabel(item.action_type, t)}
-          </div>
-          <div className='flex items-center justify-between gap-2'>
-            <StatusBadge
-              label={governanceDeliveryStatusLabel(item.status, t)}
-              variant={governanceDeliveryStatusVariant(item.status)}
-              copyable={false}
-            />
-            {item.status === 'final_failed' ? (
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!onResend || resendPendingId === item.id}
-                onClick={() => onResend?.(item.id)}
-              >
-                <Send data-icon='inline-start' />
-                {t('Resend')}
-              </Button>
-            ) : null}
-          </div>
-          <div className='text-muted-foreground mt-1 text-xs'>
-            {t('Attempt {{count}}/{{max}}', {
-              count: item.attempt_count,
-              max: item.max_attempts,
-            })}
-          </div>
-          {item.error_reason ? (
-            <div
-              className={cn(
-                'mt-1 text-xs break-words',
-                item.status === 'failed' || item.status === 'final_failed'
-                  ? 'text-destructive'
-                  : 'text-muted-foreground'
-              )}
-            >
-              {item.error_reason}
-            </div>
-          ) : null}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function renderGovernanceTarget(
-  item: GovernanceTimelineItem,
-  t: (key: string, options?: Record<string, unknown>) => string
-) {
-  if (item.target.display_name || item.target.username || item.target.user_id) {
-    return (
-      <EnterpriseUserDisplay
-        displayName={item.target.display_name}
-        username={item.target.username}
-        userId={item.target.user_id || null}
-      />
-    )
-  }
-  if (item.target.department_name || item.target.department_id) {
-    return item.target.department_name || `#${item.target.department_id}`
-  }
-  return item.target.object_id
-    ? `${item.target.object_type} #${item.target.object_id}`
-    : t('Unknown target')
-}
-
-function governanceActionLabel(actionType: string, t: (key: string) => string) {
-  const labels: Record<string, string> = {
-    'enterprise.organization.membership.replace': 'Membership replaced',
-    'enterprise.organization.membership.add': 'Membership added',
-    'enterprise.organization.membership.disable': 'Membership disabled',
-    'enterprise.organization.membership.restore': 'Membership restored',
-    'enterprise.organization.membership.rename': 'Membership renamed',
-    'enterprise.organization.department_admin.grant':
-      'Department admin granted',
-    'enterprise.organization.department_admin.revoke':
-      'Department admin revoked',
-    'enterprise.organization.department_owner.manual_grant':
-      'Department owner granted',
-    'enterprise.organization.department_owner.manual_grant.revoke':
-      'Department owner grant revoked',
-    'enterprise.organization.department_owner.manual_deny':
-      'Department owner denied',
-    'enterprise.organization.department_owner.manual_deny.revoke':
-      'Department owner denial revoked',
-    'enterprise.organization.department_owner.dingtalk_sync.update':
-      'DingTalk owner sync updated',
-    'enterprise.organization.department_owner.resolution.denied':
-      'Department owner resolution denied',
-    'enterprise.dingtalk.config.set': 'DingTalk configuration updated',
-    'enterprise.dingtalk.connectivity.test': 'DingTalk connectivity tested',
-    'enterprise.dingtalk.sync.start': 'DingTalk sync started',
-    'enterprise.dingtalk.sync_conflict.bind_candidate':
-      'DingTalk sync conflict candidate bound',
-    'enterprise.usage.report.set': 'Usage report configured',
-    'enterprise.organization.department_budget.create':
-      'Department budget created',
-    'enterprise.organization.department_budget.reject':
-      'Department budget rejected',
-    'enterprise.organization.department_budget.pause':
-      'Department budget paused',
-    'enterprise.organization.department_budget.resume':
-      'Department budget resumed',
-    'enterprise.organization.department_budget.resize':
-      'Department budget resized',
-    'enterprise.organization.department_budget.resize.reject':
-      'Department budget resize rejected',
-    'enterprise.organization.public_budget.create':
-      'Public budget pool created',
-    'enterprise.organization.public_budget.pause': 'Budget pool paused',
-    'enterprise.organization.public_budget.resume': 'Budget pool resumed',
-    'enterprise.organization.public_budget.resize': 'Budget pool resized',
-    'enterprise.organization.budget_delegation.create':
-      'Budget delegation created',
-    'enterprise.organization.budget_delegation.supersede':
-      'Budget delegation adjusted',
-    'enterprise.organization.budget_delegation.revoke':
-      'Budget delegation revoked',
-    'enterprise.organization.budget_delegation.reject':
-      'Budget delegation rejected',
-    'enterprise.organization.quota_request.submit': 'Quota request submitted',
-    'enterprise.organization.quota_request.approve': 'Quota request approved',
-    'enterprise.organization.quota_request.reject': 'Quota request rejected',
-    'enterprise.organization.quota_allocation.create': 'Allocation created',
-    'enterprise.organization.quota_allocation.reclaim': 'Allocation reclaimed',
-    'enterprise.organization.quota_allocation.cancel': 'Allocation cancelled',
-    'enterprise.organization.quota_allocation.revoke': 'Allocation revoked',
-    'enterprise.alert.rule.save': 'Alert rule saved',
-    'enterprise.alert.rule.delete': 'Alert rule deleted',
-    'enterprise.alert.delivery.resend': 'Alert delivery resent',
-  }
-  return t(labels[actionType] ?? 'Unknown governance action')
-}
-
-function governanceDeliveryStatusLabel(
-  status: string,
-  t: (key: string) => string
-) {
-  switch (status) {
-    case 'pending':
-      return t('Pending')
-    case 'sent':
-      return t('Sent')
-    case 'resent':
-      return t('Resent')
-    case 'failed':
-      return t('Failed')
-    case 'final_failed':
-      return t('Final failed')
-    case 'unconfigured':
-      return t('Not configured')
-    default:
-      return t('Unknown delivery status')
-  }
-}
-
-function governanceDeliveryStatusVariant(status: string) {
-  switch (status) {
-    case 'sent':
-    case 'resent':
-      return 'success' as const
-    case 'failed':
-      return 'warning' as const
-    case 'unconfigured':
-      return 'grey' as const
-    case 'final_failed':
-      return 'red' as const
-    default:
-      return 'grey' as const
-  }
 }
 
 export function QuotaRequestTable({

@@ -2024,7 +2024,15 @@ export function AgentPlatformShell() {
       toast.success(t('Resource updated'))
       setEditor(null)
       await invalidateResourceList(input.item.resource_type)
-      await detailQuery.refetch()
+      await queryClient.invalidateQueries({
+        queryKey: [
+          'agent-platform',
+          input.item.resource_type,
+          input.item.resource_id,
+          'detail',
+        ],
+        exact: true,
+      })
       if (response.data) {
         setSelectedResource(response.data)
       }

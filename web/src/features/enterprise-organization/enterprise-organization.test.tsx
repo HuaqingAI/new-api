@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   RouterContextProvider,
+  RouterProvider,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -34,6 +35,7 @@ import {
   renameDepartmentMember,
 } from './api'
 import { DepartmentTree } from './components/DepartmentTree'
+import { DEPARTMENT_TREE_QUERY_KEY } from './constants'
 import {
   BudgetDelegationTable,
   DepartmentMemberContextCard,
@@ -42,6 +44,8 @@ import {
   BudgetDelegationOption,
   EnterpriseOrganizationContent,
   EnterpriseOrganizationWorkspace,
+  EnterpriseOrganizationBudgetsPage,
+  EnterpriseOrganizationOverview,
   DepartmentTreeBulkActions,
   DepartmentBudgetDetailTable,
   DepartmentBudgetListCard,
@@ -128,6 +132,80 @@ const testRouter = createRouter({
 })
 
 describe('Enterprise organization department tree workflow', () => {
+  test.each(['budgets', 'overview'] as const)(
+    '%s navigation preserves the selected budget for allocations and requests',
+    async (page) => {
+      const navigationRoot = createRootRoute()
+      const authenticatedRoute = createRoute({
+        getParentRoute: () => navigationRoot,
+        id: '_authenticated',
+      })
+      const organizationRoute = createRoute({
+        getParentRoute: () => authenticatedRoute,
+        path: 'enterprise-organization',
+      })
+      const taskRoutes = ['/', 'budgets', 'allocations', 'requests'].map(
+        (path) =>
+          createRoute({
+            getParentRoute: () => organizationRoute,
+            path,
+            validateSearch: enterpriseOrganizationSearchSchema,
+            component:
+              path === '/'
+                ? EnterpriseOrganizationOverview
+                : EnterpriseOrganizationBudgetsPage,
+          })
+      )
+      const navigationRouter = createRouter({
+        routeTree: navigationRoot.addChildren([
+          authenticatedRoute.addChildren([
+            organizationRoute.addChildren(taskRoutes),
+          ]),
+        ]),
+        history: createMemoryHistory({
+          initialEntries: [
+            `/enterprise-organization${page === 'budgets' ? '/budgets' : ''}?dept_id=7&budget_id=12`,
+          ],
+        }),
+      })
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { staleTime: Infinity } },
+      })
+      queryClient.setQueryData(DEPARTMENT_TREE_QUERY_KEY, {
+        success: true,
+        data: [departmentNode({ id: 7, name: 'Security' })],
+      })
+      await navigationRouter.load()
+
+      try {
+        const html = renderToStaticMarkup(
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <RouterProvider router={navigationRouter} />
+            </I18nextProvider>
+          </QueryClientProvider>
+        )
+
+        for (const destination of ['allocations', 'requests']) {
+          const href = html.match(
+            new RegExp(
+              `href="([^"]*enterprise-organization/${destination}[^"]*)"`
+            )
+          )?.[1]
+          assert.ok(href, `Missing ${destination} navigation link`)
+          const search = new URL(
+            href.replaceAll('&amp;', '&'),
+            'https://example.test'
+          ).searchParams
+          assert.equal(search.get('dept_id'), '7')
+          assert.equal(search.get('budget_id'), '12')
+        }
+      } finally {
+        queryClient.clear()
+      }
+    }
+  )
+
   test('formats enterprise user labels with readable name, username, then user id fallback', () => {
     for (const identity of [
       {

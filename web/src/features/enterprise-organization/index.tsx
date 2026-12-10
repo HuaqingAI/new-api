@@ -40,7 +40,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useForm, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -1452,7 +1459,10 @@ function EnterpriseOrganizationTaskCards(props: {
             )}
             icon={<Coins className='size-4' />}
             to='/enterprise-organization/requests'
-            search={{ dept_id: props.departmentId }}
+            search={{
+              dept_id: props.departmentId,
+              budget_id: props.budgetId,
+            }}
           />
           <EnterpriseOrganizationTaskCard
             title={t('Governance Records')}
@@ -1905,7 +1915,7 @@ function getTaskNavBudgetId(
   mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance',
   budgetId: number | undefined
 ) {
-  if (mode === 'budgets' || mode === 'allocations') {
+  if (mode === 'budgets' || mode === 'allocations' || mode === 'requests') {
     return budgetId
   }
   return undefined
@@ -3255,6 +3265,7 @@ export function DepartmentBudgetPanel({
   const canManageCurrentBudgetLifecycle = canManageBudgetLifecycle(
     currentUser?.role
   )
+  const allocationBudgetSelectId = useId()
   const queryClient = useQueryClient()
   const renderApiMessage = (result: ApiResponse<unknown> | null | undefined) =>
     __testRenderApiMessage(result, t)
@@ -3597,6 +3608,9 @@ export function DepartmentBudgetPanel({
     quotaRequestBudgetOptions.find(
       (item) => item.id === selectedQuotaRequestBudgetId
     ) ?? null
+  const selectedAllocationBudget = budgetListQuery.data?.items.find(
+    (item) => item.id === effectiveBudgetId
+  )
   const selectedBudget =
     budgetDetailQuery.data?.budget ?? budgetQuery.data ?? null
   const invalidateBudgetLifecycleQueries = async () => {
@@ -4103,19 +4117,42 @@ export function DepartmentBudgetPanel({
   }, [delegationForm, departmentId, effectiveBudgetId, formTenantId])
 
   useEffect(() => {
+    const contextChanged =
+      quotaRequestForm.getValues('tenant_id') !== formTenantId ||
+      quotaRequestForm.getValues('department_id') !== departmentId
+    if (contextChanged) {
+      quotaRequestForm.resetField('department_budget_id', { defaultValue: 0 })
+    }
     if (quotaRequestForm.getValues('tenant_id') !== formTenantId) {
       quotaRequestForm.setValue('tenant_id', formTenantId)
     }
     if (quotaRequestForm.getValues('department_id') !== departmentId) {
       quotaRequestForm.setValue('department_id', departmentId)
     }
+    if (!quotaRequestCapabilityQuery.isSuccess) return
+
+    const requestBudgetId = quotaRequestForm.getValues('department_budget_id')
+    const availableBudgets = quotaRequestCapabilityQuery.data.budgets
     if (
-      effectiveBudgetId &&
-      !quotaRequestForm.getValues('department_budget_id')
+      !quotaRequestForm.getFieldState('department_budget_id').isDirty ||
+      !availableBudgets.some((item) => item.id === requestBudgetId)
     ) {
-      quotaRequestForm.setValue('department_budget_id', effectiveBudgetId)
+      const defaultBudgetId = resolveBudgetSelection(
+        availableBudgets.map((item) => item.id),
+        selectedBudgetId,
+        effectiveBudgetId
+      )
+      quotaRequestForm.setValue('department_budget_id', defaultBudgetId ?? 0)
     }
-  }, [departmentId, effectiveBudgetId, quotaRequestForm, formTenantId])
+  }, [
+    departmentId,
+    effectiveBudgetId,
+    quotaRequestForm,
+    formTenantId,
+    quotaRequestCapabilityQuery.data,
+    quotaRequestCapabilityQuery.isSuccess,
+    selectedBudgetId,
+  ])
 
   useEffect(() => {
     if (!selectedQuotaRequestBudget) return
@@ -4158,14 +4195,26 @@ export function DepartmentBudgetPanel({
   }, [allocationForm, departmentId, effectiveBudgetId, selectedMember])
 
   useEffect(() => {
+    if (!budgetListQuery.isSuccess) return
     const normalizedBudgetId = effectiveBudgetId ?? null
     if (selectedBudgetId !== normalizedBudgetId) {
       onSelectedBudgetIdChange(normalizedBudgetId)
     }
-  }, [effectiveBudgetId, onSelectedBudgetIdChange, selectedBudgetId])
+  }, [
+    budgetListQuery.isSuccess,
+    effectiveBudgetId,
+    onSelectedBudgetIdChange,
+    selectedBudgetId,
+  ])
 
   useEffect(() => {
-    if (previousBudgetIdRef.current === effectiveBudgetId) return
+    if (
+      previousBudgetIdRef.current === effectiveBudgetId &&
+      allocationForm.getValues('department_budget_id') ===
+        (effectiveBudgetId ?? 0)
+    ) {
+      return
+    }
     allocationForm.reset(
       syncAllocationFormDraft({
         current: allocationForm.getValues(),
@@ -4294,6 +4343,51 @@ export function DepartmentBudgetPanel({
           }
           className='space-y-4'
         >
+          <div className='space-y-2'>
+            <Label htmlFor={allocationBudgetSelectId}>
+              {t('Target Budget Pool')}
+            </Label>
+            <Select
+              value={effectiveBudgetId ? String(effectiveBudgetId) : null}
+              onValueChange={(value) =>
+                onSelectedBudgetIdChange(value ? Number(value) : null)
+              }
+              disabled={
+                !budgetListQuery.isSuccess ||
+                budgetListQuery.data.items.length === 0
+              }
+            >
+              <SelectTrigger
+                id={allocationBudgetSelectId}
+                className='w-fit max-w-full'
+              >
+                <SelectValue placeholder={t('Choose a target budget pool')}>
+                  {selectedAllocationBudget
+                    ? getQuotaRequestBudgetTriggerLabel(
+                        selectedAllocationBudget,
+                        t
+                      )
+                    : null}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent
+                alignItemWithTrigger={false}
+                className='w-[min(90vw,26rem)]'
+              >
+                <SelectGroup>
+                  {(budgetListQuery.data?.items ?? []).map((item) => (
+                    <SelectItem
+                      key={item.id}
+                      value={String(item.id)}
+                      className='items-start py-2'
+                    >
+                      <QuotaRequestBudgetOption item={item} />
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
           <TabsList className='w-full justify-start overflow-x-auto sm:w-fit'>
             <TabsTrigger value='department-budget'>
               {t('Allocate Budget To Subordinate Department')}
@@ -4336,9 +4430,7 @@ export function DepartmentBudgetPanel({
                               {t('Target Subordinate Budget Pool')}
                             </FormLabel>
                             <Select
-                              value={
-                                field.value ? String(field.value) : undefined
-                              }
+                              value={field.value ? String(field.value) : null}
                               onValueChange={(value) => {
                                 const budgetId = Number(value)
                                 const budget = descendantBudgetOptions.find(
@@ -4702,7 +4794,7 @@ export function DepartmentBudgetPanel({
                     <FormItem>
                       <FormLabel>{t('Target Budget Pool')}</FormLabel>
                       <Select
-                        value={field.value ? String(field.value) : undefined}
+                        value={field.value ? String(field.value) : null}
                         onValueChange={(value) => field.onChange(Number(value))}
                       >
                         <FormControl>

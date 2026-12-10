@@ -137,11 +137,16 @@ export function QuotaAmountInput({
 }) {
   const { t } = useTranslation()
   const [selectedMode, setSelectedMode] =
-    useState<QuotaAmountInputMode>('quota')
+    useState<QuotaAmountInputMode>('amount')
   const mode = fixedMode ?? selectedMode
-  const [draftValue, setDraftValue] = useState(String(value ?? ''))
   const quotaValue = useMemo(() => normalizeQuotaNumber(value), [value])
   const display = formatEnterpriseQuotaAmount(quotaValue, t)
+  const [draftValue, setDraftValue] = useState(() => {
+    if (mode === 'quota' || value == null || value === '') {
+      return String(value ?? '')
+    }
+    return formatAmountInputValue(display.amount)
+  })
 
   useEffect(() => {
     const draftQuota = parseEnterpriseQuotaInput(draftValue, mode)
@@ -181,20 +186,6 @@ export function QuotaAmountInput({
             type='button'
             className={cn(
               'h-8 rounded-sm px-2 text-xs font-medium transition-colors',
-              mode === 'quota'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-muted'
-            )}
-            disabled={disabled}
-            aria-pressed={mode === 'quota'}
-            onClick={() => handleModeChange('quota')}
-          >
-            {t('Quota view')}
-          </button>
-          <button
-            type='button'
-            className={cn(
-              'h-8 rounded-sm px-2 text-xs font-medium transition-colors',
               mode === 'amount'
                 ? 'bg-primary text-primary-foreground'
                 : 'text-muted-foreground hover:bg-muted'
@@ -204,6 +195,20 @@ export function QuotaAmountInput({
             onClick={() => handleModeChange('amount')}
           >
             {t('Amount view')}
+          </button>
+          <button
+            type='button'
+            className={cn(
+              'h-8 rounded-sm px-2 text-xs font-medium transition-colors',
+              mode === 'quota'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:bg-muted'
+            )}
+            disabled={disabled}
+            aria-pressed={mode === 'quota'}
+            onClick={() => handleModeChange('quota')}
+          >
+            {t('Quota view')}
           </button>
         </div>
       )}

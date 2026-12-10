@@ -49,22 +49,24 @@ type GovernanceTimelineTarget struct {
 }
 
 type GovernanceTimelineItem struct {
-	TraceId       string                   `json:"trace_id"`
-	SourceType    string                   `json:"source_type"`
-	SourceId      int                      `json:"source_id"`
-	ActionType    string                   `json:"action_type"`
-	TenantId      int                      `json:"tenant_id"`
-	ActorId       int                      `json:"actor_id"`
-	ActorName     string                   `json:"actor_name"`
-	Target        GovernanceTimelineTarget `json:"target"`
-	QuotaDelta    int64                    `json:"quota_delta"`
-	BeforeQuota   int64                    `json:"before_quota"`
-	AfterQuota    int64                    `json:"after_quota"`
-	Status        string                   `json:"status"`
-	OccurredAt    int64                    `json:"occurred_at"`
-	DetailRoute   string                   `json:"detail_route"`
-	DetailAPIPath string                   `json:"detail_api_path"`
-	Summary       string                   `json:"summary"`
+	TraceId          string                   `json:"trace_id"`
+	SourceType       string                   `json:"source_type"`
+	SourceId         int                      `json:"source_id"`
+	ActionType       string                   `json:"action_type"`
+	TenantId         int                      `json:"tenant_id"`
+	ActorId          int                      `json:"actor_id"`
+	ActorName        string                   `json:"actor_name"`
+	ActorUsername    string                   `json:"actor_username"`
+	ActorDisplayName string                   `json:"actor_display_name"`
+	Target           GovernanceTimelineTarget `json:"target"`
+	QuotaDelta       int64                    `json:"quota_delta"`
+	BeforeQuota      int64                    `json:"before_quota"`
+	AfterQuota       int64                    `json:"after_quota"`
+	Status           string                   `json:"status"`
+	OccurredAt       int64                    `json:"occurred_at"`
+	DetailRoute      string                   `json:"detail_route"`
+	DetailAPIPath    string                   `json:"detail_api_path"`
+	Summary          string                   `json:"summary"`
 }
 
 type GovernanceTimelineResult struct {
@@ -145,6 +147,29 @@ func (s *GovernanceTimelineService) List(query GovernanceTimelineQuery) (Governa
 			end = len(items)
 		}
 		items = items[start:end]
+	}
+	userIDs := make(map[int]struct{})
+	for _, item := range items {
+		if item.ActorId > 0 {
+			userIDs[item.ActorId] = struct{}{}
+		}
+		if item.Target.UserId > 0 {
+			userIDs[item.Target.UserId] = struct{}{}
+		}
+	}
+	identities, err := loadCurrentUserIdentities(s.db, mapKeysInt(userIDs))
+	if err != nil {
+		return GovernanceTimelineResult{}, err
+	}
+	for i := range items {
+		if identity, ok := identities[items[i].ActorId]; ok {
+			items[i].ActorUsername = identity.Username
+			items[i].ActorDisplayName = identity.DisplayName
+		}
+		if identity, ok := identities[items[i].Target.UserId]; ok {
+			items[i].Target.Username = identity.Username
+			items[i].Target.DisplayName = identity.DisplayName
+		}
 	}
 	return GovernanceTimelineResult{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }

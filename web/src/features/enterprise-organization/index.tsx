@@ -22,6 +22,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
   Building2,
   CalendarClock,
+  Check,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -161,6 +162,7 @@ import {
 } from './api'
 import { DepartmentTree } from './components/DepartmentTree'
 import { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkActions'
+import { EnterpriseUserDisplay } from './components/EnterpriseUserDisplay'
 import { useDepartmentTree } from './hooks/use-department-tree'
 import {
   createRenameUsernameSchema,
@@ -2545,14 +2547,10 @@ function DepartmentMemberCandidateList({
               <span className='text-muted-foreground truncate text-xs font-normal'>
                 {alreadyMember
                   ? t('Already in current department')
-                  : formatEnterpriseUserSecondary(
-                      {
-                        displayName: item.display_name,
-                        username: item.username,
-                        userId: item.id,
-                      },
-                      t
-                    )}
+                  : formatEnterpriseUserSecondary({
+                      username: item.username,
+                      userId: item.id,
+                    })}
               </span>
             </span>
           </Button>
@@ -2774,7 +2772,11 @@ function DepartmentOwnersEffectiveList({
           key={`${owner.user_id}-${owner.role_fact_id}`}
           className='rounded-lg border p-3'
         >
-          <DepartmentOwnerUser user={owner} />
+          <EnterpriseUserDisplay
+            displayName={owner.display_name}
+            username={owner.username}
+            userId={owner.user_id}
+          />
           <div className='mt-2 flex flex-wrap gap-2'>
             <Badge variant='secondary'>
               {ownerSourceLabel(owner.source, t)}
@@ -2825,7 +2827,11 @@ function DepartmentOwnerFactsTable({
         {facts.map((fact) => (
           <TableRow key={fact.id}>
             <TableCell>
-              <DepartmentOwnerUser user={fact} />
+              <EnterpriseUserDisplay
+                displayName={fact.display_name}
+                username={fact.username}
+                userId={fact.user_id}
+              />
             </TableCell>
             <TableCell>{ownerSourceLabel(fact.source, t)}</TableCell>
             <TableCell>{ownerEffectLabel(fact.effect, t)}</TableCell>
@@ -2864,31 +2870,6 @@ function DepartmentOwnerFactsTable({
         ))}
       </TableBody>
     </Table>
-  )
-}
-
-function DepartmentOwnerUser(props: {
-  user: Pick<
-    EffectiveDepartmentOwnerItem,
-    'user_id' | 'username' | 'display_name'
-  >
-}) {
-  const { t } = useTranslation()
-  const identity = {
-    displayName: props.user.display_name,
-    username: props.user.username,
-    userId: props.user.user_id,
-  }
-
-  return (
-    <div className='flex min-w-[160px] flex-col gap-1'>
-      <span className='font-medium'>
-        {formatEnterpriseUserPrimary(identity)}
-      </span>
-      <span className='text-muted-foreground text-xs'>
-        {formatEnterpriseUserSecondary(identity, t)}
-      </span>
-    </div>
   )
 }
 
@@ -2984,25 +2965,11 @@ function DepartmentMembersTable({
             }
           >
             <TableCell>
-              <div className='flex min-w-[160px] flex-col gap-1'>
-                <span className='font-medium'>
-                  {formatEnterpriseUserPrimary({
-                    displayName: item.display_name,
-                    username: item.username,
-                    userId: item.user_id,
-                  })}
-                </span>
-                <span className='text-muted-foreground text-xs'>
-                  {formatEnterpriseUserSecondary(
-                    {
-                      displayName: item.display_name,
-                      username: item.username,
-                      userId: item.user_id,
-                    },
-                    t
-                  )}
-                </span>
-              </div>
+              <EnterpriseUserDisplay
+                displayName={item.display_name}
+                username={item.username}
+                userId={item.user_id}
+              />
             </TableCell>
             <TableCell>
               <MembershipStatusBadge status={item.status} />
@@ -5189,25 +5156,11 @@ export function QuotaAllocationTable({
         {items.map((item) => (
           <TableRow key={item.id}>
             <TableCell>
-              <div className='flex min-w-[180px] flex-col gap-1'>
-                <span className='font-medium'>
-                  {formatEnterpriseUserPrimary({
-                    displayName: item.target_display_name,
-                    username: item.target_username,
-                    userId: item.target_user_id,
-                  })}
-                </span>
-                <span className='text-muted-foreground text-xs'>
-                  {formatEnterpriseUserSecondary(
-                    {
-                      displayName: item.target_display_name,
-                      username: item.target_username,
-                      userId: item.target_user_id,
-                    },
-                    t
-                  )}
-                </span>
-              </div>
+              <EnterpriseUserDisplay
+                displayName={item.target_display_name}
+                username={item.target_username}
+                userId={item.target_user_id}
+              />
             </TableCell>
             <TableCell>
               <QuotaAmountDisplay quota={item.committed_quota} />
@@ -5405,10 +5358,13 @@ export function GovernanceActivityCard({
                       {governanceActionLabel(item.action_type, t)}
                     </TableCell>
                     <TableCell>
-                      {item.actor_name ||
-                        (item.actor_id ? `#${item.actor_id}` : '-')}
+                      <EnterpriseUserDisplay
+                        displayName={item.actor_display_name || item.actor_name}
+                        username={item.actor_username}
+                        userId={item.actor_id || null}
+                      />
                     </TableCell>
-                    <TableCell>{formatGovernanceTarget(item, t)}</TableCell>
+                    <TableCell>{renderGovernanceTarget(item, t)}</TableCell>
                     <TableCell>
                       <QuotaAmountDisplay quota={item.quota_delta} />
                     </TableCell>
@@ -5511,16 +5467,18 @@ function GovernanceNotificationDeliveryList({
   )
 }
 
-function formatGovernanceTarget(
+function renderGovernanceTarget(
   item: GovernanceTimelineItem,
   t: (key: string, options?: Record<string, unknown>) => string
 ) {
   if (item.target.display_name || item.target.username || item.target.user_id) {
-    return formatEnterpriseUserPrimary({
-      displayName: item.target.display_name,
-      username: item.target.username,
-      userId: item.target.user_id,
-    })
+    return (
+      <EnterpriseUserDisplay
+        displayName={item.target.display_name}
+        username={item.target.username}
+        userId={item.target.user_id || null}
+      />
+    )
   }
   if (item.target.department_name || item.target.department_id) {
     return item.target.department_name || `#${item.target.department_id}`
@@ -5719,11 +5677,11 @@ export function QuotaRequestTable({
           return (
             <TableRow key={item.id}>
               <TableCell>
-                {formatEnterpriseUserPrimary({
-                  displayName: item.requester_display_name,
-                  username: item.requester_username,
-                  userId: item.requester_user_id,
-                })}
+                <EnterpriseUserDisplay
+                  displayName={item.requester_display_name}
+                  username={item.requester_username}
+                  userId={item.requester_user_id}
+                />
               </TableCell>
               <TableCell>
                 {item.department_name || `#${item.department_id}`}
@@ -6104,21 +6062,50 @@ export function DepartmentBudgetListCard({
                 return (
                   <TableRow
                     key={item.id}
-                    className={selected ? 'bg-muted/50' : undefined}
+                    data-state={selected ? 'selected' : undefined}
+                    className='data-[state=selected]:bg-primary/15 data-[state=selected]:hover:bg-primary/20 dark:data-[state=selected]:bg-primary/25 dark:data-[state=selected]:hover:bg-primary/30 cursor-pointer'
                     onClick={() => onSelectBudget(item.id)}
                   >
-                    <TableCell>
-                      <div className='flex min-w-[160px] flex-col gap-1'>
-                        <span className='font-medium'>
-                          {formatBudgetType(item.type, t)}
+                    <TableCell
+                      className={
+                        selected
+                          ? 'shadow-[inset_4px_0_0_var(--primary)]'
+                          : undefined
+                      }
+                    >
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        className='h-auto w-full justify-start gap-3 px-2 py-1 text-left hover:bg-transparent dark:hover:bg-transparent'
+                        aria-pressed={selected}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onSelectBudget(item.id)
+                        }}
+                      >
+                        <span
+                          aria-hidden='true'
+                          className={cn(
+                            'flex size-5 shrink-0 items-center justify-center rounded-full border',
+                            selected
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-muted-foreground/40 text-transparent'
+                          )}
+                        >
+                          <Check className='size-3.5' />
                         </span>
-                        <span className='text-muted-foreground text-xs'>
-                          {item.department_name || t('Current department')}
+                        <span className='flex min-w-[160px] flex-col gap-1'>
+                          <span className='font-medium'>
+                            {formatBudgetType(item.type, t)}
+                          </span>
+                          <span className='text-muted-foreground text-xs'>
+                            {item.department_name || t('Current department')}
+                          </span>
+                          <span className='text-muted-foreground text-xs'>
+                            #{item.id}
+                          </span>
                         </span>
-                        <span className='text-muted-foreground text-xs'>
-                          #{item.id}
-                        </span>
-                      </div>
+                      </Button>
                     </TableCell>
                     <TableCell>
                       <QuotaAmountDisplay quota={item.remaining} />
@@ -6222,25 +6209,11 @@ export function DepartmentBudgetDetailTable({
         {wallets.map((wallet) => (
           <TableRow key={wallet.allocation_id}>
             <TableCell>
-              <div className='flex min-w-[180px] flex-col gap-1'>
-                <span className='font-medium'>
-                  {formatEnterpriseUserPrimary({
-                    displayName: wallet.target_display_name,
-                    username: wallet.target_username,
-                    userId: wallet.target_user_id,
-                  })}
-                </span>
-                <span className='text-muted-foreground text-xs'>
-                  {formatEnterpriseUserSecondary(
-                    {
-                      displayName: wallet.target_display_name,
-                      username: wallet.target_username,
-                      userId: wallet.target_user_id,
-                    },
-                    t
-                  )}
-                </span>
-              </div>
+              <EnterpriseUserDisplay
+                displayName={wallet.target_display_name}
+                username={wallet.target_username}
+                userId={wallet.target_user_id}
+              />
             </TableCell>
             <TableCell>
               <div className='flex min-w-[120px] flex-col gap-1'>

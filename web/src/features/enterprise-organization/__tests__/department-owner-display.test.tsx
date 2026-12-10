@@ -48,19 +48,25 @@ it.each([
     display_name: '张三',
     username: 'zhangsan',
     primary: '张三',
-    secondary: 'zhangsan · User ID #2',
+    secondary: 'zhangsan · #2',
   },
   {
     display_name: '',
     username: 'zhangsan',
     primary: 'zhangsan',
-    secondary: 'Username: zhangsan',
+    secondary: 'zhangsan · #2',
+  },
+  {
+    display_name: 'zhangsan',
+    username: 'zhangsan',
+    primary: 'zhangsan',
+    secondary: 'zhangsan · #2',
   },
   {
     display_name: '',
     username: '',
     primary: '#2',
-    secondary: 'User ID #2',
+    secondary: '#2',
   },
 ])(
   'shows $primary and $secondary for an inherited owner outside the current department members',
@@ -105,12 +111,15 @@ it.each([
       </I18nextProvider>
     )
 
+    const expectedCount = identity.primary === identity.secondary ? 4 : 2
     expect(screen.getAllByText(identity.primary, { exact: true })).toHaveLength(
-      2
+      expectedCount
     )
     expect(
       screen.getAllByText(identity.secondary, { exact: true })
-    ).toHaveLength(2)
+    ).toHaveLength(expectedCount)
+    expect(screen.queryByText(/^Username:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/User ID #2/)).not.toBeInTheDocument()
     expect(screen.queryByText('User #2')).not.toBeInTheDocument()
   }
 )
@@ -203,12 +212,12 @@ it('refreshes an inherited owner username after renaming the user in the parent 
     </I18nextProvider>
   )
 
-  expect(screen.getAllByText('zhangsan · User ID #2')).toHaveLength(2)
+  expect(screen.getAllByText('zhangsan · #2')).toHaveLength(2)
   const username = screen.getByRole('textbox', { name: 'Readable Username' })
   await user.clear(username)
   await user.type(username, 'new_user')
   await user.click(screen.getByRole('button', { name: 'Update Username' }))
 
-  expect(await screen.findAllByText('new_user · User ID #2')).toHaveLength(2)
-  expect(screen.queryByText('zhangsan · User ID #2')).not.toBeInTheDocument()
+  expect(await screen.findAllByText('new_user · #2')).toHaveLength(2)
+  expect(screen.queryByText('zhangsan · #2')).not.toBeInTheDocument()
 })

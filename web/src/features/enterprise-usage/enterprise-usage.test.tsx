@@ -1399,7 +1399,7 @@ describe('Enterprise usage overview dashboard', () => {
       'Send Report Now',
       'Inspect top users, model mix, time trend, and recent logs.',
       'Alice Zhang',
-      'alice_ops · User ID #1',
+      'alice_ops · #1',
       'bob',
       'claude-sonnet-4',
     ]) {

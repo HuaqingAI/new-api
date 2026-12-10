@@ -237,7 +237,7 @@ describe('Enterprise alerts feature', () => {
         'No trace details yet',
         t
       ),
-      'Alice Zhang · alice_ops · User ID #101 · Engineering (#11) · req-1 · /enterprise-alerts?event_id=1'
+      'Alice Zhang · alice_ops · #101 · Engineering (#11) · req-1 · /enterprise-alerts?event_id=1'
     )
     assert.equal(
       formatDeliveryTraceSummary({ trace: undefined }, 'No trace details yet'),
@@ -837,5 +837,5 @@ describe('Enterprise alerts feature', () => {
 })
 
 function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }

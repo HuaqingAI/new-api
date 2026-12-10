@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,6 +38,7 @@ type GenerateImageDocsPageProps = {
 }
 
 export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
+  const { t } = useTranslation()
   const release = props.release ?? GENERATE_IMAGE_RELEASE
   let available = false
   try {
@@ -59,10 +61,10 @@ export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
           role='link'
           variant='ghost'
           className='mb-4 h-9'
-          render={<Link to='/docs' />}
+          render={<Link to='/docs/skills' />}
         >
           <ArrowLeft aria-hidden='true' data-icon='inline-start' />
-          返回配置手册
+          {t('Back to Skill Marketplace')}
         </Button>
         <div className='flex flex-wrap items-center gap-2'>
           <Badge variant='secondary' className='text-primary'>
@@ -81,7 +83,7 @@ export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
           安装 generate-image，把你的想法变成图片，也能编辑已有图片。
         </p>
 
-        <div className='mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(22rem,1fr)]'>
+        <div className='mt-6 grid items-stretch gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(22rem,1fr)]'>
           <GenerateImageInstallCard
             key={prompt}
             prompt={prompt}
@@ -181,15 +183,6 @@ export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
                 桌面端 · macOS
               </Button>
             </nav>
-            <Button
-              role='link'
-              variant='link'
-              className='mt-3 px-0'
-              render={<a href='#generate-image-examples' />}
-            >
-              查看生图示例
-              <ArrowRight aria-hidden='true' data-icon='inline-end' />
-            </Button>
           </section>
         </div>
         <GenerateImageUsageGuide />

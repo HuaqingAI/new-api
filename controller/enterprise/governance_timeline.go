@@ -53,13 +53,15 @@ func ListGovernanceTimeline(c *gin.Context) {
 
 func mapGovernanceTimelineItem(item entservice.GovernanceTimelineItem) dtoenterprise.GovernanceTimelineItem {
 	return dtoenterprise.GovernanceTimelineItem{
-		TraceId:    item.TraceId,
-		SourceType: item.SourceType,
-		SourceId:   item.SourceId,
-		ActionType: item.ActionType,
-		TenantId:   item.TenantId,
-		ActorId:    item.ActorId,
-		ActorName:  item.ActorName,
+		TraceId:          item.TraceId,
+		SourceType:       item.SourceType,
+		SourceId:         item.SourceId,
+		ActionType:       item.ActionType,
+		TenantId:         item.TenantId,
+		ActorId:          item.ActorId,
+		ActorName:        item.ActorName,
+		ActorUsername:    item.ActorUsername,
+		ActorDisplayName: item.ActorDisplayName,
 		Target: dtoenterprise.GovernanceTimelineTarget{
 			DepartmentId:   item.Target.DepartmentId,
 			DepartmentName: item.Target.DepartmentName,

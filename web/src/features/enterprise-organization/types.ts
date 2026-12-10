@@ -326,6 +326,8 @@ export type GovernanceTimelineItem = {
   tenant_id: number
   actor_id: number
   actor_name: string
+  actor_username?: string
+  actor_display_name?: string
   target: GovernanceTimelineTarget
   quota_delta: number
   before_quota: number

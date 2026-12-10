@@ -129,78 +129,48 @@ const testRouter = createRouter({
 
 describe('Enterprise organization department tree workflow', () => {
   test('formats enterprise user labels with readable name, username, then user id fallback', () => {
-    const t = (value: string) => value
-
-    assert.equal(
-      formatEnterpriseUserPrimary({
-        displayName: 'Alice Zhang',
-        username: 'alice_ops',
-        userId: 2001,
-      }),
-      'Alice Zhang'
-    )
-    assert.equal(
-      formatEnterpriseUserSecondary(
-        {
-          displayName: 'Alice Zhang',
-          username: 'alice_ops',
-          userId: 2001,
-        },
-        t
-      ),
-      'alice_ops · User ID #2001'
-    )
-    assert.equal(
-      formatEnterpriseUserPrimary({
-        displayName: '',
-        username: 'alice_ops',
-        userId: 2001,
-      }),
-      'alice_ops'
-    )
-    assert.equal(
-      formatEnterpriseUserPrimary({
-        displayName: '',
-        username: '',
-        userId: 2001,
-      }),
-      '#2001'
-    )
-    assert.equal(
-      formatEnterpriseUserSecondary(
-        {
-          displayName: '',
-          username: '',
-          userId: 2001,
-        },
-        t
-      ),
-      'User ID #2001'
-    )
-    assert.equal(
-      formatEnterpriseUserSecondary(
-        {
-          displayName: 'Alice Zhang',
-          username: 'alice_ops',
-          userId: null,
-        },
-        t
-      ),
-      'alice_ops'
-    )
-    assert.equal(
-      formatEnterpriseUserSecondary(
-        {
-          displayName: 'Alice Zhang',
-          username: 'alice_ops',
-        },
-        t
-      ),
-      'alice_ops'
-    )
-    assert.equal(formatEnterpriseUserPrimary({}), '-')
-    assert.equal(formatEnterpriseUserSecondary({}, t), '-')
-    assert.notEqual(formatEnterpriseUserSecondary({}, t), 'User ID #-')
+    for (const identity of [
+      {
+        input: { displayName: 'Alice Zhang', username: 'alice', userId: 2001 },
+        primary: 'Alice Zhang',
+        secondary: 'alice · #2001',
+      },
+      {
+        input: { displayName: '', username: 'alice', userId: 2001 },
+        primary: 'alice',
+        secondary: 'alice · #2001',
+      },
+      {
+        input: { displayName: 'alice', username: 'alice', userId: 2001 },
+        primary: 'alice',
+        secondary: 'alice · #2001',
+      },
+      {
+        input: { displayName: '', username: '', userId: 2001 },
+        primary: '#2001',
+        secondary: '#2001',
+      },
+      {
+        input: { displayName: 'Alice Zhang', username: 'alice', userId: null },
+        primary: 'Alice Zhang',
+        secondary: 'alice',
+      },
+      {
+        input: { displayName: 'Alice Zhang', username: 'alice' },
+        primary: 'Alice Zhang',
+        secondary: 'alice',
+      },
+      { input: {}, primary: '-', secondary: '-' },
+    ]) {
+      assert.equal(
+        formatEnterpriseUserPrimary(identity.input),
+        identity.primary
+      )
+      assert.equal(
+        formatEnterpriseUserSecondary(identity.input),
+        identity.secondary
+      )
+    }
   })
 
   test('renders the empty state with actionable disabled next-step entries', () => {
@@ -1455,6 +1425,8 @@ describe('Enterprise organization department tree workflow', () => {
               trace_id: 'quota_request:42',
               action_type: 'enterprise.organization.quota_request.approve',
               actor_name: 'Owner Alice',
+              actor_username: 'owner_alice',
+              actor_display_name: 'Owner Alice',
               quota_delta: 150,
               status: 'fulfilled',
             }),
@@ -1475,6 +1447,10 @@ describe('Enterprise organization department tree workflow', () => {
     )
 
     assert.match(html, /Quota request approved/)
+    assert.match(html, />Owner Alice</)
+    assert.match(html, />owner_alice · #1001</)
+    assert.match(html, />Alice</)
+    assert.match(html, />alice · #2001</)
     assert.match(html, /Fulfilled/)
     assert.match(html, /Not configured/)
     assert.match(html, /governance notification channel is not configured/)
@@ -2215,7 +2191,7 @@ describe('Enterprise organization department tree workflow', () => {
       'Wallet Status',
       'Allocation Status',
       'Alice',
-      'alice · User ID #2001',
+      'alice · #2001',
       '#41',
       '300 quota',
       '180 quota',
@@ -2408,7 +2384,7 @@ describe('Enterprise organization department tree workflow', () => {
       'Processed At',
       'Actions',
       'Alice',
-      'alice · User ID #2001',
+      'alice · #2001',
       '300 quota',
       'Approx. $0.0006',
       '301',
@@ -2531,6 +2507,8 @@ describe('Enterprise organization department tree workflow', () => {
     ]) {
       assert.match(html, new RegExp(escapeRegExp(expected)))
     }
+    assert.match(html, />Alice</)
+    assert.match(html, />alice · #2001</)
     assert.doesNotMatch(html, />submitted</)
     assert.doesNotMatch(html, />fulfilled</)
     assert.doesNotMatch(html, />mystery_status</)
@@ -3048,6 +3026,8 @@ function governanceTimelineItem(
     tenant_id: overrides.tenant_id ?? 0,
     actor_id: overrides.actor_id ?? 1001,
     actor_name: overrides.actor_name ?? 'Alice',
+    actor_username: overrides.actor_username,
+    actor_display_name: overrides.actor_display_name,
     target: overrides.target ?? {
       department_id: 2,
       department_name: 'Engineering',

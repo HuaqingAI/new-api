@@ -184,8 +184,13 @@ describe('GenerateImageDocsPage', () => {
     expect(download).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  it('links to desktop Codex tutorials and the retained image examples', () => {
+  it('links to desktop Codex tutorials and retains examples without a shortcut link', () => {
     renderGenerateImagePage()
+    expect(
+      screen.getByRole('link', {
+        name: i18next.t('Back to Skill Marketplace'),
+      })
+    ).toHaveAttribute('href', '/docs/skills')
     const tutorials = within(
       screen.getByRole('navigation', { name: 'Codex 配置教程' })
     )
@@ -202,14 +207,24 @@ describe('GenerateImageDocsPage', () => {
     expect(
       tutorials.queryByRole('link', { name: 'CLI · macOS' })
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '查看生图示例' })).toHaveAttribute(
-      'href',
-      '#generate-image-examples'
-    )
+    expect(
+      screen.queryByRole('link', { name: '查看生图示例' })
+    ).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '试一个示例' })).toHaveAttribute(
       'id',
       'generate-image-examples'
     )
+  })
+
+  it('stretches the preparation and installation cards to matching heights in their desktop row', () => {
+    renderGenerateImagePage()
+    const preparation = screen.getByRole('region', { name: '安装前准备' })
+    const installation = screen.getByRole('complementary', {
+      name: '安装 generate-image',
+    })
+
+    expect(preparation.parentElement).toBe(installation.parentElement)
+    expect(preparation.parentElement).toHaveClass('grid', 'items-stretch')
   })
 
   it('offers selectable manual recovery when both browser copy methods fail', async () => {

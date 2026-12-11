@@ -27,7 +27,7 @@ import { Separator } from '@/components/ui/separator'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import { DocsTopBar } from './components/docs-top-bar'
+import { DocsLayout } from './components/docs-layout'
 import {
   getTutorialDoc,
   getTutorialPath,
@@ -50,12 +50,6 @@ type SystemOption = {
 
 const TOOL_OPTIONS: ToolOption[] = [
   {
-    id: 'claude-code',
-    name: 'Claude Code',
-    description: '在终端里使用 Claude 编程',
-    icon: 'Claude.Color',
-  },
-  {
     id: 'codex-desktop',
     name: 'Codex 桌面端',
     description: '使用有聊天窗口的 Codex 应用',
@@ -66,6 +60,12 @@ const TOOL_OPTIONS: ToolOption[] = [
     name: 'Codex CLI',
     description: '在终端里使用 Codex 命令',
     icon: 'OpenAI.Color',
+  },
+  {
+    id: 'claude-code',
+    name: 'Claude Code',
+    description: '在终端里使用 Claude 编程',
+    icon: 'Claude.Color',
   },
   {
     id: 'openclaw',
@@ -295,8 +295,8 @@ function AssistantPanel(props: {
 
 export function DocsGuide() {
   const { t } = useTranslation()
-  const [selectedToolId, setSelectedToolId] = useState<ToolId>('claude-code')
-  const [selectedSystemId, setSelectedSystemId] = useState<SystemId>('macos')
+  const [selectedToolId, setSelectedToolId] = useState<ToolId>('codex-desktop')
+  const [selectedSystemId, setSelectedSystemId] = useState<SystemId>('windows')
   const selectedTool = useMemo(
     () =>
       TOOL_OPTIONS.find((option) => option.id === selectedToolId) ??
@@ -311,8 +311,7 @@ export function DocsGuide() {
   )
 
   return (
-    <div className='bg-background text-foreground min-h-svh overflow-x-clip'>
-      <DocsTopBar />
+    <DocsLayout>
       <main className='mx-auto max-w-6xl px-4 py-10 md:px-8 md:py-14'>
         <section>
           <div>
@@ -321,11 +320,10 @@ export function DocsGuide() {
               <span>{t('HTH API 配置手册 · 简易模式')}</span>
             </div>
             <h1 className='mt-7 text-5xl leading-tight font-bold tracking-tight text-balance md:text-6xl'>
-              {t('先选工具，')}
-              <br />
+              {t('先选工具，')}{' '}
               <span className='text-primary'>{t('再跟着做。')}</span>
             </h1>
-            <p className='text-muted-foreground mt-6 max-w-lg text-base leading-8'>
+            <p className='text-muted-foreground mt-6 text-base leading-8'>
               {t(
                 '不用先看懂所有参数。找到你的工具和系统，从第一步开始，也可以把教程交给豆包。'
               )}
@@ -433,6 +431,6 @@ export function DocsGuide() {
           />
         </section>
       </main>
-    </div>
+    </DocsLayout>
   )
 }

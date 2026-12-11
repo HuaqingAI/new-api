@@ -17,29 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
-import { DocsTopBar } from './components/docs-top-bar'
+import { DocsLayout } from './components/docs-layout'
 
 export function SkillMarketplacePage() {
   const { t } = useTranslation()
 
   return (
-    <div className='bg-background text-foreground min-h-svh overflow-x-clip'>
-      <DocsTopBar />
+    <DocsLayout>
       <main className='mx-auto max-w-6xl px-4 py-10 md:px-8 md:py-14'>
-        <Button
-          role='link'
-          variant='ghost'
-          className='mb-4 h-9'
-          render={<Link to='/docs' />}
-        >
-          <ArrowLeft aria-hidden='true' data-icon='inline-start' />
-          {t('Back to documentation')}
-        </Button>
         <h1 className='text-3xl leading-tight font-bold tracking-tight text-balance md:text-5xl'>
           {t('Skill Marketplace')}
         </h1>
@@ -93,6 +83,6 @@ export function SkillMarketplacePage() {
           </Button>
         </section>
       </main>
-    </div>
+    </DocsLayout>
   )
 }

@@ -24,7 +24,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 
-import { DocsTopBar } from './components/docs-top-bar'
+import { DocsLayout } from './components/docs-layout'
 import { GenerateImageInstallCard } from './components/generate-image-install-card'
 import { GenerateImageUsageGuide } from './components/generate-image-usage-guide'
 import {
@@ -51,8 +51,7 @@ export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
   const prompt = available ? buildGenerateImageInstallPrompt(release) : ''
 
   return (
-    <div className='bg-background text-foreground min-h-svh'>
-      <DocsTopBar />
+    <DocsLayout>
       <main
         lang='zh-CN'
         className='mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-12'
@@ -187,6 +186,6 @@ export function GenerateImageDocsPage(props: GenerateImageDocsPageProps) {
         </div>
         <GenerateImageUsageGuide />
       </main>
-    </div>
+    </DocsLayout>
   )
 }

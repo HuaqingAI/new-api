@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -36,6 +37,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider } from '@/context/theme-provider'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   buildGenerateImageInstallPrompt,
@@ -45,7 +47,12 @@ import {
 import { GenerateImageDocsPage } from '../generate-image-page'
 
 vi.mock('@/hooks/use-system-config', () => ({
-  useSystemConfig: () => ({ systemName: 'HTH Gateway', logo: '/logo.png' }),
+  useSystemConfig: () => ({
+    systemName: 'HTH Gateway',
+    logo: '/logo.png',
+    loading: false,
+    logoLoaded: true,
+  }),
 }))
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -56,14 +63,23 @@ const execCommandDescriptor = Object.getOwnPropertyDescriptor(
   document,
   'execCommand'
 )
+let queryClient: QueryClient
 
 beforeEach(async () => {
   localStorage.clear()
+  useAuthStore.getState().auth.reset()
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  queryClient.setQueryData(['status'], { HeaderNavModules: {} })
+  queryClient.setQueryData(['notice'], { success: true, data: '' })
   await i18next.changeLanguage('en')
 })
 
 afterEach(async () => {
   cleanup()
+  queryClient.clear()
+  useAuthStore.getState().auth.reset()
   if (clipboardDescriptor) {
     Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
   } else {
@@ -87,9 +103,11 @@ function renderGenerateImagePage(release?: GenerateImageRelease) {
     wrapper: (props) => (
       <I18nextProvider i18n={i18next}>
         <ThemeProvider defaultTheme='light'>
-          <RouterContextProvider router={router}>
-            {props.children}
-          </RouterContextProvider>
+          <QueryClientProvider client={queryClient}>
+            <RouterContextProvider router={router}>
+              {props.children}
+            </RouterContextProvider>
+          </QueryClientProvider>
         </ThemeProvider>
       </I18nextProvider>
     ),

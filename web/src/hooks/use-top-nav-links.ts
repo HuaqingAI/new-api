@@ -86,6 +86,7 @@ export function useTopNavLinks(): TopNavLink[] {
   // Docs
   if (modules?.docs !== false) {
     links.push({ title: t('Docs'), href: '/docs' })
+    links.push({ title: t('Skill Marketplace'), href: '/docs/skills' })
   }
 
   links.push({ title: t('Client Downloads'), href: '/downloads' })

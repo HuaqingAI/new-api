@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -27,9 +28,10 @@ import {
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '@/i18n/config'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { DocsGuide } from '..'
 import { HoseUseDocsPage } from '../hose-use-page'
@@ -45,12 +47,32 @@ vi.mock('@/hooks/use-system-config', () => ({
   useSystemConfig: () => ({
     systemName: 'Aion Gateway',
     logo: '/logo.png',
+    loading: false,
+    logoLoaded: true,
   }),
 }))
 
 vi.mock('@/lib/lobe-icon', () => ({
   getLobeIcon: (name: string) => <span aria-hidden='true'>{name}</span>,
 }))
+
+let queryClient: QueryClient
+
+beforeEach(() => {
+  localStorage.clear()
+  useAuthStore.getState().auth.reset()
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  queryClient.setQueryData(['status'], { HeaderNavModules: {} })
+  queryClient.setQueryData(['notice'], { success: true, data: '' })
+})
+
+afterEach(() => {
+  queryClient.clear()
+  useAuthStore.getState().auth.reset()
+  localStorage.clear()
+})
 
 function renderDocsGuide() {
   const router = createRouter({
@@ -59,9 +81,11 @@ function renderDocsGuide() {
   })
   return render(
     <I18nextProvider i18n={i18n}>
-      <RouterContextProvider router={router}>
-        <DocsGuide />
-      </RouterContextProvider>
+      <QueryClientProvider client={queryClient}>
+        <RouterContextProvider router={router}>
+          <DocsGuide />
+        </RouterContextProvider>
+      </QueryClientProvider>
     </I18nextProvider>
   )
 }
@@ -75,9 +99,11 @@ function renderTutorialPage(toolId: string, systemId: string) {
   })
   return render(
     <I18nextProvider i18n={i18n}>
-      <RouterContextProvider router={router}>
-        <DocsTutorialPage toolId={toolId} systemId={systemId} />
-      </RouterContextProvider>
+      <QueryClientProvider client={queryClient}>
+        <RouterContextProvider router={router}>
+          <DocsTutorialPage toolId={toolId} systemId={systemId} />
+        </RouterContextProvider>
+      </QueryClientProvider>
     </I18nextProvider>
   )
 }
@@ -113,7 +139,9 @@ async function renderDocsRoutes(initialEntry = '/docs') {
 
   return render(
     <I18nextProvider i18n={i18n}>
-      <RouterProvider router={router} />
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
     </I18nextProvider>
   )
 }
@@ -128,6 +156,26 @@ function mockClipboardWrite() {
 }
 
 describe('DocsGuide', () => {
+  it('retains the shared navigation when the documentation guide is opened', () => {
+    renderDocsGuide()
+
+    const header = within(screen.getByRole('banner'))
+    for (const [title, href] of [
+      ['Home', '/'],
+      ['Console', '/dashboard'],
+      ['Model Square', '/pricing'],
+      ['Rankings', '/rankings'],
+      ['Docs', '/docs'],
+      ['Skill Marketplace', '/docs/skills'],
+      ['Client Downloads', '/downloads'],
+      ['About', '/about'],
+    ]) {
+      expect(
+        header.getByRole('link', { name: i18n.t(title) })
+      ).toHaveAttribute('href', href)
+    }
+  })
+
   it('links to the skill marketplace while removing the skill card from the documentation page', () => {
     renderDocsGuide()
 
@@ -175,8 +223,12 @@ describe('DocsGuide', () => {
       screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
     ).toHaveAttribute('aria-current', 'page')
 
+    const header = within(screen.getByRole('banner'))
+    expect(
+      header.getByRole('link', { name: i18n.t('Model Square') })
+    ).toHaveAttribute('href', '/pricing')
     await user.click(
-      screen.getByRole('link', { name: i18n.t('Back to documentation') })
+      header.getByRole('link', { name: i18n.t('Docs') })
     )
 
     expect(
@@ -190,6 +242,51 @@ describe('DocsGuide', () => {
     expect(
       screen.getByRole('link', { name: i18n.t('Skill Marketplace') })
     ).not.toHaveAttribute('aria-current')
+  })
+
+  it('opens the shared mobile menu and closes it after navigating to the skill marketplace', async () => {
+    const user = userEvent.setup()
+    await renderDocsRoutes()
+    const toggle = screen.getByRole('button', {
+      name: i18n.t('Toggle navigation menu'),
+    })
+    const menu = document.querySelector<HTMLElement>(
+      `[id="${toggle.getAttribute('aria-controls')}"]`
+    )
+    if (!menu) throw new Error('The mobile navigation panel is missing')
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveAttribute('aria-hidden', 'true')
+    await user.click(toggle)
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(menu).toHaveAttribute('aria-hidden', 'false')
+    expect(menu).toHaveClass('overflow-y-auto')
+    expect(menu.firstElementChild).toHaveClass('min-h-full')
+    const mobileMenu = within(menu)
+    expect(
+      mobileMenu.getByRole('link', { name: i18n.t('Model Square') })
+    ).toHaveAttribute('href', '/pricing')
+    expect(
+      mobileMenu.getByRole('link', { name: i18n.t('Rankings') })
+    ).toHaveAttribute('href', '/rankings')
+    expect(
+      mobileMenu.getByRole('link', { name: i18n.t('Docs') })
+    ).toHaveAttribute('href', '/docs')
+    await user.click(
+      mobileMenu.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    )
+
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: i18n.t('Skill Marketplace'),
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: i18n.t('Toggle navigation menu') })
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(document.body.style.overflow).toBe('')
   })
 
   it('opens the existing image generation guide from a directly loaded skill marketplace', async () => {
@@ -328,21 +425,21 @@ describe('DocsGuide', () => {
 
     expect(screen.getByRole('button', { name: /打开教程/ })).toHaveAttribute(
       'href',
-      '/docs/tutorials/claude-code/macos'
+      '/docs/tutorials/codex-desktop/windows'
     )
 
     await user.click(screen.getByRole('radio', { name: /Codex CLI/ }))
-    await user.click(screen.getByRole('radio', { name: 'Windows' }))
+    await user.click(screen.getByRole('radio', { name: 'macOS' }))
 
-    expect(screen.getByText('Codex CLI · Windows 配置教程')).toBeInTheDocument()
+    expect(screen.getByText('Codex CLI · macOS 配置教程')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /打开教程/ })).toHaveAttribute(
       'href',
-      '/docs/tutorials/codex-cli/windows'
+      '/docs/tutorials/codex-cli/macos'
     )
     expect(
-      screen.getByText(/正在 Windows 上配置 Codex CLI，使用HTH API/)
+      screen.getByText(/正在 macOS 上配置 Codex CLI，使用HTH API/)
     ).toBeInTheDocument()
-    const tutorialUrl = `${window.location.origin}/docs/tutorials/codex-cli/windows`
+    const tutorialUrl = `${window.location.origin}/docs/tutorials/codex-cli/macos`
     const promptPreview = screen.getByText((content, element) => {
       return (
         element?.tagName.toLowerCase() === 'pre' &&
@@ -382,7 +479,7 @@ describe('DocsGuide', () => {
     const promptPreview = screen.getByText((content, element) => {
       return (
         element?.tagName.toLowerCase() === 'pre' &&
-        content.includes('/docs/tutorials/claude-code/macos')
+        content.includes('/docs/tutorials/codex-desktop/windows')
       )
     })
     const prompt = promptPreview.textContent ?? ''
@@ -405,6 +502,13 @@ describe('DocsGuide', () => {
   it('renders a filled tutorial document page with the current origin', () => {
     renderTutorialPage('openclaw', 'macos')
 
+    const header = within(screen.getByRole('banner'))
+    expect(
+      header.getByRole('link', { name: i18n.t('Rankings') })
+    ).toHaveAttribute('href', '/rankings')
+    expect(
+      header.getByRole('link', { name: i18n.t('Skill Marketplace') })
+    ).toHaveAttribute('href', '/docs/skills')
     expect(
       screen.getByRole('heading', { name: 'OpenClaw · macOS 配置教程' })
     ).toBeInTheDocument()

@@ -72,7 +72,7 @@ export function Downloads() {
   )
 
   return (
-    <PublicLayout>
+    <PublicLayout showBackground>
       <div className='mx-auto max-w-6xl space-y-6 py-8'>
         <div className='space-y-2'>
           <h1 className='text-3xl font-bold tracking-tight'>

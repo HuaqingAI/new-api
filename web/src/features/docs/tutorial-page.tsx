@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/ui/markdown'
 import { cn } from '@/lib/utils'
 
-import { DocsTopBar } from './components/docs-top-bar'
+import { DocsLayout } from './components/docs-layout'
 import { getTutorialDoc, resolveTutorialMarkdown } from './tutorials'
 
 type DocsTutorialPageProps = {
@@ -198,8 +198,7 @@ export function DocsTutorialPage(props: DocsTutorialPageProps) {
   }, [headings])
 
   return (
-    <div className='bg-background text-foreground min-h-svh overflow-x-clip'>
-      <DocsTopBar />
+    <DocsLayout>
       <main className='mx-auto max-w-7xl px-4 py-10 md:px-8 md:py-14'>
         <Button
           variant='ghost'
@@ -235,6 +234,6 @@ export function DocsTutorialPage(props: DocsTutorialPageProps) {
           </section>
         )}
       </main>
-    </div>
+    </DocsLayout>
   )
 }

@@ -50,6 +50,26 @@ function renderTopNavLinks(status: Record<string, unknown>) {
 }
 
 describe('useTopNavLinks', () => {
+  it('places Skill Marketplace immediately after Docs in the default navigation', () => {
+    const { result } = renderTopNavLinks({})
+    const docsIndex = result.current.findIndex((link) => link.href === '/docs')
+
+    expect(result.current.slice(docsIndex, docsIndex + 3)).toEqual([
+      { title: i18n.t('Docs'), href: '/docs' },
+      { title: i18n.t('Skill Marketplace'), href: '/docs/skills' },
+      { title: i18n.t('Client Downloads'), href: '/downloads' },
+    ])
+  })
+
+  it('hides Docs and Skill Marketplace when the docs module is disabled', () => {
+    const { result } = renderTopNavLinks({
+      HeaderNavModules: JSON.stringify({ docs: false }),
+    })
+
+    expect(result.current.map((link) => link.href)).not.toContain('/docs')
+    expect(result.current.map((link) => link.href)).not.toContain('/docs/skills')
+  })
+
   it('uses the local docs route even when status carries an external docs link', () => {
     const { result } = renderTopNavLinks({
       docs_link: 'https://docs.newapi.pro/',

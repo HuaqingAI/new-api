@@ -18,10 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TopNavLink } from '../types'
 import { PublicHeader, type PublicHeaderProps } from './public-header'
+import { PublicPageBackground } from './public-page-background'
 
 type PublicLayoutProps = {
   children: React.ReactNode
   showMainContainer?: boolean
+  showBackground?: boolean
   navContent?: React.ReactNode
   headerProps?: Omit<PublicHeaderProps, 'navContent'>
   navLinks?: TopNavLink[]
@@ -33,6 +35,15 @@ type PublicLayoutProps = {
 }
 
 export function PublicLayout(props: PublicLayoutProps) {
+  let content = props.children
+  if (props.showMainContainer !== false) {
+    content = (
+      <main className='container px-4 py-6 pt-20 md:px-4'>
+        {props.children}
+      </main>
+    )
+  }
+
   return (
     <div className='bg-background text-foreground relative min-h-svh overflow-x-clip'>
       <PublicHeader
@@ -46,12 +57,11 @@ export function PublicLayout(props: PublicLayoutProps) {
         {...props.headerProps}
       />
 
-      {props.showMainContainer !== false ? (
-        <main className='container px-4 py-6 pt-20 md:px-4'>
-          {props.children}
-        </main>
+      {props.showBackground && <PublicPageBackground />}
+      {props.showBackground ? (
+        <div className='relative'>{content}</div>
       ) : (
-        props.children
+        content
       )}
     </div>
   )

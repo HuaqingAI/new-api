@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -30,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { HoseUseDocsPage } from '../hose-use-page'
 
@@ -38,7 +40,12 @@ vi.mock('@/components/theme-switch', () => ({
 }))
 
 vi.mock('@/hooks/use-system-config', () => ({
-  useSystemConfig: () => ({ systemName: 'HTH Gateway', logo: '/logo.png' }),
+  useSystemConfig: () => ({
+    systemName: 'HTH Gateway',
+    logo: '/logo.png',
+    loading: false,
+    logoLoaded: true,
+  }),
 }))
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -50,9 +57,16 @@ const execCommandDescriptor = Object.getOwnPropertyDescriptor(
   'execCommand'
 )
 let language: i18n
+let queryClient: QueryClient
 
 beforeEach(async () => {
   localStorage.clear()
+  useAuthStore.getState().auth.reset()
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  queryClient.setQueryData(['status'], { HeaderNavModules: {} })
+  queryClient.setQueryData(['notice'], { success: true, data: '' })
   language = createInstance()
   await language.use(initReactI18next).init({
     lng: 'en',
@@ -66,6 +80,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  queryClient.clear()
+  useAuthStore.getState().auth.reset()
   language.off('languageChanged')
   if (clipboardDescriptor) {
     Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
@@ -87,9 +103,11 @@ function renderHoseUsePage() {
   })
   return render(
     <I18nextProvider i18n={language}>
-      <RouterContextProvider router={router}>
-        <HoseUseDocsPage />
-      </RouterContextProvider>
+      <QueryClientProvider client={queryClient}>
+        <RouterContextProvider router={router}>
+          <HoseUseDocsPage />
+        </RouterContextProvider>
+      </QueryClientProvider>
     </I18nextProvider>
   )
 }

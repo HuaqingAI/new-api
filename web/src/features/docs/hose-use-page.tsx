@@ -24,7 +24,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 
-import { DocsTopBar } from './components/docs-top-bar'
+import { DocsLayout } from './components/docs-layout'
 import { HoseUseUsageGuide } from './components/hose-use-usage-guide'
 import { SkillInstallCard } from './components/skill-install-card'
 import { buildHoseUseInstallPrompt, HOSE_USE_RELEASE } from './hose-use-content'
@@ -52,8 +52,7 @@ export function HoseUseDocsPage() {
   ]
 
   return (
-    <div className='bg-background text-foreground min-h-svh overflow-x-clip'>
-      <DocsTopBar />
+    <DocsLayout>
       <main className='mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-12'>
         <Button
           role='link'
@@ -186,6 +185,6 @@ export function HoseUseDocsPage() {
         </div>
         <HoseUseUsageGuide />
       </main>
-    </div>
+    </DocsLayout>
   )
 }

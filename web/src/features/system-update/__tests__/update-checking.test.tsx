@@ -242,6 +242,80 @@ describe('administrator update entry', () => {
     ).toHaveLength(2)
   })
 
+  test.each([
+    { latest: 'v1.0.0-rc.52', hasUpdate: true },
+    { latest: 'v1.0.0-rc.51', hasUpdate: false },
+    { latest: 'v1.0.0-rc.50', hasUpdate: false },
+    {
+      latest: 'v1.0.0-rc.52',
+      hasUpdate: true,
+      applicationVersion: 'v1.0.0-rc.51',
+    },
+  ])(
+    'displays the upstream version from an application release and compares it with $latest',
+    async (fixture) => {
+      const user = userEvent.setup()
+      const applicationVersion =
+        fixture.applicationVersion ??
+        'v0.3.7-20261211150429+new-api.v1.0.0-rc.51'
+      const status = { version: applicationVersion }
+      client.setQueryData(STATUS_QUERY_KEY, status)
+      vi.mocked(api.get).mockResolvedValue({
+        data: { success: true, data: status },
+      })
+      respondWithRelease(fixture.latest)
+      render(<SystemUpdateAction />, { wrapper: Wrapper })
+
+      const trigger = await screen.findByRole('button', {
+        name: fixture.hasUpdate
+          ? `New version available: ${fixture.latest}`
+          : 'Check for updates',
+      })
+      await user.click(trigger)
+      const dialog = await screen.findByRole('dialog', {
+        name: 'System updates',
+      })
+      const currentVersion = within(dialog)
+        .getByText('Current version')
+        .closest('div')
+      expect(currentVersion).toHaveTextContent(
+        /^Current versionv1\.0\.0-rc\.51$/
+      )
+      expect(
+        await within(dialog).findByText(
+          fixture.hasUpdate
+            ? `New version available: ${fixture.latest}`
+            : 'No newer version available.',
+          { selector: 'p' }
+        )
+      ).toBeVisible()
+      expect(client.getQueryData(STATUS_QUERY_KEY)).toEqual(status)
+    }
+  )
+
+  test('keeps an unrecognized application version visible without claiming an update result', async () => {
+    const user = userEvent.setup()
+    const status = { version: 'custom-build-20261211' }
+    client.setQueryData(STATUS_QUERY_KEY, status)
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: status },
+    })
+    respondWithRelease('v1.0.0-rc.52')
+    render(<SystemUpdateAction />, { wrapper: Wrapper })
+
+    await user.click(screen.getByRole('button', { name: 'Check for updates' }))
+    const dialog = await screen.findByRole('dialog', { name: 'System updates' })
+    expect(within(dialog).getByText(status.version)).toBeVisible()
+    expect(await within(dialog).findByText('v1.0.0-rc.52')).toBeVisible()
+    expect(
+      within(dialog).queryByText('No newer version available.')
+    ).not.toBeInTheDocument()
+    expect(
+      within(dialog).queryByText('New version available: v1.0.0-rc.52')
+    ).not.toBeInTheDocument()
+    expect(client.getQueryData(STATUS_QUERY_KEY)).toEqual(status)
+  })
+
   test.each(['', 'v0.0.0'])(
     'shows an unknown current version for %s and allows ignoring the fetched release',
     async (version) => {

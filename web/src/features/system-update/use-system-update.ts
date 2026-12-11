@@ -148,7 +148,7 @@ export function useSystemUpdate() {
     }
   }, [isAdmin, queryClient])
 
-  const version = status?.version?.trim()
+  const version = status?.version?.split('+new-api.').at(-1)?.trim()
   const currentVersion =
     version === 'v0.0.0' || version === '0.0.0'
       ? undefined

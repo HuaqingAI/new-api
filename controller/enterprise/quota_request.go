@@ -91,16 +91,17 @@ func ListQuotaRequests(c *gin.Context) {
 		pageSize = 100
 	}
 	pageResult, err := entservice.NewQuotaRequestService(model.DB).ListPage(entservice.QuotaRequestListQuery{
-		TenantId:        tenantId,
-		DepartmentId:    valueOrZero(query.DepartmentId),
-		RequesterUserId: valueOrZero(query.RequesterUserId),
-		ActorId:         c.GetInt("id"),
-		IncludePending:  query.IncludePending == nil || *query.IncludePending,
-		Limit:           pageSize,
-		View:            query.View,
-		Status:          query.Status,
-		Page:            page,
-		PageSize:        pageSize,
+		TenantId:         tenantId,
+		DepartmentId:     valueOrZero(query.DepartmentId),
+		RequesterUserId:  valueOrZero(query.RequesterUserId),
+		RequesterKeyword: query.RequesterKeyword,
+		ActorId:          c.GetInt("id"),
+		IncludePending:   query.IncludePending == nil || *query.IncludePending,
+		Limit:            pageSize,
+		View:             query.View,
+		Status:           query.Status,
+		Page:             page,
+		PageSize:         pageSize,
 	})
 	if err != nil {
 		writeQuotaRequestError(c, err)

@@ -19,15 +19,16 @@ type DecideQuotaRequestRequest struct {
 }
 
 type QuotaRequestListQuery struct {
-	TenantId        *int   `form:"tenant_id"`
-	DepartmentId    *int   `form:"department_id"`
-	RequesterUserId *int   `form:"requester_user_id"`
-	IncludePending  *bool  `form:"include_pending,omitempty"`
-	Limit           *int   `form:"limit,omitempty"`
-	View            string `form:"view,omitempty"`
-	Status          string `form:"status,omitempty"`
-	Page            *int   `form:"page,omitempty"`
-	PageSize        *int   `form:"page_size,omitempty"`
+	TenantId         *int   `form:"tenant_id"`
+	DepartmentId     *int   `form:"department_id"`
+	RequesterUserId  *int   `form:"requester_user_id"`
+	RequesterKeyword string `form:"requester_keyword,omitempty"`
+	IncludePending   *bool  `form:"include_pending,omitempty"`
+	Limit            *int   `form:"limit,omitempty"`
+	View             string `form:"view,omitempty"`
+	Status           string `form:"status,omitempty"`
+	Page             *int   `form:"page,omitempty"`
+	PageSize         *int   `form:"page_size,omitempty"`
 }
 
 type QuotaRequestItem struct {

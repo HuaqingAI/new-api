@@ -202,20 +202,84 @@ it('keeps fulfilled approvals in history and applies real server status and requ
     screen.getByRole('combobox', { name: 'Request status' })
   ).toHaveTextContent('Approved and fulfilled')
   await user.type(
-    screen.getByRole('textbox', { name: 'Requester User ID' }),
-    '9'
+    screen.getByRole('textbox', { name: 'Requester' }),
+    'employee'
   )
   await waitFor(() =>
     expect(get).toHaveBeenLastCalledWith('/api/enterprise/quota-requests', {
       params: expect.objectContaining({
         view: 'history',
         status: 'fulfilled',
-        requester_user_id: 9,
+        requester_keyword: 'employee',
         page: 1,
       }),
     })
   )
 })
+
+it.each([
+  { tab: 'Pending my approval', view: 'approval', keyword: '  陈晓  ' },
+  { tab: 'Request history', view: 'history', keyword: '  chen_xiao  ' },
+])(
+  'filters $tab by requester text and clears the filter without changing the scope',
+  async (fixture) => {
+    const user = userEvent.setup()
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [], total: 41 } },
+    })
+    render(<OrganizationRequests tenantId={12} departmentId={14} />, {
+      wrapper: Wrapper,
+    })
+    await user.click(screen.getByRole('tab', { name: fixture.tab }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Go to next page' })
+      ).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    expect(await screen.findByText('2 / 3')).toBeVisible()
+
+    const requester = screen.getByRole('textbox', { name: 'Requester' })
+    await user.type(requester, fixture.keyword)
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith('/api/enterprise/quota-requests', {
+        params: expect.objectContaining({
+          tenant_id: 12,
+          department_id: 14,
+          view: fixture.view,
+          requester_keyword: fixture.keyword.trim(),
+          page: 1,
+          page_size: 20,
+        }),
+      })
+    )
+    expect(requester).not.toHaveAttribute('inputmode', 'numeric')
+    expect(requester).not.toHaveAttribute('aria-invalid', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith('/api/enterprise/quota-requests', {
+        params: expect.objectContaining({
+          requester_keyword: fixture.keyword.trim(),
+          page: 2,
+        }),
+      })
+    )
+    await user.clear(requester)
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith('/api/enterprise/quota-requests', {
+        params: expect.objectContaining({
+          tenant_id: 12,
+          department_id: 14,
+          view: fixture.view,
+          requester_keyword: undefined,
+          page: 1,
+        }),
+      })
+    )
+    expect(screen.getByText('1 / 3')).toBeVisible()
+  }
+)
 
 it('lets a department owner act on the server approval scope without exposing administrator controls', async () => {
   const user = userEvent.setup()
@@ -323,6 +387,127 @@ it('pages governance actions without a department filter and exposes notificatio
     screen.queryByRole('button', { name: 'Resend' })
   ).not.toBeInTheDocument()
 })
+
+it('offers only supported notification sources while retaining all timeline sources', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  render(<OrganizationGovernance tenantId={0} />, { wrapper: Wrapper })
+  await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
+  await user.click(screen.getByRole('combobox', { name: 'Record type' }))
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual(['All record types', 'Quota requests', 'Member wallet allocations'])
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: 'Governance timeline' }))
+  await user.click(screen.getByRole('combobox', { name: 'Record type' }))
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent)
+  ).toEqual([
+    'All record types',
+    'Administrative actions',
+    'Quota requests',
+    'Member wallet allocations',
+    'Department budget delegations',
+  ])
+})
+
+it.each([
+  {
+    label: 'Administrative actions',
+    source: 'admin_action',
+    expected: undefined,
+  },
+  {
+    label: 'Department budget delegations',
+    source: 'budget_delegation',
+    expected: undefined,
+  },
+  {
+    label: 'Quota requests',
+    source: 'quota_request',
+    expected: 'quota_request',
+  },
+  {
+    label: 'Member wallet allocations',
+    source: 'quota_allocation',
+    expected: 'quota_allocation',
+  },
+])(
+  'uses a supported source when switching from $label to notification delivery',
+  async (fixture) => {
+    const user = userEvent.setup()
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      const source = (config?.params as { source_type?: string } | undefined)
+        ?.source_type
+      if (
+        url.endsWith('/notifications') &&
+        source &&
+        !['quota_request', 'quota_allocation'].includes(source)
+      ) {
+        return {
+          data: { success: false, message: 'Invalid notification source' },
+        }
+      }
+      return { data: { success: true, data: { items: [], total: 201 } } }
+    })
+    render(<OrganizationGovernance tenantId={12} departmentId={14} />, {
+      wrapper: Wrapper,
+    })
+    await user.click(screen.getByRole('combobox', { name: 'Record type' }))
+    await user.click(screen.getByRole('option', { name: fixture.label }))
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith(
+        '/api/enterprise/governance/timeline',
+        {
+          params: expect.objectContaining({ source_type: fixture.source }),
+        }
+      )
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Rows per page' }))
+    await user.click(screen.getByRole('option', { name: /^100$/ }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Go to next page' })
+      ).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    expect(await screen.findByText('2 / 3')).toBeVisible()
+    get.mockClear()
+
+    await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith(
+        '/api/enterprise/governance/notifications',
+        {
+          params: expect.objectContaining({
+            tenant_id: 12,
+            department_id: 14,
+            source_type: fixture.expected,
+            page: 1,
+            page_size: 100,
+          }),
+        }
+      )
+    )
+    expect(
+      screen.getByRole('combobox', { name: 'Record type' })
+    ).toHaveTextContent(fixture.expected ? fixture.label : 'All record types')
+    expect(screen.getByText('1 / 3')).toBeVisible()
+    expect(
+      screen.queryByText('Invalid notification source')
+    ).not.toBeInTheDocument()
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/enterprise/governance/notifications',
+      { params: expect.objectContaining({ source_type: 'admin_action' }) }
+    )
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/enterprise/governance/notifications',
+      { params: expect.objectContaining({ source_type: 'budget_delegation' }) }
+    )
+  }
+)
 
 it('keeps allocation records within the existing allocation or delegation source and resets pagination on a source change', async () => {
   const user = userEvent.setup()
@@ -550,8 +735,8 @@ it.each(['requester', 'request status', 'record type'])(
     expect(await screen.findByText('2 / 3')).toBeVisible()
     if (filter === 'requester') {
       await user.type(
-        screen.getByRole('textbox', { name: 'Requester User ID' }),
-        '9'
+        screen.getByRole('textbox', { name: 'Requester' }),
+        'employee'
       )
     } else {
       await user.click(
@@ -573,7 +758,7 @@ it.each(['requester', 'request status', 'record type'])(
         ? '/api/enterprise/governance/timeline'
         : '/api/enterprise/quota-requests'
     let params: Record<string, string | number>
-    if (filter === 'requester') params = { requester_user_id: 9 }
+    if (filter === 'requester') params = { requester_keyword: 'employee' }
     else if (filter === 'record type') params = { source_type: 'admin_action' }
     else params = { status: 'fulfilled' }
     await waitFor(() =>

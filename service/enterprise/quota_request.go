@@ -45,16 +45,17 @@ type DecideQuotaRequestInput struct {
 }
 
 type QuotaRequestListQuery struct {
-	TenantId        int
-	DepartmentId    int
-	RequesterUserId int
-	ActorId         int
-	IncludePending  bool
-	Limit           int
-	View            string
-	Status          string
-	Page            int
-	PageSize        int
+	TenantId         int
+	DepartmentId     int
+	RequesterUserId  int
+	RequesterKeyword string
+	ActorId          int
+	IncludePending   bool
+	Limit            int
+	View             string
+	Status           string
+	Page             int
+	PageSize         int
 }
 
 type QuotaRequestItem struct {
@@ -227,6 +228,11 @@ func (s *QuotaRequestService) ListPage(query QuotaRequestListQuery) (QuotaReques
 	}
 	if query.RequesterUserId > 0 {
 		db = db.Where("enterprise_quota_requests.requester_user_id = ?", query.RequesterUserId)
+	}
+	if keyword := strings.TrimSpace(query.RequesterKeyword); keyword != "" {
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword) + "%"
+		requesters := s.db.Table("users").Select("id").Where("(LOWER(username) LIKE LOWER(?) ESCAPE '!' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
+		db = db.Where("enterprise_quota_requests.requester_user_id IN (?)", requesters)
 	}
 	if query.IncludePending {
 		db = db.Where("enterprise_quota_requests.status IN ?", []string{

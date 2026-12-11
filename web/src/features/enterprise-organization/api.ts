@@ -555,6 +555,7 @@ export async function getQuotaRequests(params: {
   department_id?: number
   tenant_id?: number
   requester_user_id?: number
+  requester_keyword?: string
   include_pending?: boolean
   limit?: number
   view?: 'history' | 'approval'

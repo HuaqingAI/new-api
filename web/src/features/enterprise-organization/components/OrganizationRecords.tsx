@@ -41,6 +41,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
@@ -95,13 +96,10 @@ function OrganizationRequestList(props: OrganizationScope) {
   const [view, setView] = useState<'approval' | 'history'>('approval')
   const [status, setStatus] = useState('all')
   const [requester, setRequester] = useState('')
+  const requesterKeyword = useDebounce(requester.trim(), 300)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
   const [drafts, setDrafts] = useState<Record<number, DecisionDraft>>({})
-  const requesterId = requester.trim() === '' ? undefined : Number(requester)
-  const validRequester =
-    requesterId === undefined ||
-    (Number.isSafeInteger(requesterId) && requesterId > 0)
   const statusOptions = [
     { value: 'all', label: t('All statuses') },
     { value: 'submitted', label: t('Submitted') },
@@ -120,7 +118,7 @@ function OrganizationRequestList(props: OrganizationScope) {
       props.departmentId ?? 'all',
       view,
       status,
-      requester,
+      requesterKeyword,
       page,
       pageSize,
     ],
@@ -132,14 +130,14 @@ function OrganizationRequestList(props: OrganizationScope) {
           view,
           status: view === 'approval' ? 'submitted' : undefined,
           ...(view === 'history' && status !== 'all' ? { status } : {}),
-          requester_user_id: requesterId,
+          requester_keyword: requesterKeyword || undefined,
           page,
           page_size: pageSize,
         })
       )
       return result.data ?? { items: [], total: 0 }
     },
-    enabled: validRequester,
+    enabled: requester.trim() === requesterKeyword,
     meta: { errorToast: false },
   })
   const decision = useMutation({
@@ -230,13 +228,12 @@ function OrganizationRequestList(props: OrganizationScope) {
               </div>
             ) : null}
             <div className='space-y-1'>
-              <Label htmlFor={requesterInputId}>{t('Requester User ID')}</Label>
+              <Label htmlFor={requesterInputId}>{t('Requester')}</Label>
               <Input
                 id={requesterInputId}
                 className='w-48'
-                inputMode='numeric'
-                aria-label={t('Requester User ID')}
-                aria-invalid={!validRequester}
+                aria-label={t('Requester')}
+                placeholder={t('Nickname or username')}
                 value={requester}
                 onChange={(event) => {
                   setRequester(event.target.value)
@@ -245,11 +242,6 @@ function OrganizationRequestList(props: OrganizationScope) {
               />
             </div>
           </div>
-          {!validRequester ? (
-            <p role='alert' className='text-destructive text-sm'>
-              {t('Enter a positive requester user ID.')}
-            </p>
-          ) : null}
           <TabsContent value={view}>
             {query.isError ? (
               <ErrorState
@@ -257,7 +249,7 @@ function OrganizationRequestList(props: OrganizationScope) {
                 onRetry={() => void query.refetch()}
               />
             ) : null}
-            {!query.isError && validRequester ? (
+            {!query.isError ? (
               <QuotaRequestTable
                 items={query.data?.items ?? []}
                 loading={query.isLoading}
@@ -285,7 +277,7 @@ function OrganizationRequestList(props: OrganizationScope) {
               />
             ) : null}
           </TabsContent>
-          {!query.isError && validRequester ? (
+          {!query.isError ? (
             <OrganizationRecordPagination
               items={query.data?.items ?? []}
               total={query.data?.total ?? 0}
@@ -323,14 +315,19 @@ function OrganizationGovernanceList(props: GovernanceProps) {
   const [source, setSource] = useState('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
+  const notifications = view === 'notifications'
+  const notificationSources = new Set([
+    'all',
+    'quota_request',
+    'quota_allocation',
+  ])
   const sourceOptions = [
     { value: 'all', label: t('All record types') },
     { value: 'admin_action', label: t('Administrative actions') },
     { value: 'quota_request', label: t('Quota requests') },
     { value: 'quota_allocation', label: t('Member wallet allocations') },
     { value: 'budget_delegation', label: t('Department budget delegations') },
-  ]
-  const notifications = view === 'notifications'
+  ].filter((option) => !notifications || notificationSources.has(option.value))
   const sourceType = allocations ? view : source
   const params = {
     tenant_id: props.tenantId,
@@ -377,6 +374,9 @@ function OrganizationGovernanceList(props: GovernanceProps) {
       <Tabs
         value={view}
         onValueChange={(value) => {
+          if (value === 'notifications' && !notificationSources.has(source)) {
+            setSource('all')
+          }
           setView(String(value))
           setPage(1)
         }}

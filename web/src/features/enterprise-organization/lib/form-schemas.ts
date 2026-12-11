@@ -1,0 +1,209 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { z } from 'zod'
+
+import type { EnterpriseBudgetErrorData } from '../types'
+
+export function createRenameUsernameSchema(t: (key: string) => string) {
+  return z.object({
+    tenant_id: z.coerce.number().int().nonnegative(),
+    new_username: z
+      .string()
+      .trim()
+      .min(3, t('Username must be 3-20 characters'))
+      .max(20, t('Username must be 3-20 characters'))
+      .regex(
+        /^[a-z0-9]+(?:_[a-z0-9]+)*$/,
+        t(
+          'Username can only use lowercase letters, numbers, and single underscores'
+        )
+      ),
+  })
+}
+
+export function createBudgetSchema(t: (key: string) => string) {
+  return z
+    .object({
+      tenant_id: z.coerce.number().int().nonnegative(),
+      department_id: z.coerce.number().int().positive(),
+      type: z.enum(['balance', 'subscription']),
+      total_quota: z.coerce.number().int().nonnegative(),
+      cycle_quota: z.coerce.number().int().nonnegative(),
+      cycle_type: z.enum(['daily', 'weekly', 'monthly', 'custom']),
+      cycle_started_at: z.string().trim(),
+      custom_seconds: z.coerce.number().int().nonnegative(),
+      expires_at: z.string().trim(),
+    })
+    .superRefine((value, ctx) => {
+      if (value.type === 'balance' && value.total_quota <= 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['total_quota'],
+          message: t('Balance budget quota must be greater than 0'),
+        })
+      }
+      if (value.type === 'subscription') {
+        if (value.cycle_quota <= 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['cycle_quota'],
+            message: t(
+              'Subscription budget cycle quota must be greater than 0'
+            ),
+          })
+        }
+        if (!value.cycle_started_at) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['cycle_started_at'],
+            message: t('Subscription budget cycle start time is required'),
+          })
+        }
+        if (value.cycle_type === 'custom' && value.custom_seconds <= 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['custom_seconds'],
+            message: t('Custom cycle must be greater than 0 seconds'),
+          })
+        }
+      }
+    })
+}
+
+export function createAllocationSchema(t: (key: string) => string) {
+  return z.object({
+    tenant_id: z.coerce.number().int().nonnegative(),
+    department_id: z.coerce.number().int().positive(),
+    department_budget_id: z.coerce.number().int().positive(),
+    target_user_id: z.coerce.number().int().positive(),
+    committed_quota: z.coerce
+      .number()
+      .int()
+      .positive({
+        message: t('Allocation quota must be greater than 0'),
+      }),
+    reason: z.string().trim().max(500).default(''),
+  })
+}
+
+export function createDelegationSchema(t: (key: string) => string) {
+  return z.object({
+    tenant_id: z.coerce.number().int().nonnegative(),
+    source_department_id: z.coerce.number().int().positive(),
+    source_budget_id: z.coerce.number().int().positive(),
+    target_department_id: z.coerce.number().int().positive(),
+    target_budget_id: z.coerce.number().int().positive(),
+    committed_quota: z.coerce
+      .number()
+      .int()
+      .positive({
+        message: t('Delegation quota must be greater than 0'),
+      }),
+    reason: z.string().trim().max(500).default(''),
+  })
+}
+
+export function createQuotaRequestSchema(t: (key: string) => string) {
+  return z.object({
+    tenant_id: z.coerce.number().int().nonnegative(),
+    department_id: z.coerce.number().int().positive(),
+    department_budget_id: z.coerce
+      .number()
+      .int()
+      .positive({
+        message: t('Choose a target budget pool'),
+      }),
+    budget_mode: z.enum(['department_budget', 'public_budget']),
+    requested_quota: z.coerce
+      .number()
+      .int()
+      .positive({
+        message: t('Requested quota must be greater than 0'),
+      }),
+    request_reason: z.string().trim().max(500).default(''),
+  })
+}
+
+export function createBudgetResizeSchema(t: (key: string) => string) {
+  return z.object({
+    quota: z.coerce
+      .number()
+      .int()
+      .positive({
+        message: t('Budget pool capacity must be greater than 0'),
+      }),
+  })
+}
+
+export function createQuotaRequestDecisionSchema(t: (key: string) => string) {
+  return z
+    .object({
+      action: z.enum(['approve', 'reject']),
+      approved_quota: z.coerce.number().int().nonnegative(),
+      approval_reason: z.string().trim().max(500).default(''),
+      rejected_reason: z.string().trim().max(500).default(''),
+    })
+    .superRefine((value, ctx) => {
+      if (value.action === 'approve') {
+        if (value.approved_quota <= 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['approved_quota'],
+            message: t('Approved quota must be greater than 0'),
+          })
+        }
+        if (!value.approval_reason) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['approval_reason'],
+            message: t('Approval reason is required'),
+          })
+        }
+      }
+      if (value.action === 'reject' && !value.rejected_reason) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['rejected_reason'],
+          message: t('Rejected requests must include a reject reason'),
+        })
+      }
+    })
+}
+
+export function __testRenderApiMessage(
+  result: { message?: string; data?: unknown } | null | undefined,
+  translator: (key: string) => string
+) {
+  if (!result) return translator('Request failed')
+  const maybeReason =
+    result.data && typeof result.data === 'object' && 'reason' in result.data
+      ? (result.data as EnterpriseBudgetErrorData).reason
+      : undefined
+  if (maybeReason) return translator(maybeReason)
+  if (result.message) return translator(result.message)
+  return translator('Request failed')
+}
+
+export function __testRenderUsernameMutationMessage(
+  result: { message?: string } | null | undefined,
+  translator: (key: string) => string
+) {
+  if (!result?.message) return translator('Request failed')
+  return translator(result.message)
+}

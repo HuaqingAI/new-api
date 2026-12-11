@@ -20,11 +20,14 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
+  getCoreRowModel,
+  getPaginationRowModel,
+  useReactTable,
+} from '@tanstack/react-table'
+import {
   Building2,
   CalendarClock,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Coins,
   CreditCard,
   History,
@@ -52,6 +55,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
+import { DataTablePagination } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -169,8 +173,15 @@ import {
 import { DepartmentTree } from './components/DepartmentTree'
 import { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkActions'
 import { EnterpriseUserDisplay } from './components/EnterpriseUserDisplay'
-import { GovernanceNotificationSummary } from './components/GovernanceNotificationSummary'
-import { GovernanceTargetDisplay } from './components/GovernanceTargetDisplay'
+import { OrganizationDirectory } from './components/OrganizationDirectory'
+import {
+  OrganizationGovernance,
+  OrganizationRequests,
+} from './components/OrganizationRecords'
+import {
+  GovernanceActivityCard,
+  QuotaRequestTable,
+} from './components/OrganizationRecordTables'
 import { useDepartmentTree } from './hooks/use-department-tree'
 import {
   createRenameUsernameSchema,
@@ -182,7 +193,6 @@ import {
   __testRenderApiMessage,
   __testRenderUsernameMutationMessage,
 } from './lib/form-schemas'
-import { governanceActionLabel } from './lib/governance-display'
 import {
   findDepartmentNode,
   getCollapsedDepartmentIds,
@@ -226,15 +236,19 @@ import type {
   EffectiveDepartmentOwnerItem,
   DepartmentOwnerFactItem,
   DepartmentTreeNode,
-  GovernanceNotificationItem,
-  GovernanceTimelineItem,
   MembershipStatus,
   QuotaAllocationItem,
-  QuotaRequestItem,
   UserDepartmentItem,
 } from './types'
 
 const enterpriseOrganizationRoute = '/_authenticated/enterprise-organization/'
+
+export {
+  GovernanceActivityCard,
+  QuotaRequestTable,
+} from './components/OrganizationRecordTables'
+
+const emptyDepartments: DepartmentTreeNode[] = []
 
 function useCurrentAuthUser() {
   return (
@@ -339,7 +353,7 @@ export function EnterpriseOrganization() {
     from: enterpriseOrganizationRoute,
   }) as EnterpriseOrganizationSearch
   const {
-    data: departments = [],
+    data: departments = emptyDepartments,
     isLoading,
     isFetching,
     refetch,
@@ -413,13 +427,23 @@ export function EnterpriseOrganization() {
     })
   }
 
-  const handleSelectedBudgetChange = (budgetId: number | null) => {
+  const handleSelectedBudgetChange = (
+    budgetId: number | null,
+    budgetDepartmentId?: number
+  ) => {
     const nextBudgetId = budgetId ?? undefined
-    if (search.budget_id === nextBudgetId) return
+    const nextDepartmentId = budgetDepartmentId ?? search.dept_id
+    if (
+      search.budget_id === nextBudgetId &&
+      search.dept_id === nextDepartmentId
+    ) {
+      return
+    }
     navigate({
       to: '/enterprise-organization',
       search: (prev) => ({
         ...prev,
+        dept_id: nextDepartmentId,
         budget_id: nextBudgetId,
       }),
       replace: true,
@@ -493,7 +517,7 @@ export function EnterpriseOrganization() {
                 />
               </CardContent>
             </Card>
-            <div className='min-h-0 overflow-y-auto pr-1'>
+            <div className='min-h-0 overflow-y-auto p-1'>
               <EnterpriseOrganizationWorkspace
                 currentDepartment={currentDepartment}
                 parentDepartment={parentDepartment}
@@ -1038,369 +1062,8 @@ export function PublicBudgetPoolPanel({ tenantId }: { tenantId: number }) {
   )
 }
 
-function QuotaApprovalInbox({
-  departmentId,
-  tenantId,
-}: {
-  departmentId: number | null
-  tenantId: number
-}) {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const userRole = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const [page, setPage] = useState(1)
-  const pageSize = 20
-
-  useEffect(() => {
-    setPage(1)
-  }, [departmentId, tenantId])
-
-  const query = useQuery({
-    queryKey: [
-      ...quotaRequestQueryScopeKey(departmentId ?? 0, tenantId),
-      'approval-inbox',
-      page,
-      pageSize,
-    ],
-    queryFn: async () => {
-      const result = await getQuotaRequests({
-        tenant_id: tenantId,
-        department_id: departmentId ?? undefined,
-        view: 'approval',
-        status: 'submitted',
-        page,
-        page_size: pageSize,
-      })
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return (
-        result.data ?? {
-          items: [],
-          total: 0,
-          page,
-          page_size: pageSize,
-        }
-      )
-    },
-  })
-  const items = query.data?.items ?? []
-  const total = query.data?.total ?? 0
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const [drafts, setDrafts] = useState<
-    Record<
-      number,
-      { approvedQuota: string; approvalReason: string; rejectedReason: string }
-    >
-  >({})
-  const decisionMutation = useMutation({
-    mutationFn: async ({
-      requestId,
-      payload,
-    }: {
-      requestId: number
-      payload: Parameters<typeof decideQuotaRequest>[1]
-    }) => decideQuotaRequest(requestId, { ...payload, tenant_id: tenantId }),
-    onSuccess: async (result) => {
-      if (!result.success) {
-        toast.error(result.message || t('Request failed'))
-        return
-      }
-      await queryClient.invalidateQueries({
-        queryKey: [
-          ...quotaRequestQueryScopeKey(departmentId ?? 0, tenantId),
-          'approval-inbox',
-        ],
-      })
-      toast.success(t('Quota request processed'))
-    },
-  })
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          {departmentId
-            ? t('Department quota approvals')
-            : t('Quota approvals')}
-        </CardTitle>
-        <CardDescription>
-          {departmentId
-            ? t('Pending requests for the selected department.')
-            : t('Pending requests in your approval scope.')}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <QuotaRequestTable
-          items={items}
-          loading={query.isLoading}
-          decisionDrafts={drafts}
-          onDecisionDraftChange={(requestId, patch) =>
-            setDrafts((current) => ({
-              ...current,
-              [requestId]: {
-                approvedQuota:
-                  patch.approvedQuota ??
-                  current[requestId]?.approvedQuota ??
-                  '',
-                approvalReason:
-                  patch.approvalReason ??
-                  current[requestId]?.approvalReason ??
-                  '',
-                rejectedReason:
-                  patch.rejectedReason ??
-                  current[requestId]?.rejectedReason ??
-                  '',
-              },
-            }))
-          }
-          onApprove={(item) => {
-            const draft = drafts[item.id]
-            decisionMutation.mutate({
-              requestId: item.id,
-              payload: {
-                action: 'approve',
-                approved_quota: Number(
-                  draft?.approvedQuota || item.requested_quota
-                ),
-                approval_reason:
-                  draft?.approvalReason || t('Approved in workspace'),
-              },
-            })
-          }}
-          onReject={(item) => {
-            const draft = drafts[item.id]
-            decisionMutation.mutate({
-              requestId: item.id,
-              payload: {
-                action: 'reject',
-                rejected_reason:
-                  draft?.rejectedReason || t('Rejected in workspace'),
-              },
-            })
-          }}
-          pendingRequestId={
-            decisionMutation.isPending
-              ? (decisionMutation.variables?.requestId ?? null)
-              : null
-          }
-          canGovern={userRole >= ROLE.ADMIN || items.length > 0}
-        />
-        {total > pageSize ? (
-          <div className='mt-4 flex items-center justify-between border-t pt-3'>
-            <div className='text-muted-foreground text-sm'>
-              {t('Page {{current}} of {{total}}', {
-                current: page,
-                total: totalPages,
-              })}
-            </div>
-            <div className='flex items-center gap-2'>
-              <Button
-                type='button'
-                variant='outline'
-                size='icon'
-                aria-label={t('Previous page')}
-                title={t('Previous page')}
-                disabled={page <= 1 || query.isFetching}
-                onClick={() => setPage((current) => Math.max(1, current - 1))}
-              >
-                <ChevronLeft className='size-4' />
-              </Button>
-              <Button
-                type='button'
-                variant='outline'
-                size='icon'
-                aria-label={t('Next page')}
-                title={t('Next page')}
-                disabled={page >= totalPages || query.isFetching}
-                onClick={() =>
-                  setPage((current) => Math.min(totalPages, current + 1))
-                }
-              >
-                <ChevronRight className='size-4' />
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </CardContent>
-    </Card>
-  )
-}
-
 export function EnterpriseOrganizationOverview() {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
-  const search = useSearch({
-    from: enterpriseOrganizationRoute,
-  }) as EnterpriseOrganizationSearch
-  const {
-    data: departments = [],
-    isLoading,
-    isFetching,
-    refetch,
-  } = useDepartmentTree()
-  const resolvedSelection = useMemo(
-    () => resolveDepartmentSelection(departments, search.dept_id),
-    [departments, search.dept_id]
-  )
-  const currentDepartment = useMemo(
-    () =>
-      findDepartmentNode(departments, resolvedSelection.selectedDepartmentId),
-    [departments, resolvedSelection.selectedDepartmentId]
-  )
-  const parentDepartment = useMemo(() => {
-    if (!currentDepartment?.parent_id) return null
-    return findDepartmentNode(departments, currentDepartment.parent_id)
-  }, [currentDepartment, departments])
-  const tenantId =
-    currentDepartment?.tenant_id ?? departments[0]?.tenant_id ?? 0
-  const normalizedSearch = useMemo(
-    () =>
-      normalizeEnterpriseOrganizationSearch({
-        departments,
-        search,
-        treeLoaded: !isLoading,
-      }),
-    [departments, isLoading, search]
-  )
-  const [expandedIds, setExpandedIds] = useState<number[]>([])
-
-  useEffect(() => {
-    setExpandedIds((current) =>
-      syncExpandedDepartmentIds(
-        current,
-        departments,
-        resolvedSelection.requiredExpandedIds
-      )
-    )
-  }, [departments, resolvedSelection.requiredExpandedIds])
-
-  useEffect(() => {
-    if (
-      search.dept_id === normalizedSearch.dept_id &&
-      search.budget_id === normalizedSearch.budget_id
-    ) {
-      return
-    }
-    navigate({
-      to: '/enterprise-organization',
-      search: (prev) => ({
-        ...prev,
-        dept_id: normalizedSearch.dept_id,
-        budget_id: normalizedSearch.budget_id,
-      }),
-      replace: true,
-    })
-  }, [
-    navigate,
-    normalizedSearch.budget_id,
-    normalizedSearch.dept_id,
-    search.budget_id,
-    search.dept_id,
-  ])
-
-  const handleSelectDepartment = (departmentId: number) => {
-    navigate({
-      to: '/enterprise-organization',
-      search: (prev) => ({
-        ...prev,
-        dept_id: departmentId,
-        budget_id: undefined,
-      }),
-    })
-  }
-  const handleExpandAllDepartments = () => {
-    setExpandedIds(getExpandableDepartmentIds(departments))
-  }
-  const handleCollapseDepartments = () => {
-    setExpandedIds(
-      getCollapsedDepartmentIds(
-        departments,
-        resolvedSelection.selectedDepartmentId
-      )
-    )
-  }
-
-  return (
-    <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>
-        {t('Enterprise Organization')}
-      </SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <Button
-          variant='outline'
-          size='sm'
-          onClick={() => refetch()}
-          disabled={isFetching}
-        >
-          <RefreshCw className='size-4' />
-          {t('Refresh')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        {isLoading || departments.length === 0 ? (
-          <EnterpriseOrganizationContent
-            isLoading={isLoading}
-            departments={departments}
-          />
-        ) : (
-          <div className='grid h-full min-h-0 grid-rows-[minmax(0,45%)_minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] xl:grid-rows-1'>
-            <Card className='h-full min-h-0 overflow-hidden'>
-              <CardHeader>
-                <div className='flex flex-wrap items-start justify-between gap-3'>
-                  <div>
-                    <CardTitle>{t('Department Tree')}</CardTitle>
-                    <CardDescription>
-                      {t(
-                        'Select a department first, then choose the task workspace you need.'
-                      )}
-                    </CardDescription>
-                  </div>
-                  <DepartmentTreeBulkActions
-                    onExpandAll={handleExpandAllDepartments}
-                    onCollapse={handleCollapseDepartments}
-                  />
-                </div>
-              </CardHeader>
-              <CardContent className='min-h-0 flex-1 overflow-y-auto px-0 pb-0'>
-                <EnterpriseOrganizationContent
-                  isLoading={false}
-                  departments={departments}
-                  expandedIds={expandedIds}
-                  selectedDepartmentId={currentDepartment?.id ?? null}
-                  onToggleExpand={(departmentId) =>
-                    setExpandedIds((current) =>
-                      toggleExpandedDepartmentId(current, departmentId)
-                    )
-                  }
-                  onSelectDepartment={handleSelectDepartment}
-                />
-              </CardContent>
-            </Card>
-            <div className='min-h-0 space-y-4 overflow-y-auto pr-1'>
-              {!currentDepartment ? (
-                <PublicBudgetPoolPanel tenantId={tenantId} />
-              ) : (
-                <>
-                  <DepartmentSummaryCard
-                    department={currentDepartment}
-                    parentDepartment={parentDepartment}
-                  />
-                  <EnterpriseOrganizationTaskCards
-                    departmentId={currentDepartment.id}
-                    budgetId={search.budget_id ?? undefined}
-                  />
-                </>
-              )}
-              <QuotaApprovalInbox
-                departmentId={currentDepartment?.id ?? null}
-                tenantId={tenantId}
-              />
-            </div>
-          </div>
-        )}
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
-  )
+  return <EnterpriseOrganizationTaskPage mode='overview' />
 }
 
 function EnterpriseOrganizationTaskCards(props: {
@@ -1533,15 +1196,26 @@ export function EnterpriseOrganizationGovernancePage() {
 }
 
 function EnterpriseOrganizationTaskPage(props: {
-  mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance'
+  mode:
+    | 'overview'
+    | 'members'
+    | 'budgets'
+    | 'allocations'
+    | 'requests'
+    | 'governance'
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const currentUser = useCurrentAuthUser()
+  const isAdmin = (currentUser?.role ?? 0) >= ROLE.ADMIN
+  const mode = props.mode === 'overview' && !isAdmin ? 'requests' : props.mode
+  const [expandedIds, setExpandedIds] = useState<number[]>([])
   const search = useSearch({
     strict: false,
   }) as EnterpriseOrganizationTaskSearch
   const {
-    data: departments = [],
+    data: departments = emptyDepartments,
     isLoading,
     isFetching,
     refetch,
@@ -1594,7 +1268,7 @@ function EnterpriseOrganizationTaskPage(props: {
     },
     enabled: Boolean(selectedMember?.user_id),
   })
-  const routePath = enterpriseOrganizationTaskPath(props.mode)
+  const routePath = enterpriseOrganizationTaskPath(mode)
 
   useEffect(() => {
     if (
@@ -1628,15 +1302,24 @@ function EnterpriseOrganizationTaskPage(props: {
     )
   }, [departmentMembers])
 
-  const handleSelectedBudgetChange = (budgetId: number | null) => {
+  const handleSelectedBudgetChange = (
+    budgetId: number | null,
+    budgetDepartmentId?: number
+  ) => {
     const nextBudgetId = budgetId ?? undefined
-    if (search.budget_id === nextBudgetId) return
+    const nextDepartmentId = budgetDepartmentId ?? normalizedSearch.dept_id
+    const departmentChanged = nextDepartmentId !== normalizedSearch.dept_id
+    if (search.budget_id === nextBudgetId && !departmentChanged) return
+    if (departmentChanged) {
+      setDepartmentMembers([])
+      setSelectedMemberUserId(null)
+    }
     navigate({
       to: routePath,
       search: {
-        dept_id: normalizedSearch.dept_id,
+        dept_id: nextDepartmentId,
         budget_id: nextBudgetId,
-        member_user_id: search.member_user_id,
+        member_user_id: departmentChanged ? undefined : search.member_user_id,
       },
       replace: true,
     })
@@ -1655,29 +1338,51 @@ function EnterpriseOrganizationTaskPage(props: {
     })
   }
 
+  useEffect(() => {
+    setExpandedIds((current) =>
+      syncExpandedDepartmentIds(
+        current,
+        departments,
+        resolvedSelection.requiredExpandedIds
+      )
+    )
+  }, [departments, resolvedSelection.requiredExpandedIds])
+
+  const handleSelectDepartment = (departmentId: number | null) => {
+    setDepartmentMembers([])
+    setSelectedMemberUserId(null)
+    navigate({ to: routePath, search: { dept_id: departmentId ?? undefined } })
+  }
+
   return (
-    <SectionPageLayout>
+    <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>
-        {enterpriseOrganizationTaskTitle(props.mode, t)}
+        {t('Enterprise Organization')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {isAdmin ? (
+          <Button
+            variant='outline'
+            size='sm'
+            render={
+              <Link
+                to='/enterprise-usage'
+                search={{ dept_id: currentDepartment?.id }}
+              />
+            }
+          >
+            {t('Department Usage Overview')}
+          </Button>
+        ) : null}
         <Button
           variant='outline'
           size='sm'
-          render={
-            <Link
-              to='/enterprise-organization'
-              search={{ dept_id: normalizedSearch.dept_id }}
-            />
-          }
-        >
-          <Building2 className='size-4' />
-          {t('Organization Overview')}
-        </Button>
-        <Button
-          variant='outline'
-          size='sm'
-          onClick={() => refetch()}
+          onClick={() => {
+            refetch()
+            queryClient.invalidateQueries({
+              queryKey: enterpriseOrganizationQueryKey,
+            })
+          }}
           disabled={isFetching}
         >
           <RefreshCw className='size-4' />
@@ -1685,23 +1390,94 @@ function EnterpriseOrganizationTaskPage(props: {
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <EnterpriseOrganizationTaskPageContent
-          isLoading={isLoading}
-          currentDepartment={currentDepartment}
-          parentDepartment={parentDepartment}
-          search={search}
-          mode={props.mode}
-          selectedMemberUserId={selectedMemberUserId}
-          selectedMember={selectedMember}
-          departmentMembers={departmentMembers}
-          selectedMemberMemberships={selectedMemberMembershipsQuery.data ?? []}
-          selectedMemberMembershipsLoading={
-            selectedMemberMembershipsQuery.isLoading
-          }
-          onSelectedMemberChange={handleSelectedMemberChange}
-          onMembersChange={setDepartmentMembers}
-          onSelectedBudgetIdChange={handleSelectedBudgetChange}
-        />
+        <div className='grid h-full min-h-0 grid-rows-[minmax(0,40%)_minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] xl:grid-rows-1'>
+          <Card className='h-full min-h-0 overflow-hidden'>
+            <CardHeader>
+              <CardTitle>{t('Department Tree')}</CardTitle>
+              <Button
+                variant={currentDepartment ? 'outline' : 'default'}
+                aria-pressed={!currentDepartment}
+                onClick={() => handleSelectDepartment(null)}
+              >
+                <Building2 className='size-4' />
+                {isAdmin ? t('All company') : t('Managed departments')}
+              </Button>
+              <DepartmentTreeBulkActions
+                onExpandAll={() =>
+                  setExpandedIds(getExpandableDepartmentIds(departments))
+                }
+                onCollapse={() =>
+                  setExpandedIds(
+                    getCollapsedDepartmentIds(
+                      departments,
+                      currentDepartment?.id
+                    )
+                  )
+                }
+              />
+            </CardHeader>
+            <CardContent className='min-h-0 flex-1 overflow-y-auto px-0 pb-0'>
+              <EnterpriseOrganizationContent
+                isLoading={isLoading}
+                departments={departments}
+                expandedIds={expandedIds}
+                selectedDepartmentId={currentDepartment?.id ?? null}
+                onSelectDepartment={handleSelectDepartment}
+                onToggleExpand={(id) =>
+                  setExpandedIds((current) =>
+                    toggleExpandedDepartmentId(current, id)
+                  )
+                }
+              />
+            </CardContent>
+          </Card>
+          <div className='min-h-0 space-y-4 overflow-y-auto p-1'>
+            <div className='text-muted-foreground text-sm'>
+              {t('Current scope')}:{' '}
+              {currentDepartment?.name ??
+                (isAdmin ? t('All company') : t('Managed departments'))}
+            </div>
+            <EnterpriseOrganizationTaskNav
+              departmentId={currentDepartment?.id}
+              budgetId={search.budget_id}
+              activeMode={mode}
+              showOverview={isAdmin}
+            />
+            <EnterpriseOrganizationTaskPageContent
+              isLoading={isLoading}
+              departments={departments}
+              isAdmin={isAdmin}
+              currentDepartment={currentDepartment}
+              parentDepartment={parentDepartment}
+              search={search}
+              mode={mode}
+              selectedMemberUserId={selectedMemberUserId}
+              selectedMember={selectedMember}
+              departmentMembers={departmentMembers}
+              selectedMemberMemberships={
+                selectedMemberMembershipsQuery.data ?? []
+              }
+              selectedMemberMembershipsLoading={
+                selectedMemberMembershipsQuery.isLoading
+              }
+              onOpenDepartment={(id, budgetId) =>
+                navigate({
+                  to: routePath,
+                  search: { dept_id: id, budget_id: budgetId },
+                })
+              }
+              onOpenRequests={(id) =>
+                navigate({
+                  to: '/enterprise-organization/requests',
+                  search: { dept_id: id },
+                })
+              }
+              onSelectedMemberChange={handleSelectedMemberChange}
+              onMembersChange={setDepartmentMembers}
+              onSelectedBudgetIdChange={handleSelectedBudgetChange}
+            />
+          </div>
+        </div>
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )
@@ -1709,33 +1485,74 @@ function EnterpriseOrganizationTaskPage(props: {
 
 function EnterpriseOrganizationTaskPageContent(props: {
   isLoading: boolean
+  departments: DepartmentTreeNode[]
+  isAdmin: boolean
   currentDepartment: DepartmentTreeNode | null
   parentDepartment: DepartmentTreeNode | null
   search: EnterpriseOrganizationTaskSearch
-  mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance'
+  mode:
+    | 'overview'
+    | 'members'
+    | 'budgets'
+    | 'allocations'
+    | 'requests'
+    | 'governance'
   selectedMemberUserId: number | null
   selectedMember: DepartmentMemberItem | null
   departmentMembers: DepartmentMemberItem[]
   selectedMemberMemberships: UserDepartmentItem[]
   selectedMemberMembershipsLoading: boolean
+  onOpenDepartment: (id: number, budgetId?: number) => void
+  onOpenRequests: (id: number) => void
   onSelectedMemberChange: (userId: number | null) => void
   onMembersChange: (items: DepartmentMemberItem[]) => void
-  onSelectedBudgetIdChange: (budgetId: number | null) => void
+  onSelectedBudgetIdChange: (
+    budgetId: number | null,
+    departmentId?: number
+  ) => void
 }) {
   if (props.isLoading) {
     return <DepartmentTreeSkeleton />
   }
   if (!props.currentDepartment) {
-    return <EnterpriseOrganizationEmptyState />
+    if (props.mode === 'requests') return <OrganizationRequests tenantId={0} />
+    if (props.mode === 'governance' || props.mode === 'allocations') {
+      return <OrganizationGovernance tenantId={0} mode={props.mode} />
+    }
+    return (
+      <>
+        <OrganizationDirectory
+          key={props.mode}
+          departments={props.departments}
+          tenantId={0}
+          isAdmin={props.isAdmin}
+          mode={props.mode}
+          onOpenDepartment={props.onOpenDepartment}
+          onOpenRequests={props.onOpenRequests}
+        />
+        {props.mode === 'budgets' && props.isAdmin ? (
+          <PublicBudgetPoolPanel tenantId={0} />
+        ) : null}
+      </>
+    )
+  }
+  if (props.mode === 'overview') {
+    return (
+      <>
+        <DepartmentSummaryCard
+          department={props.currentDepartment}
+          parentDepartment={props.parentDepartment}
+        />
+        <EnterpriseOrganizationTaskCards
+          departmentId={props.currentDepartment.id}
+          budgetId={props.search.budget_id}
+        />
+      </>
+    )
   }
 
   return (
     <div className='space-y-4'>
-      <EnterpriseOrganizationTaskNav
-        departmentId={props.currentDepartment.id}
-        budgetId={props.search.budget_id}
-        activeMode={props.mode}
-      />
       <DepartmentContextBar
         department={props.currentDepartment}
         parentDepartment={props.parentDepartment}
@@ -1819,8 +1636,15 @@ function DepartmentMemberContextSelector(props: {
 }
 
 function enterpriseOrganizationTaskPath(
-  mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance'
+  mode:
+    | 'overview'
+    | 'members'
+    | 'budgets'
+    | 'allocations'
+    | 'requests'
+    | 'governance'
 ) {
+  if (mode === 'overview') return '/enterprise-organization' as const
   if (mode === 'members') {
     return '/enterprise-organization/members' as const
   }
@@ -1836,32 +1660,25 @@ function enterpriseOrganizationTaskPath(
   return '/enterprise-organization/governance' as const
 }
 
-function enterpriseOrganizationTaskTitle(
-  mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance',
-  t: (key: string) => string
-) {
-  if (mode === 'members') {
-    return t('Members and Permissions')
-  }
-  if (mode === 'budgets') {
-    return t('Budget Pools')
-  }
-  if (mode === 'allocations') {
-    return t('Quota Allocations')
-  }
-  if (mode === 'requests') {
-    return t('Quota Requests')
-  }
-  return t('Governance Records')
-}
-
 function EnterpriseOrganizationTaskNav(props: {
-  departmentId: number
+  showOverview?: boolean
+  departmentId?: number
   budgetId?: number
-  activeMode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance'
+  activeMode:
+    | 'overview'
+    | 'members'
+    | 'budgets'
+    | 'allocations'
+    | 'requests'
+    | 'governance'
 }) {
   const { t } = useTranslation()
   const items = [
+    {
+      mode: 'overview',
+      label: t('Organization Overview'),
+      to: '/enterprise-organization',
+    },
     {
       mode: 'members',
       label: t('Members and Permissions'),
@@ -1890,31 +1707,46 @@ function EnterpriseOrganizationTaskNav(props: {
   ] as const
 
   return (
-    <div className='flex flex-wrap gap-2 rounded-lg border p-2'>
-      {items.map((item) => (
-        <Button
-          key={item.mode}
-          variant={props.activeMode === item.mode ? 'default' : 'outline'}
-          size='sm'
-          render={
-            <Link
-              to={item.to}
-              search={{
-                dept_id: props.departmentId,
-                budget_id: getTaskNavBudgetId(item.mode, props.budgetId),
-              }}
-            />
-          }
-        >
-          {item.label}
-        </Button>
-      ))}
-    </div>
+    <nav
+      aria-label={t('Organization workspaces')}
+      className='flex flex-wrap gap-2 rounded-lg border p-2'
+    >
+      {items
+        .filter(
+          (item) => props.showOverview !== false || item.mode !== 'overview'
+        )
+        .map((item) => (
+          <Button
+            key={item.mode}
+            variant={props.activeMode === item.mode ? 'default' : 'outline'}
+            aria-current={props.activeMode === item.mode ? 'page' : undefined}
+            size='sm'
+            render={
+              <Link
+                to={item.to}
+                activeOptions={{ exact: true }}
+                search={{
+                  dept_id: props.departmentId,
+                  budget_id: getTaskNavBudgetId(item.mode, props.budgetId),
+                }}
+              />
+            }
+          >
+            {item.label}
+          </Button>
+        ))}
+    </nav>
   )
 }
 
 function getTaskNavBudgetId(
-  mode: 'members' | 'budgets' | 'allocations' | 'requests' | 'governance',
+  mode:
+    | 'overview'
+    | 'members'
+    | 'budgets'
+    | 'allocations'
+    | 'requests'
+    | 'governance',
   budgetId: number | undefined
 ) {
   if (mode === 'budgets' || mode === 'allocations' || mode === 'requests') {
@@ -1978,7 +1810,10 @@ export function EnterpriseOrganizationWorkspace(props: {
   currentDepartment: DepartmentTreeNode | null
   parentDepartment: DepartmentTreeNode | null
   selectedBudgetId: number | null
-  onSelectedBudgetIdChange: (budgetId: number | null) => void
+  onSelectedBudgetIdChange: (
+    budgetId: number | null,
+    departmentId?: number
+  ) => void
 }) {
   const { t } = useTranslation()
   const [departmentMembers, setDepartmentMembers] = useState<
@@ -3255,7 +3090,10 @@ export function DepartmentBudgetPanel({
   tenantId: number
   departmentName: string
   selectedBudgetId: number | null
-  onSelectedBudgetIdChange: (budgetId: number | null) => void
+  onSelectedBudgetIdChange: (
+    budgetId: number | null,
+    departmentId?: number
+  ) => void
   selectedMember: DepartmentMemberItem | null
   mode?: EnterpriseOrganizationTaskMode
   selectedMemberUserId?: number | null
@@ -3481,6 +3319,12 @@ export function DepartmentBudgetPanel({
     currentBudgetId || null
   )
 
+  const selectedAllocationBudget = budgetListQuery.data?.items.find(
+    (item) => item.id === effectiveBudgetId
+  )
+  const isCurrentDepartmentBudget =
+    selectedAllocationBudget?.department_id === departmentId
+
   const budgetDetailQuery = useQuery({
     queryKey: departmentBudgetDetailQueryKey(
       departmentId,
@@ -3488,7 +3332,7 @@ export function DepartmentBudgetPanel({
       effectiveBudgetId
     ),
     queryFn: async (): Promise<DepartmentBudgetDetailResponse> => {
-      if (!effectiveBudgetId) {
+      if (!effectiveBudgetId || !isCurrentDepartmentBudget) {
         return {
           budget: null,
           wallets: [],
@@ -3517,7 +3361,7 @@ export function DepartmentBudgetPanel({
         }
       )
     },
-    enabled: Boolean(effectiveBudgetId),
+    enabled: Boolean(effectiveBudgetId) && isCurrentDepartmentBudget,
   })
 
   const allocationListQuery = useQuery({
@@ -3527,7 +3371,9 @@ export function DepartmentBudgetPanel({
       effectiveBudgetId
     ),
     queryFn: async () => {
-      if (!effectiveBudgetId) return []
+      if (!effectiveBudgetId || !isCurrentDepartmentBudget) {
+        return []
+      }
       const result = await getQuotaAllocations(
         effectiveBudgetId,
         formTenantId,
@@ -3538,7 +3384,7 @@ export function DepartmentBudgetPanel({
       }
       return result.data?.items ?? []
     },
-    enabled: Boolean(effectiveBudgetId),
+    enabled: Boolean(effectiveBudgetId) && isCurrentDepartmentBudget,
   })
   const quotaRequestListQuery = useQuery({
     queryKey: quotaRequestQueryKey(departmentId, normalizedTenantId, null),
@@ -3554,6 +3400,7 @@ export function DepartmentBudgetPanel({
       }
       return result.data?.items ?? []
     },
+    enabled: mode === 'all',
   })
   const delegationListQuery = useQuery({
     queryKey: budgetDelegationQueryKey(departmentId, normalizedTenantId),
@@ -3582,6 +3429,7 @@ export function DepartmentBudgetPanel({
       }
       return result.data?.items ?? []
     },
+    enabled: mode === 'all',
   })
   const governanceNotificationQuery = useQuery({
     queryKey: governanceNotificationQueryKey(departmentId, normalizedTenantId),
@@ -3597,6 +3445,7 @@ export function DepartmentBudgetPanel({
       }
       return result.data?.items ?? []
     },
+    enabled: mode === 'all',
   })
 
   const descendantBudgetOptions = (
@@ -3610,41 +3459,17 @@ export function DepartmentBudgetPanel({
     quotaRequestBudgetOptions.find(
       (item) => item.id === selectedQuotaRequestBudgetId
     ) ?? null
-  const selectedAllocationBudget = budgetListQuery.data?.items.find(
-    (item) => item.id === effectiveBudgetId
-  )
   const selectedBudget =
-    budgetDetailQuery.data?.budget ?? budgetQuery.data ?? null
+    budgetDetailQuery.data?.budget ?? selectedAllocationBudget ?? null
+  const canManageSelectedBudgetLifecycle =
+    canManageCurrentBudgetLifecycle &&
+    isCurrentDepartmentBudget &&
+    budgetDetailQuery.isSuccess &&
+    budgetDetailQuery.data.budget?.id === effectiveBudgetId
   const invalidateBudgetLifecycleQueries = async () => {
     await queryClient.invalidateQueries({
-      queryKey: departmentBudgetQueryKey(departmentId, normalizedTenantId),
+      queryKey: enterpriseOrganizationQueryKey,
     })
-    await queryClient.invalidateQueries({
-      queryKey: departmentBudgetListQueryScopeKey(
-        departmentId,
-        normalizedTenantId
-      ),
-    })
-    await queryClient.invalidateQueries({
-      queryKey: departmentBudgetDetailQueryScopeKey(
-        departmentId,
-        normalizedTenantId
-      ),
-    })
-    await queryClient.invalidateQueries({
-      queryKey: quotaAllocationQueryScopeKey(departmentId, normalizedTenantId),
-    })
-    await queryClient.invalidateQueries({
-      queryKey: budgetDelegationQueryKey(departmentId, normalizedTenantId),
-    })
-    await queryClient.invalidateQueries({
-      queryKey: quotaRequestQueryScopeKey(departmentId, normalizedTenantId),
-    })
-    await invalidateGovernanceQueries(
-      queryClient,
-      departmentId,
-      normalizedTenantId
-    )
   }
 
   const createMutation = useMutation({
@@ -3815,6 +3640,9 @@ export function DepartmentBudgetPanel({
       }
       await queryClient.invalidateQueries({
         queryKey: quotaRequestQueryScopeKey(departmentId, normalizedTenantId),
+      })
+      await queryClient.invalidateQueries({
+        queryKey: [...enterpriseOrganizationQueryKey, 'request-records'],
       })
       await invalidateGovernanceQueries(
         queryClient,
@@ -4084,6 +3912,9 @@ export function DepartmentBudgetPanel({
           normalizedTenantId
         ),
       })
+      await queryClient.invalidateQueries({
+        queryKey: [...enterpriseOrganizationQueryKey, 'notification-records'],
+      })
       toast.success(t('Governance notification resend queued'))
     },
   })
@@ -4199,13 +4030,21 @@ export function DepartmentBudgetPanel({
   useEffect(() => {
     if (!budgetListQuery.isSuccess) return
     const normalizedBudgetId = effectiveBudgetId ?? null
-    if (selectedBudgetId !== normalizedBudgetId) {
-      onSelectedBudgetIdChange(normalizedBudgetId)
+    if (
+      selectedBudgetId !== normalizedBudgetId ||
+      (selectedAllocationBudget && !isCurrentDepartmentBudget)
+    ) {
+      onSelectedBudgetIdChange(
+        normalizedBudgetId,
+        selectedAllocationBudget?.department_id
+      )
     }
   }, [
     budgetListQuery.isSuccess,
     effectiveBudgetId,
+    isCurrentDepartmentBudget,
     onSelectedBudgetIdChange,
+    selectedAllocationBudget,
     selectedBudgetId,
   ])
 
@@ -4277,12 +4116,17 @@ export function DepartmentBudgetPanel({
               sortBy={sortBy}
               sortOrder={sortOrder}
               onIncludeDescendantsChange={setIncludeDescendants}
-              onSelectBudget={onSelectedBudgetIdChange}
+              onSelectBudget={(budgetId) => {
+                const budget = budgetListQuery.data?.items.find(
+                  (item) => item.id === budgetId
+                )
+                onSelectedBudgetIdChange(budgetId, budget?.department_id)
+              }}
               onSortByChange={setSortBy}
               onSortOrderChange={setSortOrder}
             />
             <DepartmentBudgetOverviewCard
-              item={budgetQuery.data ?? null}
+              item={selectedAllocationBudget ?? null}
               selectedBudget={budgetDetailQuery.data?.budget ?? null}
               thresholds={
                 budgetDetailQuery.data?.thresholds ??
@@ -4293,17 +4137,17 @@ export function DepartmentBudgetPanel({
               }
               resizeForm={resizeForm}
               onPause={
-                canManageCurrentBudgetLifecycle
+                canManageSelectedBudgetLifecycle
                   ? (budgetId) => pauseBudgetMutation.mutate(budgetId)
                   : undefined
               }
               onResume={
-                canManageCurrentBudgetLifecycle
+                canManageSelectedBudgetLifecycle
                   ? (budgetId) => resumeBudgetMutation.mutate(budgetId)
                   : undefined
               }
               onResize={
-                canManageCurrentBudgetLifecycle
+                canManageSelectedBudgetLifecycle
                   ? (values) => resizeBudgetMutation.mutate(values)
                   : undefined
               }
@@ -4321,7 +4165,19 @@ export function DepartmentBudgetPanel({
           </div>
         </div>
       ) : null}
-      {mode === 'governance' || mode === 'all' ? (
+      {mode === 'governance' ? (
+        <OrganizationGovernance
+          departmentId={departmentId}
+          tenantId={normalizedTenantId}
+          resendPendingId={
+            governanceResendMutation.isPending
+              ? governanceResendMutation.variables
+              : null
+          }
+          onResend={(id) => governanceResendMutation.mutate(id)}
+        />
+      ) : null}
+      {mode === 'all' ? (
         <GovernanceActivityCard
           timelineItems={governanceTimelineQuery.data ?? []}
           notificationItems={governanceNotificationQuery.data ?? []}
@@ -4351,9 +4207,13 @@ export function DepartmentBudgetPanel({
             </Label>
             <Select
               value={effectiveBudgetId ? String(effectiveBudgetId) : null}
-              onValueChange={(value) =>
-                onSelectedBudgetIdChange(value ? Number(value) : null)
-              }
+              onValueChange={(value) => {
+                const budgetId = value ? Number(value) : null
+                const budget = budgetListQuery.data?.items.find(
+                  (item) => item.id === budgetId
+                )
+                onSelectedBudgetIdChange(budgetId, budget?.department_id)
+              }}
               disabled={
                 !budgetListQuery.isSuccess ||
                 budgetListQuery.data.items.length === 0
@@ -4895,62 +4755,72 @@ export function DepartmentBudgetPanel({
                 </EmptyHeader>
               </Empty>
             ) : null}
-            <QuotaRequestTable
-              items={quotaRequestListQuery.data ?? []}
-              loading={quotaRequestListQuery.isLoading}
-              decisionDrafts={quotaRequestDecisionDrafts}
-              onDecisionDraftChange={(requestId, patch) =>
-                setQuotaRequestDecisionDrafts((current) => ({
-                  ...current,
-                  [requestId]: {
-                    approvedQuota:
-                      patch.approvedQuota ??
-                      current[requestId]?.approvedQuota ??
-                      '',
-                    approvalReason:
-                      patch.approvalReason ??
-                      current[requestId]?.approvalReason ??
-                      '',
-                    rejectedReason:
-                      patch.rejectedReason ??
-                      current[requestId]?.rejectedReason ??
-                      '',
-                  },
-                }))
-              }
-              onApprove={(item) => {
-                const draft = quotaRequestDecisionDrafts[item.id]
-                quotaRequestDecisionMutation.mutate({
-                  requestId: item.id,
-                  payload: {
-                    action: 'approve',
-                    approved_quota: Number(
-                      draft?.approvedQuota || item.requested_quota
-                    ),
-                    approval_reason:
-                      draft?.approvalReason || t('Approved in workspace'),
-                  },
-                })
-              }}
-              onReject={(item) => {
-                const draft = quotaRequestDecisionDrafts[item.id]
-                quotaRequestDecisionMutation.mutate({
-                  requestId: item.id,
-                  payload: {
-                    action: 'reject',
-                    rejected_reason:
-                      draft?.rejectedReason || t('Rejected in workspace'),
-                  },
-                })
-              }}
-              pendingRequestId={
-                quotaRequestDecisionMutation.isPending
-                  ? (quotaRequestDecisionMutation.variables?.requestId ?? null)
-                  : null
-              }
-              canGovern={Boolean(quotaRequestCapabilityQuery.data?.can_govern)}
-              showActions={false}
-            />
+            {mode === 'requests' ? (
+              <OrganizationRequests
+                departmentId={departmentId}
+                tenantId={normalizedTenantId}
+              />
+            ) : (
+              <QuotaRequestTable
+                items={quotaRequestListQuery.data ?? []}
+                loading={quotaRequestListQuery.isLoading}
+                decisionDrafts={quotaRequestDecisionDrafts}
+                onDecisionDraftChange={(requestId, patch) =>
+                  setQuotaRequestDecisionDrafts((current) => ({
+                    ...current,
+                    [requestId]: {
+                      approvedQuota:
+                        patch.approvedQuota ??
+                        current[requestId]?.approvedQuota ??
+                        '',
+                      approvalReason:
+                        patch.approvalReason ??
+                        current[requestId]?.approvalReason ??
+                        '',
+                      rejectedReason:
+                        patch.rejectedReason ??
+                        current[requestId]?.rejectedReason ??
+                        '',
+                    },
+                  }))
+                }
+                onApprove={(item) => {
+                  const draft = quotaRequestDecisionDrafts[item.id]
+                  quotaRequestDecisionMutation.mutate({
+                    requestId: item.id,
+                    payload: {
+                      action: 'approve',
+                      approved_quota: Number(
+                        draft?.approvedQuota || item.requested_quota
+                      ),
+                      approval_reason:
+                        draft?.approvalReason || t('Approved in workspace'),
+                    },
+                  })
+                }}
+                onReject={(item) => {
+                  const draft = quotaRequestDecisionDrafts[item.id]
+                  quotaRequestDecisionMutation.mutate({
+                    requestId: item.id,
+                    payload: {
+                      action: 'reject',
+                      rejected_reason:
+                        draft?.rejectedReason || t('Rejected in workspace'),
+                    },
+                  })
+                }}
+                pendingRequestId={
+                  quotaRequestDecisionMutation.isPending
+                    ? (quotaRequestDecisionMutation.variables?.requestId ??
+                      null)
+                    : null
+                }
+                canGovern={Boolean(
+                  quotaRequestCapabilityQuery.data?.can_govern
+                )}
+                showActions={false}
+              />
+            )}
           </CardContent>
         </Card>
       ) : null}
@@ -5209,6 +5079,14 @@ export function QuotaAllocationTable({
   reclaimPendingId?: number | null
 }) {
   const { t } = useTranslation()
+  const table = useReactTable({
+    data: items,
+    columns: [{ accessorKey: 'id' }],
+    getCoreRowModel: getCoreRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    initialState: { pagination: { pageIndex: 0, pageSize: 20 } },
+  })
+  const pageRows = table.getRowModel().rows.map((row) => row.original)
 
   if (loading) {
     return <Skeleton className='h-32 w-full' />
@@ -5232,481 +5110,136 @@ export function QuotaAllocationTable({
   }
 
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('Target User ID')}</TableHead>
-          <TableHead>{t('Allocation Quota')}</TableHead>
-          <TableHead>{t('Wallet ID')}</TableHead>
-          <TableHead>{t('Status')}</TableHead>
-          <TableHead>{t('Lineage')}</TableHead>
-          <TableHead>{t('Reclaimed Quota')}</TableHead>
-          <TableHead>{t('Processed At')}</TableHead>
-          <TableHead>{t('Created At')}</TableHead>
-          <TableHead>{t('Actions')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((item) => (
-          <TableRow key={item.id}>
-            <TableCell>
-              <EnterpriseUserDisplay
-                displayName={item.target_display_name}
-                username={item.target_username}
-                userId={item.target_user_id}
-              />
-            </TableCell>
-            <TableCell>
-              <QuotaAmountDisplay quota={item.committed_quota} />
-            </TableCell>
-            <TableCell>{item.wallet_id}</TableCell>
-            <TableCell>
-              <Badge variant='secondary'>
-                {enterpriseBudgetStatusLabel(item.status, t)}
-              </Badge>
-            </TableCell>
-            <TableCell>
-              <div className='flex min-w-[180px] flex-col gap-1 text-xs'>
-                <span>
-                  {item.supersedes_allocation_id
-                    ? t('Supersedes Allocation #{{id}}', {
-                        id: item.supersedes_allocation_id,
-                      })
-                    : '-'}
-                </span>
-                <span className='text-muted-foreground'>
-                  {item.superseded_by_id
-                    ? t('Superseded By Allocation #{{id}}', {
-                        id: item.superseded_by_id,
-                      })
-                    : '-'}
-                </span>
-              </div>
-            </TableCell>
-            <TableCell>
-              <QuotaAmountDisplay quota={item.reclaimed_quota || 0} />
-            </TableCell>
-            <TableCell>
-              {item.processed_at ? formatTimestamp(item.processed_at) : '-'}
-            </TableCell>
-            <TableCell>{formatTimestamp(item.created_at)}</TableCell>
-            <TableCell>
-              <div className='flex min-w-[320px] flex-wrap items-start gap-2'>
-                {item.status === 'active' ? (
-                  <QuotaAmountInput
-                    className='w-[220px] flex-none'
-                    value={
-                      supersedeDrafts?.[item.id] ?? String(item.committed_quota)
-                    }
-                    onChange={(value) =>
-                      onSupersedeDraftChange?.(item.id, value)
-                    }
-                    ariaLabel={t('Allocation Quota')}
-                  />
-                ) : null}
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={
-                    !onSupersede ||
-                    item.status !== 'active' ||
-                    supersedePendingId === item.id
-                  }
-                  onClick={() => onSupersede?.(item)}
-                >
-                  <RotateCcw data-icon='inline-start' />
-                  {item.status === 'active'
-                    ? t('Close old allocation and create a new one')
-                    : t('Historical allocation')}
-                </Button>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={
-                    !onCancel ||
-                    item.status !== 'active' ||
-                    cancelPendingId === item.id
-                  }
-                  onClick={() => onCancel?.(item.id)}
-                >
-                  <ShieldX data-icon='inline-start' />
-                  {item.status === 'active'
-                    ? t('Cancel allocation')
-                    : t('Already processed')}
-                </Button>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={
-                    !onReclaim ||
-                    item.status !== 'active' ||
-                    reclaimPendingId === item.id
-                  }
-                  onClick={() => onReclaim?.(item.id)}
-                >
-                  <Coins data-icon='inline-start' />
-                  {item.status === 'active'
-                    ? t('Reclaim allocation')
-                    : t('Already processed')}
-                </Button>
-              </div>
-            </TableCell>
+    <div className='space-y-4'>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t('Target User ID')}</TableHead>
+            <TableHead>{t('Allocation Quota')}</TableHead>
+            <TableHead>{t('Wallet ID')}</TableHead>
+            <TableHead>{t('Status')}</TableHead>
+            <TableHead>{t('Lineage')}</TableHead>
+            <TableHead>{t('Reclaimed Quota')}</TableHead>
+            <TableHead>{t('Processed At')}</TableHead>
+            <TableHead>{t('Created At')}</TableHead>
+            <TableHead>{t('Actions')}</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  )
-}
-
-export function GovernanceActivityCard({
-  timelineItems,
-  notificationItems,
-  loading,
-  resendPendingId,
-  onResend,
-}: {
-  timelineItems: GovernanceTimelineItem[]
-  notificationItems: GovernanceNotificationItem[]
-  loading: boolean
-  resendPendingId?: number | null
-  onResend?: (deliveryId: number) => void
-}) {
-  const { t } = useTranslation()
-  const notificationsByTrace = useMemo(() => {
-    const map = new Map<string, GovernanceNotificationItem[]>()
-    for (const item of notificationItems) {
-      const current = map.get(item.trace_id) ?? []
-      current.push(item)
-      map.set(item.trace_id, current)
-    }
-    return map
-  }, [notificationItems])
-  const timelineTraceIds = useMemo(
-    () => new Set(timelineItems.map((item) => item.trace_id)),
-    [timelineItems]
-  )
-
-  if (loading) {
-    return <Skeleton className='h-48 w-full' />
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          {t('Governance Timeline and Notification Delivery')}
-        </CardTitle>
-        <CardDescription>
-          {t(
-            'Trace governance actions and DingTalk delivery state for the current department.'
-          )}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className='space-y-4'>
-        {timelineItems.length === 0 && notificationItems.length === 0 ? (
-          <Empty className='min-h-[180px] border'>
-            <EmptyHeader>
-              <EmptyMedia variant='icon'>
-                <History className='size-4' />
-              </EmptyMedia>
-              <EmptyTitle>{t('No governance activity yet')}</EmptyTitle>
-              <EmptyDescription>
-                {t(
-                  'Governance actions and notification delivery records will appear here after requests, approvals, allocations, or reclamation actions are completed.'
-                )}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('Trace ID')}</TableHead>
-                <TableHead>{t('Action')}</TableHead>
-                <TableHead>{t('Actor')}</TableHead>
-                <TableHead>{t('Target')}</TableHead>
-                <TableHead>{t('Quota Change')}</TableHead>
-                <TableHead>{t('Processing Result')}</TableHead>
-                <TableHead>{t('Notification Delivery')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {timelineItems.map((item) => {
-                const deliveries = notificationsByTrace.get(item.trace_id) ?? []
-                return (
-                  <TableRow key={`${item.source_type}-${item.source_id}`}>
-                    <TableCell>
-                      <div className='flex min-w-[180px] flex-col gap-1'>
-                        <span className='font-mono text-xs'>
-                          {item.trace_id}
-                        </span>
-                        <span className='text-muted-foreground text-xs'>
-                          {item.source_type} #{item.source_id}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {governanceActionLabel(item.action_type, t)}
-                    </TableCell>
-                    <TableCell>
-                      <EnterpriseUserDisplay
-                        displayName={item.actor_display_name || item.actor_name}
-                        username={item.actor_username}
-                        userId={item.actor_id || null}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <GovernanceTargetDisplay target={item.target} />
-                    </TableCell>
-                    <TableCell>
-                      <QuotaAmountDisplay quota={item.quota_delta} />
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant='secondary'>
-                        {item.status === 'recorded'
-                          ? t('Recorded')
-                          : enterpriseBudgetStatusLabel(item.status, t)}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <GovernanceNotificationSummary
-                        items={deliveries}
-                        resendPendingId={resendPendingId}
-                        onResend={onResend}
-                      />
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        )}
-        {notificationItems.some(
-          (item) => !timelineTraceIds.has(item.trace_id)
-        ) ? (
-          <GovernanceNotificationSummary
-            items={notificationItems.filter(
-              (item) => !timelineTraceIds.has(item.trace_id)
-            )}
-            resendPendingId={resendPendingId}
-            onResend={onResend}
-          />
-        ) : null}
-      </CardContent>
-    </Card>
-  )
-}
-
-export function QuotaRequestTable({
-  items,
-  loading,
-  decisionDrafts,
-  onDecisionDraftChange,
-  onApprove,
-  onReject,
-  pendingRequestId,
-  canGovern,
-  showActions = true,
-}: {
-  items: QuotaRequestItem[]
-  loading: boolean
-  decisionDrafts: Record<
-    number,
-    {
-      approvedQuota: string
-      approvalReason: string
-      rejectedReason: string
-    }
-  >
-  onDecisionDraftChange: (
-    requestId: number,
-    patch: Partial<{
-      approvedQuota: string
-      approvalReason: string
-      rejectedReason: string
-    }>
-  ) => void
-  onApprove: (item: QuotaRequestItem) => void
-  onReject: (item: QuotaRequestItem) => void
-  pendingRequestId?: number | null
-  canGovern: boolean
-  showActions?: boolean
-}) {
-  const { t } = useTranslation()
-
-  if (loading) {
-    return <Skeleton className='h-32 w-full' />
-  }
-  if (items.length === 0) {
-    return (
-      <Empty className='min-h-[180px] border'>
-        <EmptyHeader>
-          <EmptyMedia variant='icon'>
-            <Coins className='size-4' />
-          </EmptyMedia>
-          <EmptyTitle>{t('No quota requests yet')}</EmptyTitle>
-          <EmptyDescription>
-            {t(
-              'Requests will appear here after employees choose a target department budget pool and submit a quota request.'
-            )}
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
-    )
-  }
-
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('Requester')}</TableHead>
-          <TableHead>{t('Target Department')}</TableHead>
-          <TableHead>{t('Target Budget Pool')}</TableHead>
-          <TableHead>{t('Requested Quota')}</TableHead>
-          <TableHead>{t('Approved Quota')}</TableHead>
-          <TableHead>{t('Fulfillment')}</TableHead>
-          <TableHead>{t('Status')}</TableHead>
-          {showActions !== false ? <TableHead>{t('Actions')}</TableHead> : null}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((item) => {
-          const draft = decisionDrafts[item.id] ?? {
-            approvedQuota: String(item.requested_quota),
-            approvalReason: '',
-            rejectedReason: '',
-          }
-          const actionable = canGovern && item.status === 'submitted'
-          return (
+        </TableHeader>
+        <TableBody>
+          {pageRows.map((item) => (
             <TableRow key={item.id}>
               <TableCell>
                 <EnterpriseUserDisplay
-                  displayName={item.requester_display_name}
-                  username={item.requester_username}
-                  userId={item.requester_user_id}
+                  displayName={item.target_display_name}
+                  username={item.target_username}
+                  userId={item.target_user_id}
                 />
               </TableCell>
               <TableCell>
-                {item.department_name || `#${item.department_id}`}
+                <QuotaAmountDisplay quota={item.committed_quota} />
               </TableCell>
-              <TableCell>
-                <div className='min-w-[180px] space-y-1'>
-                  <div className='font-medium'>
-                    {item.budget_name ||
-                      t('Budget #{{budgetId}}', {
-                        budgetId: item.department_budget_id,
-                      })}
-                  </div>
-                  <div className='text-muted-foreground flex flex-wrap gap-x-2 gap-y-1 text-xs'>
-                    <span>{formatBudgetType(item.budget_type ?? '', t)}</span>
-                    <span>
-                      {t('Budget organization: {{organization}}', {
-                        organization:
-                          item.budget_scope_type === 'public'
-                            ? t('Public budget pool')
-                            : item.budget_department_name ||
-                              item.department_name ||
-                              t('Department #{{id}}', {
-                                id:
-                                  item.budget_department_id ??
-                                  item.department_id,
-                              }),
-                      })}
-                    </span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                <QuotaAmountDisplay quota={item.requested_quota} />
-              </TableCell>
-              <TableCell>
-                {item.approved_quota ? (
-                  <QuotaAmountDisplay quota={item.approved_quota} />
-                ) : (
-                  '-'
-                )}
-              </TableCell>
-              <TableCell>
-                {item.allocation_id
-                  ? t('Allocation #{{id}}', { id: item.allocation_id })
-                  : '-'}
-              </TableCell>
+              <TableCell>{item.wallet_id}</TableCell>
               <TableCell>
                 <Badge variant='secondary'>
                   {enterpriseBudgetStatusLabel(item.status, t)}
                 </Badge>
               </TableCell>
-              {showActions !== false ? (
-                <TableCell>
-                  <div className='flex min-w-[360px] flex-col gap-2'>
-                    <div className='flex flex-wrap items-start gap-2'>
-                      <QuotaAmountInput
-                        className='w-[220px] flex-none'
-                        value={draft.approvedQuota}
-                        onChange={(value) =>
-                          onDecisionDraftChange(item.id, {
-                            approvedQuota: value,
-                          })
-                        }
-                        disabled={!actionable}
-                        ariaLabel={t('Approved Quota')}
-                      />
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant='outline'
-                        disabled={!actionable || pendingRequestId === item.id}
-                        onClick={() => onApprove(item)}
-                      >
-                        {t('Approve')}
-                      </Button>
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant='outline'
-                        disabled={!actionable || pendingRequestId === item.id}
-                        onClick={() => onReject(item)}
-                      >
-                        {t('Reject')}
-                      </Button>
-                    </div>
-                    <Input
-                      value={draft.approvalReason}
-                      onChange={(event) =>
-                        onDecisionDraftChange(item.id, {
-                          approvalReason: event.target.value,
+              <TableCell>
+                <div className='flex min-w-[180px] flex-col gap-1 text-xs'>
+                  <span>
+                    {item.supersedes_allocation_id
+                      ? t('Supersedes Allocation #{{id}}', {
+                          id: item.supersedes_allocation_id,
                         })
-                      }
-                      disabled={!actionable}
-                      placeholder={t('Approval reason is required')}
-                      aria-label={t('Approval reason is required')}
-                    />
-                    <Input
-                      value={draft.rejectedReason}
-                      onChange={(event) =>
-                        onDecisionDraftChange(item.id, {
-                          rejectedReason: event.target.value,
+                      : '-'}
+                  </span>
+                  <span className='text-muted-foreground'>
+                    {item.superseded_by_id
+                      ? t('Superseded By Allocation #{{id}}', {
+                          id: item.superseded_by_id,
                         })
+                      : '-'}
+                  </span>
+                </div>
+              </TableCell>
+              <TableCell>
+                <QuotaAmountDisplay quota={item.reclaimed_quota || 0} />
+              </TableCell>
+              <TableCell>
+                {item.processed_at ? formatTimestamp(item.processed_at) : '-'}
+              </TableCell>
+              <TableCell>{formatTimestamp(item.created_at)}</TableCell>
+              <TableCell>
+                <div className='flex min-w-[320px] flex-wrap items-start gap-2'>
+                  {item.status === 'active' ? (
+                    <QuotaAmountInput
+                      className='w-[220px] flex-none'
+                      value={
+                        supersedeDrafts?.[item.id] ??
+                        String(item.committed_quota)
                       }
-                      disabled={!actionable}
-                      placeholder={t(
-                        'Rejected requests must include a reject reason'
-                      )}
-                      aria-label={t(
-                        'Rejected requests must include a reject reason'
-                      )}
+                      onChange={(value) =>
+                        onSupersedeDraftChange?.(item.id, value)
+                      }
+                      ariaLabel={t('Allocation Quota')}
                     />
-                  </div>
-                </TableCell>
-              ) : null}
+                  ) : null}
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      !onSupersede ||
+                      item.status !== 'active' ||
+                      supersedePendingId === item.id
+                    }
+                    onClick={() => onSupersede?.(item)}
+                  >
+                    <RotateCcw data-icon='inline-start' />
+                    {item.status === 'active'
+                      ? t('Close old allocation and create a new one')
+                      : t('Historical allocation')}
+                  </Button>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      !onCancel ||
+                      item.status !== 'active' ||
+                      cancelPendingId === item.id
+                    }
+                    onClick={() => onCancel?.(item.id)}
+                  >
+                    <ShieldX data-icon='inline-start' />
+                    {item.status === 'active'
+                      ? t('Cancel allocation')
+                      : t('Already processed')}
+                  </Button>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      !onReclaim ||
+                      item.status !== 'active' ||
+                      reclaimPendingId === item.id
+                    }
+                    onClick={() => onReclaim?.(item.id)}
+                  >
+                    <Coins data-icon='inline-start' />
+                    {item.status === 'active'
+                      ? t('Reclaim allocation')
+                      : t('Already processed')}
+                  </Button>
+                </div>
+              </TableCell>
             </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
+          ))}
+        </TableBody>
+      </Table>
+      <DataTablePagination table={table} compact showPageSize />
+    </div>
   )
 }
 
@@ -5726,6 +5259,14 @@ export function BudgetDelegationTable({
   supersedePendingId?: number | null
 }) {
   const { t } = useTranslation()
+  const table = useReactTable({
+    data: items,
+    columns: [{ accessorKey: 'id' }],
+    getCoreRowModel: getCoreRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    initialState: { pagination: { pageIndex: 0, pageSize: 20 } },
+  })
+  const pageRows = table.getRowModel().rows.map((row) => row.original)
 
   if (loading) {
     return <Skeleton className='h-32 w-full' />
@@ -5749,75 +5290,79 @@ export function BudgetDelegationTable({
   }
 
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('Delegation Route')}</TableHead>
-          <TableHead>{t('Delegation Quota')}</TableHead>
-          <TableHead>{t('Status')}</TableHead>
-          <TableHead>{t('Supersede')}</TableHead>
-          <TableHead>{t('Created At')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((item) => (
-          <TableRow key={item.id}>
-            <TableCell>
-              {t('{{source}} -> {{target}} -> Budget #{{budgetId}}', {
-                source:
-                  item.source_department_name ||
-                  `#${item.source_department_id}`,
-                target:
-                  item.target_department_name ||
-                  `#${item.target_department_id}`,
-                budgetId: item.target_budget_id,
-              })}
-            </TableCell>
-            <TableCell>
-              <QuotaAmountDisplay quota={item.committed_quota} />
-            </TableCell>
-            <TableCell>
-              <Badge variant='secondary'>
-                {enterpriseBudgetStatusLabel(item.status, t)}
-              </Badge>
-            </TableCell>
-            <TableCell>
-              <div className='flex min-w-[260px] flex-wrap items-start gap-2'>
-                {item.status === 'active' ? (
-                  <QuotaAmountInput
-                    className='w-[220px] flex-none'
-                    value={
-                      supersedeDrafts?.[item.id] ?? String(item.committed_quota)
-                    }
-                    onChange={(value) =>
-                      onSupersedeDraftChange?.(item.id, value)
-                    }
-                    ariaLabel={t('Delegation Quota')}
-                  />
-                ) : null}
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={
-                    !onSupersede ||
-                    item.status !== 'active' ||
-                    supersedePendingId === item.id
-                  }
-                  onClick={() => onSupersede?.(item)}
-                >
-                  <RotateCcw data-icon='inline-start' />
-                  {item.status === 'active'
-                    ? t('Close old delegation and create a new one')
-                    : t('Historical delegation')}
-                </Button>
-              </div>
-            </TableCell>
-            <TableCell>{formatTimestamp(item.created_at)}</TableCell>
+    <div className='space-y-4'>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t('Delegation Route')}</TableHead>
+            <TableHead>{t('Delegation Quota')}</TableHead>
+            <TableHead>{t('Status')}</TableHead>
+            <TableHead>{t('Supersede')}</TableHead>
+            <TableHead>{t('Created At')}</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {pageRows.map((item) => (
+            <TableRow key={item.id}>
+              <TableCell>
+                {t('{{source}} -> {{target}} -> Budget #{{budgetId}}', {
+                  source:
+                    item.source_department_name ||
+                    `#${item.source_department_id}`,
+                  target:
+                    item.target_department_name ||
+                    `#${item.target_department_id}`,
+                  budgetId: item.target_budget_id,
+                })}
+              </TableCell>
+              <TableCell>
+                <QuotaAmountDisplay quota={item.committed_quota} />
+              </TableCell>
+              <TableCell>
+                <Badge variant='secondary'>
+                  {enterpriseBudgetStatusLabel(item.status, t)}
+                </Badge>
+              </TableCell>
+              <TableCell>
+                <div className='flex min-w-[260px] flex-wrap items-start gap-2'>
+                  {item.status === 'active' ? (
+                    <QuotaAmountInput
+                      className='w-[220px] flex-none'
+                      value={
+                        supersedeDrafts?.[item.id] ??
+                        String(item.committed_quota)
+                      }
+                      onChange={(value) =>
+                        onSupersedeDraftChange?.(item.id, value)
+                      }
+                      ariaLabel={t('Delegation Quota')}
+                    />
+                  ) : null}
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      !onSupersede ||
+                      item.status !== 'active' ||
+                      supersedePendingId === item.id
+                    }
+                    onClick={() => onSupersede?.(item)}
+                  >
+                    <RotateCcw data-icon='inline-start' />
+                    {item.status === 'active'
+                      ? t('Close old delegation and create a new one')
+                      : t('Historical delegation')}
+                  </Button>
+                </div>
+              </TableCell>
+              <TableCell>{formatTimestamp(item.created_at)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <DataTablePagination table={table} compact showPageSize />
+    </div>
   )
 }
 

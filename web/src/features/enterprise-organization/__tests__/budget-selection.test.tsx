@@ -35,8 +35,20 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { departmentBudgetListQueryKey, quotaRequestQueryScopeKey } from '../api'
-import { DepartmentBudgetListCard, DepartmentBudgetPanel } from '../index'
-import type { DepartmentBudgetItem, DepartmentMemberItem } from '../types'
+import {
+  BudgetDelegationTable,
+  DepartmentBudgetListCard,
+  DepartmentBudgetPanel,
+  QuotaAllocationTable,
+} from '../index'
+import type {
+  BudgetDelegationItem,
+  DepartmentBudgetItem,
+  DepartmentMemberItem,
+  GovernanceNotificationItem,
+  QuotaAllocationItem,
+  QuotaRequestItem,
+} from '../types'
 
 let queryClient: QueryClient
 
@@ -52,6 +64,130 @@ beforeEach(async () => {
     role: 10,
   })
 })
+
+function walletAllocation(id: number): QuotaAllocationItem {
+  return {
+    id,
+    tenant_id: 0,
+    department_budget_id: 1,
+    department_id: 16,
+    target_user_id: id,
+    target_username: `wallet-${id}`,
+    target_display_name: `Wallet user ${id}`,
+    wallet_id: id,
+    actor_id: 2001,
+    committed_quota: 1000,
+    budget_type_snapshot: 'balance',
+    cycle_type_snapshot: '',
+    cycle_started_at_snapshot: 0,
+    custom_seconds_snapshot: 0,
+    expires_at_snapshot: 0,
+    reason: '',
+    status: 'active',
+    superseded_by_id: 0,
+    supersedes_allocation_id: 0,
+    revoke_reason: '',
+    reclaimed_quota: 0,
+    processed_source: '',
+    processed_at: 0,
+    created_at: 0,
+    updated_at: 0,
+  }
+}
+
+function departmentDelegation(id: number): BudgetDelegationItem {
+  return {
+    id,
+    tenant_id: 0,
+    source_department_id: 16,
+    source_department_name: 'AI Native',
+    source_budget_id: 1,
+    target_department_id: id,
+    target_department_name: `Department ${id}`,
+    target_budget_id: id,
+    actor_id: 2001,
+    committed_quota: 1000,
+    budget_type_snapshot: 'balance',
+    cycle_type_snapshot: '',
+    before_source_budget_snapshot: '',
+    after_source_budget_snapshot: '',
+    before_target_budget_snapshot: '',
+    after_target_budget_snapshot: '',
+    status: 'active',
+    superseded_by_id: 0,
+    processed_at: 0,
+    reason: '',
+    created_at: 0,
+    updated_at: 0,
+  }
+}
+
+it.each(['wallet allocations', 'department delegations'] as const)(
+  'paginates %s from 20 rows through 100 rows and preserves the selected record action',
+  async (kind) => {
+    const user = userEvent.setup()
+    const onSupersede = vi.fn()
+    const ids = Array.from({ length: 101 }, (_, index) => index + 1)
+    const items =
+      kind === 'wallet allocations'
+        ? ids.map(walletAllocation)
+        : ids.map(departmentDelegation)
+    if (kind === 'wallet allocations') {
+      render(
+        <QuotaAllocationTable
+          items={ids.map(walletAllocation)}
+          loading={false}
+          onSupersede={onSupersede}
+        />
+      )
+    } else {
+      render(
+        <BudgetDelegationTable
+          items={ids.map(departmentDelegation)}
+          loading={false}
+          onSupersede={onSupersede}
+        />
+      )
+    }
+    const records = within(screen.getByRole('table'))
+    expect(records.getAllByRole('row')).toHaveLength(21)
+    expect(screen.getByText('1 / 6')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    const twentyFirst =
+      kind === 'wallet allocations'
+        ? 'Wallet user 21'
+        : 'AI Native -> Department 21 -> Budget #21'
+    expect(records.getByText(twentyFirst)).toBeVisible()
+    const pageSize = screen.getByRole('combobox', { name: 'Rows per page' })
+    await user.click(pageSize)
+    expect(
+      Math.max(
+        ...screen
+          .getAllByRole('option')
+          .map((option) => Number(option.textContent))
+      )
+    ).toBe(100)
+    await user.click(screen.getByRole('option', { name: '100' }))
+    expect(records.getAllByRole('row')).toHaveLength(101)
+    expect(screen.getByText('1 / 2')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    expect(records.getAllByRole('row')).toHaveLength(2)
+    const finalRecord =
+      kind === 'wallet allocations'
+        ? 'Wallet user 101'
+        : 'AI Native -> Department 101 -> Budget #101'
+    expect(records.getByText(finalRecord)).toBeVisible()
+    await user.click(
+      records.getByRole('button', {
+        name:
+          kind === 'wallet allocations'
+            ? 'Close old allocation and create a new one'
+            : 'Close old delegation and create a new one',
+      })
+    )
+    expect(onSupersede).toHaveBeenCalledExactlyOnceWith(items[100])
+  }
+)
 
 afterEach(() => {
   cleanup()
@@ -218,13 +354,37 @@ const publicPool = {
 function mockBudgetWorkflowApi(options?: {
   budgetListReady?: Promise<void>
   capabilityBudgets?: DepartmentBudgetItem[]
+  requests?: QuotaRequestItem[]
+  notifications?: GovernanceNotificationItem[]
+  tenantId?: number
+  subordinateStatus?: DepartmentBudgetItem['status']
+  failedDetailBudgetId?: number
+  parentHasBudget?: boolean
 }) {
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     let data: unknown = { items: [] }
-    const departmentId = url.includes('/17/') || url.endsWith('/17') ? 17 : 16
-    const departmentPools = departmentId === 17 ? [otherDepartmentPool] : pools
+    const departmentId = Number(
+      url.match(/\/departments\/(\d+)/)?.[1] ??
+        url.match(/\/capability\/(\d+)$/)?.[1] ??
+        16
+    )
+    const descendantBudget = {
+      ...subordinatePool,
+      tenant_id: options?.tenantId ?? subordinatePool.tenant_id,
+      status: options?.subordinateStatus ?? subordinatePool.status,
+    }
+    let departmentPools = pools
+    if (departmentId === 16 && options?.parentHasBudget === false) {
+      departmentPools = []
+    }
+    if (departmentId === 17) departmentPools = [otherDepartmentPool]
+    if (departmentId === 18) departmentPools = [descendantBudget]
+    departmentPools = departmentPools.map((item) => ({
+      ...item,
+      tenant_id: options?.tenantId ?? item.tenant_id,
+    }))
     if (url.endsWith('/budget')) {
-      data = { item: departmentPools[0] }
+      data = { item: departmentPools[0] ?? null }
     } else if (url.endsWith('/budgets')) {
       const params = config?.params
       const includeDescendants =
@@ -236,16 +396,23 @@ function mockBudgetWorkflowApi(options?: {
         await options?.budgetListReady
       }
       data = {
-        items: includeDescendants
-          ? [...departmentPools, subordinatePool]
-          : departmentPools,
+        items:
+          includeDescendants && departmentId !== 18
+            ? [...departmentPools, descendantBudget]
+            : departmentPools,
         thresholds,
-        scope_department_name: departmentPools[0].department_name,
+        scope_department_name:
+          departmentPools[0]?.department_name ?? 'AI Native',
         scope_department_ids: [departmentId],
         include_descendants: includeDescendants,
       }
     } else if (/\/budgets\/\d+$/.test(url)) {
       const budgetId = Number(url.split('/').at(-1))
+      if (budgetId === options?.failedDetailBudgetId) {
+        return {
+          data: { success: false, message: 'Budget detail unavailable' },
+        } as Awaited<ReturnType<typeof api.get>>
+      }
       data = {
         budget: departmentPools.find((item) => item.id === budgetId) ?? null,
         wallets: [],
@@ -256,6 +423,16 @@ function mockBudgetWorkflowApi(options?: {
         can_submit: true,
         can_govern: true,
         budgets: options?.capabilityBudgets ?? [...departmentPools, publicPool],
+      }
+    } else if (url.endsWith('/quota-requests')) {
+      data = {
+        items: [...(options?.requests ?? [])],
+        total: options?.requests?.length ?? 0,
+      }
+    } else if (url.endsWith('/governance/notifications')) {
+      data = {
+        items: [...(options?.notifications ?? [])],
+        total: options?.notifications?.length ?? 0,
       }
     }
     return {
@@ -268,24 +445,35 @@ function mockBudgetWorkflowApi(options?: {
 }
 
 function BudgetWorkflowFixture(props: {
-  mode: 'allocations' | 'requests'
+  mode: 'allocations' | 'requests' | 'governance' | 'budgets'
   departmentId?: number
+  tenantId?: number
   initialBudgetId?: number
   onSelectedBudgetChange?: (id: number | null) => void
 }) {
-  const departmentId = props.departmentId ?? 16
+  const [navigatedDepartmentId, setNavigatedDepartmentId] = useState<
+    number | null
+  >(null)
+  const departmentId = navigatedDepartmentId ?? props.departmentId ?? 16
+  let departmentName = 'AI Native'
+  if (departmentId === 17) departmentName = 'Operations'
+  if (departmentId === 18) departmentName = 'Research'
   const [selectedBudgetId, setSelectedBudgetId] = useState<number | null>(
     props.initialBudgetId ?? 2
   )
   return (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
+        <output aria-label='Current department'>{departmentId}</output>
         <DepartmentBudgetPanel
           departmentId={departmentId}
-          tenantId={0}
-          departmentName={departmentId === 17 ? 'Operations' : 'AI Native'}
+          tenantId={props.tenantId ?? 0}
+          departmentName={departmentName}
           selectedBudgetId={selectedBudgetId}
-          onSelectedBudgetIdChange={(id) => {
+          onSelectedBudgetIdChange={(id, owningDepartmentId?: number) => {
+            if (owningDepartmentId !== undefined) {
+              setNavigatedDepartmentId(owningDepartmentId)
+            }
             setSelectedBudgetId(id)
             props.onSelectedBudgetChange?.(id)
           }}
@@ -504,4 +692,280 @@ it('replaces the request pool when changing departments', async () => {
       })
     )
   )
+})
+
+it('shows a newly submitted request in the open department history without a manual refresh', async () => {
+  const user = userEvent.setup()
+  useAuthStore.getState().auth.setUser({
+    id: member.user_id,
+    role: 1,
+    username: member.username,
+    display_name: member.display_name,
+  })
+  const workflowData = { requests: [] as QuotaRequestItem[] }
+  const post = mockBudgetWorkflowApi(workflowData)
+  const request: QuotaRequestItem = {
+    id: 51,
+    tenant_id: 0,
+    department_id: budget.department_id,
+    department_name: budget.department_name,
+    department_budget_id: 2,
+    budget_mode: 'department_budget',
+    requester_user_id: member.user_id,
+    requester_username: member.username,
+    requester_display_name: member.display_name,
+    requested_quota: 500_000,
+    approved_quota: 0,
+    status: 'submitted',
+    approver_user_id: 0,
+    approver_username: '',
+    approval_reason: '',
+    request_reason: 'Just submitted request',
+    allocation_id: 0,
+    owner_count_snapshot: 1,
+    fallback: '',
+    submitted_at: 1796918400,
+    approved_at: 0,
+    rejected_at: 0,
+    fulfilled_at: 0,
+    processed_at: 0,
+    expires_at: 0,
+    created_at: 1796918400,
+    updated_at: 1796918400,
+  }
+  post.mockImplementation(async () => {
+    workflowData.requests = [request]
+    return { data: { success: true, data: { item: request } } } as Awaited<
+      ReturnType<typeof api.post>
+    >
+  })
+  render(<BudgetWorkflowFixture mode='requests' />)
+  await waitFor(() =>
+    expect(
+      screen.getByRole('combobox', { name: 'Target Budget Pool' })
+    ).toHaveTextContent('Budget #2')
+  )
+  await user.click(screen.getByRole('tab', { name: 'Request history' }))
+  await screen.findByText('No quota requests yet')
+  await user.clear(screen.getByRole('textbox', { name: 'Requested Quota' }))
+  await user.type(screen.getByRole('textbox', { name: 'Requested Quota' }), '1')
+  await user.type(
+    screen.getByRole('textbox', { name: 'Request Reason' }),
+    request.request_reason
+  )
+  await user.click(screen.getByRole('button', { name: 'Submit quota request' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/enterprise/quota-requests',
+      expect.objectContaining({
+        department_budget_id: 2,
+        request_reason: request.request_reason,
+      })
+    )
+  )
+  expect(
+    await screen.findByRole('row', { name: /Just submitted request/ })
+  ).toBeVisible()
+})
+
+it('refreshes the department notification list after using its existing resend action', async () => {
+  const user = userEvent.setup()
+  const failed: GovernanceNotificationItem = {
+    id: 55,
+    tenant_id: 0,
+    source_type: 'quota_request',
+    source_id: 51,
+    trace_id: 'quota_request:51',
+    action_type: 'enterprise.organization.quota_request.submit',
+    recipient_user_id: member.user_id,
+    recipient_kind: 'owner',
+    channel_type: 'dingtalk',
+    status: 'final_failed',
+    attempt_count: 3,
+    max_attempts: 3,
+    next_retry_at: 0,
+    last_attempt_at: 1796918400,
+    sent_at: 0,
+    final_failed_at: 1796918400,
+    error_reason: 'Delivery failed',
+    dedupe_key: 'request-51-owner',
+    trigger_source: 'automatic',
+    trace_summary: '',
+    created_at: 1796918400,
+    updated_at: 1796918400,
+  }
+  const workflowData = { notifications: [failed] }
+  const post = mockBudgetWorkflowApi(workflowData)
+  post.mockImplementation(async () => {
+    const queued = {
+      ...failed,
+      id: 56,
+      status: 'pending',
+      trigger_source: 'manual',
+      manual_parent_id: failed.id,
+    }
+    workflowData.notifications = [failed, queued]
+    return {
+      data: { success: true, data: { item: queued, created: true } },
+    } as Awaited<ReturnType<typeof api.post>>
+  })
+  render(<BudgetWorkflowFixture mode='governance' />)
+  await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
+  await user.click(
+    await screen.findByRole('button', { name: /Notifications: 1/ })
+  )
+  await user.click(screen.getByRole('button', { name: 'Resend' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/enterprise/governance/notifications/55/resend',
+      null,
+      { params: undefined }
+    )
+  )
+  expect(await screen.findByText('Notifications: 2')).toBeVisible()
+  expect(screen.getByText('Pending: 1')).toBeVisible()
+})
+
+it('switches the workspace to the owning department before loading or pausing a selected descendant budget', async () => {
+  const user = userEvent.setup()
+  const post = mockBudgetWorkflowApi({ tenantId: 5 })
+  const get = vi.mocked(api.get)
+  render(<BudgetWorkflowFixture mode='budgets' tenantId={5} />)
+
+  await screen.findByRole('row', { name: /AI Native.*#2/ })
+  await user.click(screen.getByRole('switch'))
+  await user.click(await screen.findByRole('row', { name: /Research.*#21/ }))
+
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/enterprise/departments/18/budgets/21',
+      {
+        params: { tenant_id: 5 },
+      }
+    )
+  )
+  expect(get).toHaveBeenCalledWith('/api/enterprise/quota-allocations', {
+    params: { department_budget_id: 21, department_id: 18, tenant_id: 5 },
+  })
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/enterprise/departments/16/budgets/21',
+    expect.anything()
+  )
+  expect(get).not.toHaveBeenCalledWith('/api/enterprise/quota-allocations', {
+    params: expect.objectContaining({
+      department_budget_id: 21,
+      department_id: 16,
+    }),
+  })
+  expect(screen.getByLabelText('Current department')).toHaveTextContent('18')
+  expect(screen.getByRole('row', { name: /Research.*#21/ })).toHaveAttribute(
+    'data-state',
+    'selected'
+  )
+
+  await user.click(
+    await screen.findByRole('button', { name: 'Pause budget pool' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/enterprise/departments/18/budgets/21/pause',
+      { tenant_id: 5 }
+    )
+  )
+  expect(post).not.toHaveBeenCalledWith(
+    '/api/enterprise/departments/16/budgets/21/pause',
+    expect.anything()
+  )
+})
+
+it('keeps budget lifecycle controls unavailable to a department owner for active and paused pools', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: member.user_id, role: 1, username: member.username })
+  const post = mockBudgetWorkflowApi({ subordinateStatus: 'paused' })
+  const view = render(<BudgetWorkflowFixture mode='budgets' />)
+  await screen.findByRole('row', { name: /AI Native.*#2/ })
+  expect(
+    screen.queryByRole('button', { name: 'Create Budget Pool' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Resize budget pool' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Pause budget pool' })
+  ).not.toBeInTheDocument()
+
+  view.rerender(
+    <BudgetWorkflowFixture
+      mode='budgets'
+      departmentId={18}
+      initialBudgetId={21}
+    />
+  )
+  await screen.findByRole('row', { name: /Research.*#21.*Paused/ })
+  expect(
+    screen.queryByRole('button', { name: 'Resume budget pool' })
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('hides lifecycle actions instead of falling back to the parent pool when descendant details fail', async () => {
+  const user = userEvent.setup()
+  const post = mockBudgetWorkflowApi({
+    failedDetailBudgetId: subordinatePool.id,
+  })
+  render(<BudgetWorkflowFixture mode='budgets' />)
+  await screen.findByRole('row', { name: /AI Native.*#2/ })
+  await user.click(screen.getByRole('switch'))
+  await user.click(await screen.findByRole('row', { name: /Research.*#21/ }))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringMatching(/\/budgets\/21$/),
+      expect.anything()
+    )
+  )
+  await waitFor(() => {
+    expect(
+      screen.queryByRole('button', { name: 'Pause budget pool' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Resume budget pool' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Resize budget pool' })
+    ).not.toBeInTheDocument()
+  })
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('automatically opens the descendant owning department when the parent has no budget pool', async () => {
+  const user = userEvent.setup()
+  mockBudgetWorkflowApi({ parentHasBudget: false, tenantId: 5 })
+  const get = vi.mocked(api.get)
+  render(<BudgetWorkflowFixture mode='budgets' tenantId={5} />)
+  await screen.findByText('No budget pools yet')
+  await user.click(screen.getByRole('switch'))
+
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/enterprise/departments/18/budgets/21',
+      { params: { tenant_id: 5 } }
+    )
+  )
+  expect(screen.getByLabelText('Current department')).toHaveTextContent('18')
+  expect(get).toHaveBeenCalledWith('/api/enterprise/quota-allocations', {
+    params: { department_budget_id: 21, department_id: 18, tenant_id: 5 },
+  })
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/enterprise/departments/16/budgets/21',
+    expect.anything()
+  )
+  expect(get).not.toHaveBeenCalledWith('/api/enterprise/quota-allocations', {
+    params: expect.objectContaining({
+      department_budget_id: 21,
+      department_id: 16,
+    }),
+  })
 })

@@ -84,8 +84,8 @@ require (
 	github.com/rogpeppe/go-internal v1.13.1 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
-	go.opentelemetry.io/otel v1.41.0 // indirect
-	go.opentelemetry.io/otel/trace v1.41.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/time v0.4.0 // indirect
 )
@@ -133,7 +133,7 @@ require (
 	github.com/jfreymuth/vorbis v1.0.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
-	github.com/json-iterator/go v1.1.12
+	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/leodido/go-urn v1.4.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
@@ -170,13 +170,15 @@ require (
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.46.0
-	github.com/HugoSmits86/nativewebp v1.3.0
-	github.com/MoeForge/moego v0.1.0-alpha.3
+	github.com/MoeForge/moego v0.1.0-alpha.5
 	github.com/MoeForge/moejs v0.1.0
-	github.com/QuantumNous/new-api/relaykit v0.0.0
+	github.com/QuantumNous/new-api/pluginkit v0.0.0
+	github.com/QuantumNous/new-api/relaykit v0.3.8
 	github.com/QuantumNous/new-api/tokenkit v0.0.0
 	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.0
 )
+
+replace github.com/QuantumNous/new-api/pluginkit => ./pluginkit
 
 replace github.com/QuantumNous/new-api/relaykit => ./relaykit
 

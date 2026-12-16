@@ -971,15 +971,8 @@ export function EnterpriseUsageContent(props: EnterpriseUsageContentProps) {
       <div className='grid gap-4 xl:grid-cols-[minmax(320px,360px)_minmax(0,1fr)]'>
         <Card className='overflow-hidden'>
           <CardHeader className='gap-3'>
-            <div className='flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between'>
-              <div className='space-y-1'>
-                <CardTitle>{t('Department Tree')}</CardTitle>
-                <CardDescription>
-                  {t(
-                    'Select a department from the tree to drive the analysis workspace on the right.'
-                  )}
-                </CardDescription>
-              </div>
+            <div className='flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between'>
+              <CardTitle>{t('Department Tree')}</CardTitle>
               <DepartmentTreeBulkActions
                 onExpandAll={props.onExpandAllDepartments ?? (() => undefined)}
                 onCollapse={props.onCollapseDepartments ?? (() => undefined)}

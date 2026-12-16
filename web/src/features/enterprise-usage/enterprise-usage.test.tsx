@@ -550,7 +550,6 @@ describe('Enterprise usage overview dashboard', () => {
       'Department Usage Ranking',
       'Enterprise Usage Trend',
       'Department Tree',
-      'Select a department from the tree to drive the analysis workspace on the right.',
       'Department totals are non-additive',
       '2026-05-28 ~ 2026-05-28',
       'Today',
@@ -565,6 +564,10 @@ describe('Enterprise usage overview dashboard', () => {
     ]) {
       assert.match(html, new RegExp(escapeRegExp(expected)))
     }
+    assert.doesNotMatch(
+      html,
+      /Select a department from the tree to drive the analysis workspace on the right\./
+    )
     assert.equal((html.match(/Department Usage Ranking/g) ?? []).length, 1)
     assert.doesNotMatch(
       html,

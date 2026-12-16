@@ -42,7 +42,6 @@ import {
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDebounce } from '@/hooks/use-debounce'
-import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -55,8 +54,9 @@ import {
   getGovernanceTimeline,
   getQuotaRequests,
 } from '../api'
+import { handleEnterpriseApiError } from '../lib/form-schemas'
 import { governanceSourceTypeLabel } from '../lib/governance-display'
-import type { QuotaRequestItem } from '../types'
+import type { QuotaRequestDecisionDraft, QuotaRequestItem } from '../types'
 import {
   GovernanceActivityCard,
   QuotaRequestTable,
@@ -66,12 +66,6 @@ type OrganizationScope = { departmentId?: number; tenantId: number }
 
 type GovernanceProps = OrganizationScope & {
   mode?: 'governance' | 'allocations'
-}
-
-type DecisionDraft = {
-  approvedQuota: string
-  approvalReason: string
-  rejectedReason: string
 }
 
 const DEFAULT_PAGE_SIZE = 20
@@ -97,7 +91,9 @@ function OrganizationRequestList(props: OrganizationScope) {
   const requesterKeyword = useDebounce(requester.trim(), 300)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  const [drafts, setDrafts] = useState<Record<number, DecisionDraft>>({})
+  const [drafts, setDrafts] = useState<
+    Record<number, QuotaRequestDecisionDraft>
+  >({})
   const statusOptions = [
     { value: 'all', label: t('All statuses') },
     { value: 'submitted', label: t('Submitted') },
@@ -144,6 +140,10 @@ function OrganizationRequestList(props: OrganizationScope) {
       action: 'approve' | 'reject'
     }) => {
       const draft = drafts[input.item.id]
+      const decisionReason = draft?.decisionReason.trim() ?? ''
+      if (input.action === 'reject' && !decisionReason) {
+        throw new Error(t('Rejected requests must include a reject reason'))
+      }
       return requireServerSuccess(
         await decideQuotaRequest(input.item.id, {
           tenant_id: input.item.tenant_id,
@@ -153,12 +153,10 @@ function OrganizationRequestList(props: OrganizationScope) {
                 approved_quota: Number(
                   draft?.approvedQuota || input.item.requested_quota
                 ),
-                approval_reason:
-                  draft?.approvalReason || t('Approved in workspace'),
+                approval_reason: decisionReason,
               }
             : {
-                rejected_reason:
-                  draft?.rejectedReason || t('Rejected in workspace'),
+                rejected_reason: decisionReason,
               }),
         })
       )
@@ -169,7 +167,7 @@ function OrganizationRequestList(props: OrganizationScope) {
       })
       toast.success(t('Quota request processed'))
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => handleEnterpriseApiError(error, t),
     meta: { errorToast: false },
   })
 
@@ -256,8 +254,7 @@ function OrganizationRequestList(props: OrganizationScope) {
                   setDrafts((current) => {
                     const draft = current[requestId] ?? {
                       approvedQuota: '',
-                      approvalReason: '',
-                      rejectedReason: '',
+                      decisionReason: '',
                     }
                     return { ...current, [requestId]: { ...draft, ...patch } }
                   })

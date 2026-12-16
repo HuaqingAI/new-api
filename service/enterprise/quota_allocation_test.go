@@ -2,6 +2,7 @@ package enterprise_test
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -14,14 +15,31 @@ import (
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 func newQuotaAllocationTestService(t *testing.T) (*entservice.QuotaAllocationService, *gorm.DB) {
 	t.Helper()
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	var dialector gorm.Dialector
+	switch dialect := os.Getenv("TEST_QUOTA_DB_DIALECT"); dialect {
+	case "", "sqlite":
+		dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+		dialector = sqlite.Open(dsn)
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		require.NotEmpty(t, dsn)
+		dialector = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		require.NotEmpty(t, dsn)
+		dialector = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+	default:
+		t.Fatalf("unsupported quota test dialect %q", dialect)
+	}
+	db, err := gorm.Open(dialector, &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -29,19 +47,31 @@ func newQuotaAllocationTestService(t *testing.T) (*entservice.QuotaAllocationSer
 	sqlDB.SetMaxIdleConns(4)
 	oldDB := model.DB
 	model.DB = db
-	oldUsingSQLite := common.UsingSQLite
-	oldUsingMySQL := common.UsingMySQL
-	oldUsingPostgreSQL := common.UsingPostgreSQL
-	common.UsingSQLite = true
-	common.UsingMySQL = false
-	common.UsingPostgreSQL = false
+	oldDatabaseType := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseType(db.Dialector.Name()))
 	t.Cleanup(func() {
 		model.DB = oldDB
-		common.UsingSQLite = oldUsingSQLite
-		common.UsingMySQL = oldUsingMySQL
-		common.UsingPostgreSQL = oldUsingPostgreSQL
+		common.SetMainDatabaseType(oldDatabaseType)
 		_ = sqlDB.Close()
 	})
+	if db.Dialector.Name() != "sqlite" {
+		databaseQuery := "SELECT DATABASE()"
+		if db.Dialector.Name() == "postgres" {
+			databaseQuery = "SELECT current_database()"
+		}
+		var databaseName string
+		require.NoError(t, db.Raw(databaseQuery).Scan(&databaseName).Error)
+		require.True(t, strings.HasSuffix(databaseName, "_test"), "quota fixture requires an isolated database whose name ends in _test")
+		tables := []any{
+			&entmodel.GovernanceNotificationDelivery{}, &entmodel.QuotaRequest{}, &entmodel.QuotaAllocation{},
+			&entmodel.BudgetDelegation{}, &entmodel.UserDepartment{}, &entmodel.DepartmentRole{},
+			&entmodel.DepartmentBudget{}, &entmodel.Department{}, &entmodel.DingTalkIdentity{},
+			&entmodel.DingTalkConfig{}, &entmodel.AdminAction{},
+			&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.User{},
+		}
+		require.NoError(t, db.Migrator().DropTable(tables...))
+		t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+	}
 
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}))
 	require.NoError(t, entmodel.AutoMigrate(db))

@@ -2,6 +2,7 @@ package enterprise_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,6 +37,146 @@ func TestQuotaRequestSubmitRequiresExplicitDepartmentBudgetContext(t *testing.T)
 	require.ErrorIs(t, err, entservice.ErrQuotaRequestBudgetModeRequired)
 
 	_ = svc
+}
+
+func TestQuotaRequestSubmitChecksAvailableBudgetWithoutReserving(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		budgetType     string
+		remaining      int64
+		cycleQuota     int64
+		allocatedTotal int64
+		requestedQuota int64
+		wantReason     error
+	}{
+		{name: "balance exceeds remaining", budgetType: entmodel.DepartmentBudgetTypeBalance, remaining: 100, requestedQuota: 101, wantReason: entservice.ErrQuotaAllocationBalanceRemainingInsufficient},
+		{name: "balance exact remaining", budgetType: entmodel.DepartmentBudgetTypeBalance, remaining: 100, requestedQuota: 100},
+		{name: "subscription exceeds headroom", budgetType: entmodel.DepartmentBudgetTypeSubscription, remaining: 1000, cycleQuota: 1000, allocatedTotal: 600, requestedQuota: 401, wantReason: entservice.ErrQuotaAllocationSubscriptionCycleAllocatedExceeded},
+		{name: "subscription exact headroom", budgetType: entmodel.DepartmentBudgetTypeSubscription, remaining: 1000, cycleQuota: 1000, allocatedTotal: 600, requestedQuota: 400},
+		{name: "subscription overcommitted", budgetType: entmodel.DepartmentBudgetTypeSubscription, remaining: 1000, cycleQuota: 1000, allocatedTotal: 1001, requestedQuota: 1, wantReason: entservice.ErrQuotaAllocationSubscriptionCycleAllocatedExceeded},
+		{name: "subscription addition would overflow", budgetType: entmodel.DepartmentBudgetTypeSubscription, remaining: math.MaxInt64, cycleQuota: math.MaxInt64, allocatedTotal: math.MaxInt64 - 5, requestedQuota: 6, wantReason: entservice.ErrQuotaAllocationSubscriptionCycleAllocatedExceeded},
+		{name: "subscription negative allocation", budgetType: entmodel.DepartmentBudgetTypeSubscription, remaining: math.MaxInt64, cycleQuota: math.MaxInt64, allocatedTotal: -1, requestedQuota: 1, wantReason: entservice.ErrQuotaAllocationSubscriptionCycleAllocatedExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, db := newQuotaAllocationTestService(t)
+			require.NoError(t, db.Model(&entmodel.DepartmentBudget{}).Where("id = ?", 1).Updates(map[string]any{
+				"type":            tc.budgetType,
+				"remaining":       tc.remaining,
+				"cycle_quota":     tc.cycleQuota,
+				"allocated_total": tc.allocatedTotal,
+			}).Error)
+
+			item, err := entservice.NewQuotaRequestService(db).Submit(entservice.SubmitQuotaRequestInput{
+				TenantId:           0,
+				DepartmentId:       1,
+				DepartmentBudgetId: 1,
+				BudgetMode:         entservice.QuotaRequestBudgetModeDepartment,
+				RequesterUserId:    2001,
+				RequestedQuota:     tc.requestedQuota,
+			})
+			if tc.wantReason != nil {
+				require.ErrorIs(t, err, entservice.ErrQuotaAllocationBudgetInsufficient)
+				assert.ErrorIs(t, err, tc.wantReason)
+				assert.Equal(t, tc.wantReason, entservice.QuotaAllocationBudgetReason(err))
+				assert.Zero(t, item.Id)
+				var requestCount, deliveryCount int64
+				require.NoError(t, db.Model(&entmodel.QuotaRequest{}).Count(&requestCount).Error)
+				require.NoError(t, db.Model(&entmodel.GovernanceNotificationDelivery{}).Count(&deliveryCount).Error)
+				assert.Zero(t, requestCount)
+				assert.Zero(t, deliveryCount)
+			} else {
+				require.NoError(t, err)
+				assert.NotZero(t, item.Id)
+				assert.Equal(t, entmodel.QuotaRequestStatusSubmitted, item.Status)
+				assert.Equal(t, tc.requestedQuota, item.RequestedQuota)
+			}
+
+			var budget entmodel.DepartmentBudget
+			require.NoError(t, db.First(&budget, 1).Error)
+			assert.Equal(t, tc.remaining, budget.Remaining)
+			assert.Equal(t, tc.cycleQuota, budget.CycleQuota)
+			assert.Equal(t, tc.allocatedTotal, budget.AllocatedTotal)
+		})
+	}
+}
+
+func TestQuotaRequestReplayAndApprovalAfterBudgetDepleted(t *testing.T) {
+	for _, budgetType := range []string{entmodel.DepartmentBudgetTypeBalance, entmodel.DepartmentBudgetTypeSubscription} {
+		t.Run(budgetType, func(t *testing.T) {
+			_, db := newQuotaAllocationTestService(t)
+			require.NoError(t, db.Model(&entmodel.DepartmentBudget{}).Where("id = ?", 1).Updates(map[string]any{
+				"type": budgetType, "cycle_quota": int64(1000),
+			}).Error)
+			reqSvc := entservice.NewQuotaRequestService(db)
+			input := entservice.SubmitQuotaRequestInput{
+				TenantId:           0,
+				DepartmentId:       1,
+				DepartmentBudgetId: 1,
+				BudgetMode:         entservice.QuotaRequestBudgetModeDepartment,
+				RequesterUserId:    2001,
+				RequestedQuota:     100,
+				IdempotencyKey:     "capacity-change-replay",
+			}
+			first, err := reqSvc.Submit(input)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&entmodel.DepartmentBudget{}).Where("id = ?", 1).Updates(map[string]any{
+				"remaining": int64(0), "allocated_total": int64(1000),
+			}).Error)
+			replay, err := reqSvc.Submit(input)
+			require.NoError(t, err)
+			assert.Equal(t, first.Id, replay.Id)
+
+			_, err = reqSvc.Approve(entservice.DecideQuotaRequestInput{
+				TenantId: 0, RequestId: first.Id, ActorId: 1001, ApprovalReason: "approved",
+			})
+			require.ErrorIs(t, err, entservice.ErrQuotaAllocationBudgetInsufficient)
+			var record entmodel.QuotaRequest
+			require.NoError(t, db.First(&record, first.Id).Error)
+			assert.Equal(t, entmodel.QuotaRequestStatusSubmitted, record.Status)
+			assert.Zero(t, record.AllocationId)
+			assert.Zero(t, record.ApprovedQuota)
+
+			var requestCount, allocationCount, walletCount, deliveryCount int64
+			require.NoError(t, db.Model(&entmodel.QuotaRequest{}).Count(&requestCount).Error)
+			require.NoError(t, db.Model(&entmodel.QuotaAllocation{}).Count(&allocationCount).Error)
+			require.NoError(t, db.Model(&model.UserSubscription{}).Count(&walletCount).Error)
+			require.NoError(t, db.Model(&entmodel.GovernanceNotificationDelivery{}).Count(&deliveryCount).Error)
+			assert.Equal(t, int64(1), requestCount)
+			assert.Zero(t, allocationCount)
+			assert.Zero(t, walletCount)
+			assert.Equal(t, int64(1), deliveryCount)
+		})
+	}
+}
+
+func TestQuotaRequestApproveAllowsOptionalReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{name: "omitted"},
+		{name: "whitespace", reason: " \t\n "},
+		{name: "trimmed note", reason: "  approved for project  ", want: "approved for project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, db := newQuotaAllocationTestService(t)
+			reqSvc := entservice.NewQuotaRequestService(db)
+			item, err := reqSvc.Submit(entservice.SubmitQuotaRequestInput{
+				TenantId: 0, DepartmentId: 1, DepartmentBudgetId: 1,
+				BudgetMode: entservice.QuotaRequestBudgetModeDepartment, RequesterUserId: 2001, RequestedQuota: 100,
+			})
+			require.NoError(t, err)
+			result, err := reqSvc.Approve(entservice.DecideQuotaRequestInput{
+				TenantId: 0, RequestId: item.Id, ActorId: 1001, ApprovalReason: tc.reason,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, result.Allocation)
+			assert.Equal(t, entmodel.QuotaRequestStatusFulfilled, result.Request.Status)
+			assert.Equal(t, tc.want, result.Request.ApprovalReason)
+			assert.Equal(t, tc.want, result.Allocation.Reason)
+		})
+	}
 }
 
 func TestQuotaRequestApproveFallsBackToAdminWhenNoOwner(t *testing.T) {
@@ -213,21 +355,25 @@ func TestQuotaRequestRejectRequiresReason(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = reqSvc.Reject(entservice.DecideQuotaRequestInput{
-		TenantId:  0,
-		RequestId: item.Id,
-		ActorId:   1001,
-	})
-	require.ErrorIs(t, err, entservice.ErrQuotaRequestRejectedReasonRequired)
+	for _, reason := range []string{"", " \t\n "} {
+		_, err = reqSvc.Reject(entservice.DecideQuotaRequestInput{
+			TenantId:       0,
+			RequestId:      item.Id,
+			ActorId:        1001,
+			RejectedReason: reason,
+		})
+		require.ErrorIs(t, err, entservice.ErrQuotaRequestRejectedReasonRequired)
+	}
 
 	result, err := reqSvc.Reject(entservice.DecideQuotaRequestInput{
 		TenantId:       0,
 		RequestId:      item.Id,
 		ActorId:        1001,
-		RejectedReason: "budget unavailable",
+		RejectedReason: "  budget unavailable  ",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "rejected", result.Request.Status)
+	assert.Equal(t, "budget unavailable", result.Request.ApprovalReason)
 	require.Nil(t, result.Allocation)
 	require.NotZero(t, result.Request.RejectedAt)
 	require.NotZero(t, result.Request.ProcessedAt)

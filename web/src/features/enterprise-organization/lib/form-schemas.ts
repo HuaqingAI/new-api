@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { handleServerError } from '@/lib/handle-server-error'
+import {
+  getServerErrorMessageKey,
+  getServerErrorSources,
+  safeServerErrorMessage,
+} from '@/lib/server-error-message'
+
 import type { EnterpriseBudgetErrorData } from '../types'
 
 export function createRenameUsernameSchema(t: (key: string) => string) {
@@ -168,13 +175,6 @@ export function createQuotaRequestDecisionSchema(t: (key: string) => string) {
             message: t('Approved quota must be greater than 0'),
           })
         }
-        if (!value.approval_reason) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['approval_reason'],
-            message: t('Approval reason is required'),
-          })
-        }
       }
       if (value.action === 'reject' && !value.rejected_reason) {
         ctx.addIssue({
@@ -186,18 +186,52 @@ export function createQuotaRequestDecisionSchema(t: (key: string) => string) {
     })
 }
 
-export function __testRenderApiMessage(
-  result: { message?: string; data?: unknown } | null | undefined,
-  translator: (key: string) => string
+export function renderEnterpriseApiMessage(
+  result: unknown,
+  translator: (key: string, options?: Record<string, unknown>) => string
 ) {
-  if (!result) return translator('Request failed')
+  if (!result || typeof result !== 'object') return translator('Request failed')
+  const payload = result as Record<string, unknown>
+  if (typeof payload.message_key === 'string' && payload.message_key) {
+    const params = payload.message_params
+    return translator(
+      payload.message_key,
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : undefined
+    )
+  }
   const maybeReason =
-    result.data && typeof result.data === 'object' && 'reason' in result.data
-      ? (result.data as EnterpriseBudgetErrorData).reason
+    payload.data && typeof payload.data === 'object' && 'reason' in payload.data
+      ? (payload.data as EnterpriseBudgetErrorData).reason
       : undefined
-  if (maybeReason) return translator(maybeReason)
-  if (result.message) return translator(result.message)
+  if (typeof maybeReason === 'string' && maybeReason) {
+    return translator(maybeReason)
+  }
+  if (typeof payload.message === 'string' && payload.message) {
+    return translator(payload.message)
+  }
   return translator('Request failed')
+}
+
+export const __testRenderApiMessage = renderEnterpriseApiMessage
+
+export function handleEnterpriseApiError(
+  error: unknown,
+  translator: (key: string, options?: Record<string, unknown>) => string
+) {
+  const sources = getServerErrorSources(error)
+  const protectedMessage = sources.some(
+    (source) => source[safeServerErrorMessage]
+  )
+  const response = sources.find((source) => source.success === false)
+  if (response && !protectedMessage && !getServerErrorMessageKey(error)) {
+    handleServerError(error, undefined, {
+      title: renderEnterpriseApiMessage(response, translator),
+    })
+    return
+  }
+  handleServerError(error)
 }
 
 export function __testRenderUsernameMutationMessage(

@@ -266,11 +266,14 @@ func writeQuotaAllocationBudgetError(c *gin.Context, reasonKey string) {
 	if reasonKey != "" {
 		data["reason"] = reasonKey
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": i18n.MsgEnterpriseBudgetInsufficient,
-		"data":    data,
-	})
+	message := "Department budget is insufficient"
+	switch reasonKey {
+	case i18n.MsgEnterpriseBalanceRemainingInsufficient:
+		message = "Quota exceeds the remaining balance of the budget pool"
+	case i18n.MsgEnterpriseSubscriptionCycleAllocatedExceeded:
+		message = "Quota exceeds the available allocation for this subscription cycle"
+	}
+	common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(message), gin.H{"data": data})
 }
 
 func quotaAllocationBudgetReasonKey(err error) string {

@@ -25,11 +25,14 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import i18n from '@/i18n/config'
+import { Toaster } from '@/components/ui/sonner'
+import i18n, { resources } from '@/i18n/config'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -37,6 +40,7 @@ import {
   OrganizationGovernance,
   OrganizationRequests,
 } from '../components/OrganizationRecords'
+import { createQuotaRequestDecisionSchema } from '../lib/form-schemas'
 import type { GovernanceTimelineItem, QuotaRequestItem } from '../types'
 
 let queryClient: QueryClient
@@ -50,6 +54,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  toast.dismiss()
   cleanup()
   queryClient.clear()
   useAuthStore.getState().auth.setUser(null)
@@ -304,9 +309,20 @@ it('lets a department owner act on the server approval scope without exposing ad
   })
   render(<OrganizationRequests tenantId={0} />, { wrapper: Wrapper })
   await screen.findByRole('button', { name: 'Approve' })
+  expect(
+    screen.getAllByRole('textbox', { name: 'Decision note' })
+  ).toHaveLength(1)
+  expect(
+    screen.queryByRole('textbox', { name: 'Approval reason is required' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('textbox', {
+      name: 'Rejected requests must include a reject reason',
+    })
+  ).not.toBeInTheDocument()
   await user.type(
-    screen.getByRole('textbox', { name: 'Approval reason is required' }),
-    'Within team budget'
+    screen.getByRole('textbox', { name: 'Decision note' }),
+    '  Within team budget  '
   )
   await user.click(screen.getByRole('button', { name: 'Approve' }))
   await waitFor(() =>
@@ -328,6 +344,243 @@ it('lets a department owner act on the server approval scope without exposing ad
     screen.queryByRole('button', { name: 'Create Budget Pool' })
   ).not.toBeInTheDocument()
 })
+
+it.each([
+  { name: 'an empty note', note: '' },
+  { name: 'only spaces', note: '   ' },
+])(
+  'blocks rejection with $name and submits the shared note after correction',
+  async ({ note }) => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [quotaRequest({ tenant_id: 12 })], total: 1 },
+      },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { item: quotaRequest({ status: 'rejected' }) },
+      },
+    })
+    render(
+      <>
+        <OrganizationRequests tenantId={0} />
+        <Toaster />
+      </>,
+      { wrapper: Wrapper }
+    )
+    const decisionNote = await screen.findByRole('textbox', {
+      name: 'Decision note',
+    })
+    expect(decisionNote).toHaveAccessibleDescription(
+      'Optional for approval; required for rejection'
+    )
+    if (note) await user.type(decisionNote, note)
+    await user.click(screen.getByRole('button', { name: 'Reject' }))
+
+    expect(
+      await screen.findByText('Rejected requests must include a reject reason')
+    ).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+
+    await user.clear(decisionNote)
+    await user.type(decisionNote, '  Budget is unavailable  ')
+    await user.click(screen.getByRole('button', { name: 'Reject' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/enterprise/quota-requests/42/decision',
+        {
+          tenant_id: 12,
+          action: 'reject',
+          rejected_reason: 'Budget is unavailable',
+        },
+        { skipBusinessError: true }
+      )
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+)
+
+it('allows approval without a note while keeping the shared rejection guidance', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { items: [quotaRequest({ tenant_id: 12 })], total: 1 },
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { item: quotaRequest({ status: 'fulfilled' }) },
+    },
+  })
+  render(<OrganizationRequests tenantId={0} />, { wrapper: Wrapper })
+  const decisionNote = await screen.findByRole('textbox', {
+    name: 'Decision note',
+  })
+  expect(decisionNote).toHaveValue('')
+  expect(
+    screen.getByText('Optional for approval; required for rejection')
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Approve' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/enterprise/quota-requests/42/decision',
+      {
+        tenant_id: 12,
+        action: 'approve',
+        approved_quota: 1000000,
+        approval_reason: '',
+      },
+      { skipBusinessError: true }
+    )
+  )
+})
+
+it('accepts empty approval notes in the shared decision schema', () => {
+  const schema = createQuotaRequestDecisionSchema((key) => key)
+  for (const approvalReason of ['', '   ', undefined]) {
+    const result = schema.safeParse({
+      action: 'approve',
+      approved_quota: 500_000,
+      approval_reason: approvalReason,
+    })
+    expect(result.success).toBe(true)
+  }
+})
+
+it.each([
+  {
+    name: 'legacy budget reason',
+    response: {
+      success: false,
+      message: 'enterprise.organization.enterprise_budget_insufficient',
+      data: {
+        reason: 'enterprise.organization.balance_remaining_insufficient',
+      },
+    },
+    expected: '分配额度超过一次性预算池剩余额度',
+  },
+  {
+    name: 'English message key before a legacy approval reason',
+    response: {
+      success: false,
+      message:
+        'Quota exceeds the available allocation for this subscription cycle',
+      message_key:
+        'Quota exceeds the available allocation for this subscription cycle',
+      data: {
+        reason: 'enterprise.organization.subscription_cycle_allocated_exceeded',
+      },
+    },
+    expected: '额度超过订阅预算池本周期可分配额度',
+  },
+])(
+  'shows a Chinese approval failure for $name without raw message codes',
+  async ({ response, expected }) => {
+    const user = userEvent.setup()
+    const localized = createInstance()
+    await localized.init({ lng: 'zhCN', fallbackLng: 'en', resources })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [quotaRequest()], total: 1 } },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ data: response })
+    render(
+      <I18nextProvider i18n={localized}>
+        <OrganizationRequests tenantId={0} />
+        <Toaster />
+      </I18nextProvider>,
+      { wrapper: Wrapper }
+    )
+    await user.click(
+      await screen.findByRole('button', { name: localized.t('Approve') })
+    )
+
+    expect(await screen.findByText(expected)).toBeVisible()
+    expect(
+      screen.queryByText(
+        'enterprise.organization.enterprise_budget_insufficient'
+      )
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(localized.t('Quota request processed'))
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: localized.t('Approve') })
+    ).toBeEnabled()
+  }
+)
+
+it.each([
+  { language: 'en', approved: 'Approved', rejected: 'Rejected' },
+  { language: 'zhCN', approved: '已批准', rejected: '已拒绝' },
+  { language: 'zhTW', approved: '已核准', rejected: '已拒絕' },
+])(
+  'shows concise default approval opinions in $language and preserves real explanations',
+  async ({ language, approved, rejected }) => {
+    const user = userEvent.setup()
+    const localizedI18n = createInstance()
+    await localizedI18n.init({ lng: language, fallbackLng: 'en', resources })
+    const fixtures = [
+      { reason: '工作区内已批准', status: 'fulfilled', expected: approved },
+      { reason: '工作区内已拒绝', status: 'rejected', expected: rejected },
+      {
+        reason: 'Approved in workspace',
+        status: 'fulfilled',
+        expected: approved,
+      },
+      {
+        reason: 'Rejected in workspace',
+        status: 'rejected',
+        expected: rejected,
+      },
+      {
+        reason: '工作区内已批准，按项目预算调整',
+        status: 'fulfilled',
+        expected: '工作区内已批准，按项目预算调整',
+      },
+    ]
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          items: fixtures.map((fixture, index) =>
+            quotaRequest({
+              id: index + 1,
+              approval_reason: fixture.reason,
+              status: fixture.status,
+              requester_display_name: `Employee ${index + 1}`,
+            })
+          ),
+          total: fixtures.length,
+        },
+      },
+    })
+    render(
+      <I18nextProvider i18n={localizedI18n}>
+        <QueryClientProvider client={queryClient}>
+          <OrganizationRequests tenantId={0} />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    await screen.findByText('Employee 1', { exact: true })
+    await user.click(
+      screen.getByRole('tab', { name: localizedI18n.t('Request history') })
+    )
+
+    for (const [index, fixture] of fixtures.entries()) {
+      const row = screen.getByRole('row', {
+        name: new RegExp(`Employee ${index + 1}`),
+      })
+      const opinion = within(row).getAllByRole('cell').at(-1)
+      expect(opinion?.textContent).toBe(fixture.expected)
+    }
+  }
+)
 
 it('shows request failures as a retryable error instead of an empty result', async () => {
   const user = userEvent.setup()

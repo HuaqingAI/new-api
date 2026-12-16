@@ -2,11 +2,16 @@ package enterprise
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	entservice "github.com/QuantumNous/new-api/service/enterprise"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -126,7 +131,7 @@ func TestQuotaAllocationAPIReportsSpecificBudgetReason(t *testing.T) {
 	})
 	response := decodeEnterpriseAPIResponse(t, create)
 	require.False(t, response.Success)
-	require.Equal(t, "enterprise.organization.enterprise_budget_insufficient", response.Message)
+	require.Equal(t, "Quota exceeds the available allocation for this subscription cycle", response.Message)
 	require.Contains(t, string(response.Data), `"reason":"enterprise.organization.subscription_cycle_allocated_exceeded"`)
 }
 
@@ -165,8 +170,47 @@ func TestQuotaAllocationAPIReportsSpecificBalanceBudgetReason(t *testing.T) {
 	})
 	response := decodeEnterpriseAPIResponse(t, create)
 	require.False(t, response.Success)
-	require.Equal(t, "enterprise.organization.enterprise_budget_insufficient", response.Message)
+	require.Equal(t, "Quota exceeds the remaining balance of the budget pool", response.Message)
 	require.Contains(t, string(response.Data), `"reason":"enterprise.organization.balance_remaining_insufficient"`)
+}
+
+func TestQuotaBudgetErrorsProvideTranslatableConsoleMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		message string
+		reason  string
+	}{
+		{"balance", &entservice.QuotaAllocationBudgetError{Reason: entservice.ErrQuotaAllocationBalanceRemainingInsufficient}, "Quota exceeds the remaining balance of the budget pool", "enterprise.organization.balance_remaining_insufficient"},
+		{"subscription", &entservice.QuotaAllocationBudgetError{Reason: entservice.ErrQuotaAllocationSubscriptionCycleAllocatedExceeded}, "Quota exceeds the available allocation for this subscription cycle", "enterprise.organization.subscription_cycle_allocated_exceeded"},
+		{"generic", entservice.ErrQuotaAllocationBudgetInsufficient, "Department budget is insufficient", ""},
+	} {
+		for _, endpoint := range []struct {
+			name  string
+			write func(*gin.Context, error)
+		}{
+			{"request", writeQuotaRequestError},
+			{"allocation", writeQuotaAllocationError},
+		} {
+			t.Run(endpoint.name+"/"+tc.name, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				context, _ := gin.CreateTestContext(recorder)
+				endpoint.write(context, tc.err)
+				var response struct {
+					Success    bool              `json:"success"`
+					Message    string            `json:"message"`
+					MessageKey string            `json:"message_key"`
+					Data       map[string]string `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				assert.False(t, response.Success)
+				assert.Equal(t, tc.message, response.Message)
+				assert.Equal(t, tc.message, response.MessageKey)
+				assert.Equal(t, tc.reason, response.Data["reason"])
+			})
+		}
+	}
 }
 
 func TestQuotaAllocationListRejectsMismatchedDepartmentID(t *testing.T) {

@@ -16,9 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute, Navigate, redirect } from '@tanstack/react-router'
 
-import { EnterpriseOrganizationGovernancePage } from '@/features/enterprise-organization'
 import { enterpriseOrganizationTaskSearchSchema } from '@/features/enterprise-organization/lib/workspace-state'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -35,5 +34,16 @@ export const Route = createFileRoute(
     }
   },
   validateSearch: enterpriseOrganizationTaskSearchSchema,
-  component: EnterpriseOrganizationGovernancePage,
+  component: LegacyGovernanceRedirect,
 })
+
+function LegacyGovernanceRedirect() {
+  const search = Route.useSearch()
+  return (
+    <Navigate
+      to='/enterprise-organization/allocations'
+      search={search}
+      replace
+    />
+  )
+}

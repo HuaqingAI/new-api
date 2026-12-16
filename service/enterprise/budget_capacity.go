@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func withBudgetMutationRetry(run func() error) error {
@@ -71,13 +72,14 @@ func buildBudgetReservationUpdate(tx *gorm.DB, budget entmodel.DepartmentBudget,
 	now := common.GetTimestamp()
 	switch budget.Type {
 	case entmodel.DepartmentBudgetTypeSubscription:
+		// MySQL evaluates assignments in order; calculate remaining before allocated_total changes.
 		return tx.Model(&entmodel.DepartmentBudget{}).
 			Where("id = ? AND allocated_total + ? <= cycle_quota", budget.Id, committedQuota).
-			Updates(map[string]any{
-				"allocated_total": gorm.Expr("allocated_total + ?", committedQuota),
-				"remaining":       gorm.Expr("cycle_quota - (allocated_total + ?)", committedQuota),
-				"updated_at":      now,
-			}), ErrQuotaAllocationSubscriptionCycleAllocatedExceeded
+			Clauses(clause.Set{
+				{Column: clause.Column{Name: "remaining"}, Value: gorm.Expr("cycle_quota - (allocated_total + ?)", committedQuota)},
+				{Column: clause.Column{Name: "allocated_total"}, Value: gorm.Expr("allocated_total + ?", committedQuota)},
+				{Column: clause.Column{Name: "updated_at"}, Value: now},
+			}).Updates(map[string]any{}), ErrQuotaAllocationSubscriptionCycleAllocatedExceeded
 	default:
 		return tx.Model(&entmodel.DepartmentBudget{}).
 			Where("id = ? AND remaining >= ?", budget.Id, committedQuota).
@@ -155,17 +157,17 @@ func applyBudgetReleaseUpdate(tx *gorm.DB, budget entmodel.DepartmentBudget, com
 
 func marshalDepartmentBudgetSnapshot(budget entmodel.DepartmentBudget) (string, error) {
 	snapshot, err := common.Marshal(map[string]any{
-		"id":              budget.Id,
-		"type":            budget.Type,
-		"remaining":       budget.Remaining,
-		"allocated_total": budget.AllocatedTotal,
-		"total_quota":     budget.TotalQuota,
-		"cycle_quota":     budget.CycleQuota,
-		"cycle_type":      budget.CycleType,
+		"id":               budget.Id,
+		"type":             budget.Type,
+		"remaining":        budget.Remaining,
+		"allocated_total":  budget.AllocatedTotal,
+		"total_quota":      budget.TotalQuota,
+		"cycle_quota":      budget.CycleQuota,
+		"cycle_type":       budget.CycleType,
 		"cycle_started_at": budget.CycleStartedAt,
-		"custom_seconds":  budget.CustomSeconds,
-		"expires_at":      budget.ExpiresAt,
-		"department_id":   budget.DepartmentId,
+		"custom_seconds":   budget.CustomSeconds,
+		"expires_at":       budget.ExpiresAt,
+		"department_id":    budget.DepartmentId,
 	})
 	if err != nil {
 		return "", err

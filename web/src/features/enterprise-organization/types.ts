@@ -300,6 +300,11 @@ export type QuotaRequestResponse = {
   allocation?: QuotaAllocationItem | null
 }
 
+export type QuotaRequestDecisionDraft = {
+  approvedQuota: string
+  decisionReason: string
+}
+
 export type QuotaRequestListResponse = {
   items: QuotaRequestItem[]
   total?: number

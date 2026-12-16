@@ -149,6 +149,16 @@ func (s *QuotaRequestService) Submit(input SubmitQuotaRequestInput) (QuotaReques
 		if err := tx.Where("id = ? AND tenant_id = ?", input.DepartmentBudgetId, input.TenantId).First(&budget).Error; err != nil {
 			return ErrQuotaRequestBudgetPoolRequired
 		}
+		switch budget.Type {
+		case entmodel.DepartmentBudgetTypeSubscription:
+			if budget.AllocatedTotal < 0 || budget.CycleQuota < budget.AllocatedTotal || input.RequestedQuota > budget.CycleQuota-budget.AllocatedTotal {
+				return newQuotaAllocationBudgetError(ErrQuotaAllocationSubscriptionCycleAllocatedExceeded)
+			}
+		default:
+			if input.RequestedQuota > budget.Remaining {
+				return newQuotaAllocationBudgetError(ErrQuotaAllocationBalanceRemainingInsufficient)
+			}
+		}
 		resolvedMode := QuotaRequestBudgetModeDepartment
 		scopeType := budget.ScopeType
 		if scopeType == "" {
@@ -447,9 +457,6 @@ func (s *QuotaRequestService) decide(input DecideQuotaRequestInput) (QuotaReques
 				return ErrQuotaRequestApprovedQuotaInvalid
 			}
 			reason := strings.TrimSpace(input.ApprovalReason)
-			if reason == "" {
-				return ErrQuotaRequestApprovalReasonRequired
-			}
 			allocationItem, err := NewQuotaAllocationService(tx).createTx(tx, CreateQuotaAllocationInput{
 				TenantId:           record.TenantId,
 				DepartmentBudgetId: record.DepartmentBudgetId,

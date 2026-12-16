@@ -30,7 +30,6 @@ import {
   Check,
   Coins,
   CreditCard,
-  History,
   Landmark,
   PauseCircle,
   PlayCircle,
@@ -187,7 +186,7 @@ import {
   createDelegationSchema,
   createQuotaRequestSchema,
   createBudgetResizeSchema,
-  __testRenderApiMessage,
+  renderEnterpriseApiMessage,
   __testRenderUsernameMutationMessage,
 } from './lib/form-schemas'
 import {
@@ -235,6 +234,7 @@ import type {
   DepartmentTreeNode,
   MembershipStatus,
   QuotaAllocationItem,
+  QuotaRequestDecisionDraft,
   UserDepartmentItem,
 } from './types'
 
@@ -1075,7 +1075,7 @@ function EnterpriseOrganizationTaskCards(props: {
         <CardTitle>{t('Department Task Workspaces')}</CardTitle>
         <CardDescription>
           {t(
-            'Open one focused workspace at a time for members, budgets, allocations, requests, or governance records.'
+            'Open one focused workspace at a time for members, budgets, allocations, or requests.'
           )}
         </CardDescription>
       </CardHeader>
@@ -1126,15 +1126,6 @@ function EnterpriseOrganizationTaskCards(props: {
               budget_id: props.budgetId,
             }}
           />
-          <EnterpriseOrganizationTaskCard
-            title={t('Governance Records')}
-            description={t(
-              'Trace governance actions, delivery status, and failed notification resend.'
-            )}
-            icon={<History className='size-4' />}
-            to='/enterprise-organization/governance'
-            search={{ dept_id: props.departmentId }}
-          />
         </div>
       </CardContent>
     </Card>
@@ -1150,7 +1141,6 @@ function EnterpriseOrganizationTaskCard(props: {
     | '/enterprise-organization/budgets'
     | '/enterprise-organization/allocations'
     | '/enterprise-organization/requests'
-    | '/enterprise-organization/governance'
   search: EnterpriseOrganizationSearch
 }) {
   return (
@@ -1188,18 +1178,8 @@ export function EnterpriseOrganizationRequestsPage() {
   return <EnterpriseOrganizationTaskPage mode='requests' />
 }
 
-export function EnterpriseOrganizationGovernancePage() {
-  return <EnterpriseOrganizationTaskPage mode='governance' />
-}
-
 function EnterpriseOrganizationTaskPage(props: {
-  mode:
-    | 'overview'
-    | 'members'
-    | 'budgets'
-    | 'allocations'
-    | 'requests'
-    | 'governance'
+  mode: 'overview' | 'members' | 'budgets' | 'allocations' | 'requests'
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -1487,13 +1467,7 @@ function EnterpriseOrganizationTaskPageContent(props: {
   currentDepartment: DepartmentTreeNode | null
   parentDepartment: DepartmentTreeNode | null
   search: EnterpriseOrganizationTaskSearch
-  mode:
-    | 'overview'
-    | 'members'
-    | 'budgets'
-    | 'allocations'
-    | 'requests'
-    | 'governance'
+  mode: 'overview' | 'members' | 'budgets' | 'allocations' | 'requests'
   selectedMemberUserId: number | null
   selectedMember: DepartmentMemberItem | null
   departmentMembers: DepartmentMemberItem[]
@@ -1513,8 +1487,8 @@ function EnterpriseOrganizationTaskPageContent(props: {
   }
   if (!props.currentDepartment) {
     if (props.mode === 'requests') return <OrganizationRequests tenantId={0} />
-    if (props.mode === 'governance' || props.mode === 'allocations') {
-      return <OrganizationGovernance tenantId={0} mode={props.mode} />
+    if (props.mode === 'allocations') {
+      return <OrganizationGovernance tenantId={0} mode='allocations' />
     }
     return (
       <>
@@ -1633,13 +1607,7 @@ function DepartmentMemberContextSelector(props: {
 }
 
 function enterpriseOrganizationTaskPath(
-  mode:
-    | 'overview'
-    | 'members'
-    | 'budgets'
-    | 'allocations'
-    | 'requests'
-    | 'governance'
+  mode: 'overview' | 'members' | 'budgets' | 'allocations' | 'requests'
 ) {
   if (mode === 'overview') return '/enterprise-organization' as const
   if (mode === 'members') {
@@ -1651,23 +1619,14 @@ function enterpriseOrganizationTaskPath(
   if (mode === 'allocations') {
     return '/enterprise-organization/allocations' as const
   }
-  if (mode === 'requests') {
-    return '/enterprise-organization/requests' as const
-  }
-  return '/enterprise-organization/governance' as const
+  return '/enterprise-organization/requests' as const
 }
 
 function EnterpriseOrganizationTaskNav(props: {
   showOverview?: boolean
   departmentId?: number
   budgetId?: number
-  activeMode:
-    | 'overview'
-    | 'members'
-    | 'budgets'
-    | 'allocations'
-    | 'requests'
-    | 'governance'
+  activeMode: 'overview' | 'members' | 'budgets' | 'allocations' | 'requests'
 }) {
   const { t } = useTranslation()
   const items = [
@@ -1695,11 +1654,6 @@ function EnterpriseOrganizationTaskNav(props: {
       mode: 'requests',
       label: t('Quota Requests'),
       to: '/enterprise-organization/requests',
-    },
-    {
-      mode: 'governance',
-      label: t('Governance Records'),
-      to: '/enterprise-organization/governance',
     },
   ] as const
 
@@ -1737,13 +1691,7 @@ function EnterpriseOrganizationTaskNav(props: {
 }
 
 function getTaskNavBudgetId(
-  mode:
-    | 'overview'
-    | 'members'
-    | 'budgets'
-    | 'allocations'
-    | 'requests'
-    | 'governance',
+  mode: 'overview' | 'members' | 'budgets' | 'allocations' | 'requests',
   budgetId: number | undefined
 ) {
   if (mode === 'budgets' || mode === 'allocations' || mode === 'requests') {
@@ -3105,7 +3053,7 @@ export function DepartmentBudgetPanel({
   const allocationBudgetSelectId = useId()
   const queryClient = useQueryClient()
   const renderApiMessage = (result: ApiResponse<unknown> | null | undefined) =>
-    __testRenderApiMessage(result, t)
+    renderEnterpriseApiMessage(result, t)
   const budgetSchema = createBudgetSchema(t)
   const allocationSchema = createAllocationSchema(t)
   const delegationSchema = createDelegationSchema(t)
@@ -3200,14 +3148,7 @@ export function DepartmentBudgetPanel({
     Record<number, string>
   >({})
   const [quotaRequestDecisionDrafts, setQuotaRequestDecisionDrafts] = useState<
-    Record<
-      number,
-      {
-        approvedQuota: string
-        approvalReason: string
-        rejectedReason: string
-      }
-    >
+    Record<number, QuotaRequestDecisionDraft>
   >({})
   const normalizedTenantId = formTenantId || 0
   const previousDepartmentIdRef = useRef(departmentId)
@@ -3642,11 +3583,18 @@ export function DepartmentBudgetPanel({
         approval_reason?: string
         rejected_reason?: string
       }
-    }) =>
-      decideQuotaRequest(params.requestId, {
+    }) => {
+      if (
+        params.payload.action === 'reject' &&
+        !params.payload.rejected_reason?.trim()
+      ) {
+        throw new Error(t('Rejected requests must include a reject reason'))
+      }
+      return decideQuotaRequest(params.requestId, {
         tenant_id: formTenantId || undefined,
         ...params.payload,
-      }),
+      })
+    },
     onSuccess: async (result) => {
       if (!result.success) {
         toast.error(renderApiMessage(result))
@@ -4717,13 +4665,9 @@ export function DepartmentBudgetPanel({
                         patch.approvedQuota ??
                         current[requestId]?.approvedQuota ??
                         '',
-                      approvalReason:
-                        patch.approvalReason ??
-                        current[requestId]?.approvalReason ??
-                        '',
-                      rejectedReason:
-                        patch.rejectedReason ??
-                        current[requestId]?.rejectedReason ??
+                      decisionReason:
+                        patch.decisionReason ??
+                        current[requestId]?.decisionReason ??
                         '',
                     },
                   }))
@@ -4737,8 +4681,7 @@ export function DepartmentBudgetPanel({
                       approved_quota: Number(
                         draft?.approvedQuota || item.requested_quota
                       ),
-                      approval_reason:
-                        draft?.approvalReason || t('Approved in workspace'),
+                      approval_reason: draft?.decisionReason.trim() ?? '',
                     },
                   })
                 }}
@@ -4748,8 +4691,7 @@ export function DepartmentBudgetPanel({
                     requestId: item.id,
                     payload: {
                       action: 'reject',
-                      rejected_reason:
-                        draft?.rejectedReason || t('Rejected in workspace'),
+                      rejected_reason: draft?.decisionReason.trim() ?? '',
                     },
                   })
                 }}

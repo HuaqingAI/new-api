@@ -35,10 +35,12 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { Route as LegacyGovernanceRoute } from '@/routes/_authenticated/enterprise-organization/governance'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   EnterpriseOrganizationBudgetsPage,
+  EnterpriseOrganizationAllocationsPage,
   EnterpriseOrganizationOverview,
   EnterpriseOrganizationRequestsPage,
 } from '../index'
@@ -136,7 +138,12 @@ async function renderPage(
   const children = [
     { path: '/', component: EnterpriseOrganizationOverview },
     { path: 'budgets', component: EnterpriseOrganizationBudgetsPage },
+    { path: 'allocations', component: EnterpriseOrganizationAllocationsPage },
     { path: 'requests', component: EnterpriseOrganizationRequestsPage },
+    {
+      path: 'governance',
+      component: LegacyGovernanceRoute.options.component,
+    },
   ].map((route) =>
     createRoute({
       getParentRoute: () => organization,
@@ -195,6 +202,118 @@ it('leaves space for workspace card outlines inside the scrolling content', asyn
   })
   const scrollContainer = navigation.closest('.overflow-y-auto')
   expect(scrollContainer).toHaveClass('p-1')
+})
+
+it('keeps business workspaces and allocation records accessible after removing governance navigation and task cards', async () => {
+  const user = userEvent.setup()
+  const { router, get } = await renderPage('/enterprise-organization?dept_id=1')
+  await screen.findByText('Department Task Workspaces')
+  const navigation = screen.getByRole('navigation', {
+    name: 'Organization workspaces',
+  })
+
+  expect(
+    within(navigation).queryByRole('button', { name: 'Governance Records' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: /^Governance Records/ })
+  ).not.toBeInTheDocument()
+  expect(
+    within(navigation).getByRole('button', { name: 'Quota Allocations' })
+  ).toBeVisible()
+  expect(
+    within(navigation).getByRole('button', { name: 'Quota Requests' })
+  ).toBeVisible()
+  expect(
+    screen.getAllByRole('button', { name: /^Quota Allocations/ })
+  ).toHaveLength(2)
+  expect(
+    screen.getAllByRole('button', { name: /^Quota Requests/ })
+  ).toHaveLength(2)
+
+  await user.click(
+    within(navigation).getByRole('button', { name: 'Quota Allocations' })
+  )
+  await waitFor(() => {
+    expect(router.state.location.pathname).toBe(
+      '/enterprise-organization/allocations'
+    )
+    expect(router.state.location.search.dept_id).toBe(1)
+  })
+  expect(
+    await screen.findByRole('tab', {
+      name: 'Current Member Wallet Allocation',
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('tab', {
+      name: 'Allocate Budget To Subordinate Department',
+    })
+  ).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'All company' }))
+  await waitFor(() =>
+    expect(router.state.location.search.dept_id).toBeUndefined()
+  )
+  expect(
+    await screen.findByRole('tab', { name: 'Member wallet allocations' })
+  ).toBeVisible()
+  await user.click(
+    screen.getByRole('tab', { name: 'Department budget delegations' })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/enterprise/governance/timeline', {
+      params: expect.objectContaining({
+        department_id: undefined,
+        source_type: 'budget_delegation',
+      }),
+    })
+  )
+})
+
+it('redirects the legacy governance URL to allocations while retaining validated department, budget and member context', async () => {
+  const budget: DepartmentBudgetItem = {
+    id: 12,
+    tenant_id: 0,
+    department_id: 1,
+    department_name: 'Engineering',
+    type: 'balance',
+    status: 'active',
+    total_quota: 1_000_000,
+    remaining: 500_000,
+    allocated_total: 500_000,
+    cycle_quota: 0,
+    cycle_type: '',
+    cycle_started_at: 0,
+    custom_seconds: 0,
+    expires_at: 0,
+    parent_status: 'active',
+    usage_ratio: 50,
+    threshold_state: 'healthy',
+    created_at: 0,
+    updated_at: 0,
+  }
+  const { router } = await renderPage(
+    '/enterprise-organization/governance?dept_id=1&budget_id=12&member_user_id=2001',
+    10,
+    { departments: [department(1, 'Engineering')], budgets: [budget] }
+  )
+
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(
+      '/enterprise-organization/allocations'
+    )
+  )
+  expect(router.state.location.search).toEqual({
+    dept_id: 1,
+    budget_id: 12,
+    member_user_id: 2001,
+  })
+  expect(
+    await screen.findByRole('tab', {
+      name: 'Current Member Wallet Allocation',
+    })
+  ).toBeVisible()
 })
 
 it('lets a department owner open pending approvals without exposing company or budget administration', async () => {

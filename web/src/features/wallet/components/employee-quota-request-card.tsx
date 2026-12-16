@@ -71,6 +71,7 @@ import {
   governanceNotificationQueryKey,
   governanceTimelineQueryKey,
 } from '@/features/enterprise-organization/api'
+import { handleEnterpriseApiError } from '@/features/enterprise-organization/lib/form-schemas'
 import { QuotaAmountInput } from '@/features/enterprise-organization/quota-amount-controls'
 import { getQuotaRequestBudgetTriggerLabel } from '@/features/enterprise-organization/quota-request-budget-display'
 import {
@@ -78,6 +79,7 @@ import {
   QuotaRequestBudgetSummary,
 } from '@/features/enterprise-organization/quota-request-budget-display-components'
 import type { UserDepartmentItem } from '@/features/enterprise-organization/types'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { UserWalletData } from '../types'
 
@@ -222,8 +224,27 @@ export function EmployeeQuotaRequestCard({
     enabled: Boolean(selectedDepartmentId),
   })
   const budgets = useMemo(
-    () => capabilityQuery.data?.budgets ?? [],
+    () =>
+      (capabilityQuery.data?.budgets ?? []).map((item) => {
+        if (item.type !== 'subscription') return item
+        const remaining =
+          item.allocated_total < 0
+            ? 0
+            : Math.max(0, item.cycle_quota - item.allocated_total)
+        return { ...item, remaining }
+      }),
     [capabilityQuery.data?.budgets]
+  )
+  const availableBudgetIds = useMemo(
+    () =>
+      budgets
+        .filter(
+          (item) =>
+            item.status === 'active' &&
+            (!item.parent_status || item.parent_status === 'active')
+        )
+        .map((item) => item.id),
+    [budgets]
   )
   const selectedBudget = useMemo(
     () => budgets.find((item) => item.id === selectedBudgetId) ?? null,
@@ -232,13 +253,14 @@ export function EmployeeQuotaRequestCard({
 
   useEffect(() => {
     const resolvedBudgetId = resolveEmployeeQuotaRequestBudgetId(
-      budgets.map((item) => item.id),
+      availableBudgetIds,
       selectedBudgetId
     )
     if (selectedBudgetId && !resolvedBudgetId) {
       form.setValue('department_budget_id', 0)
+      form.clearErrors('requested_quota')
     }
-  }, [budgets, form, selectedBudgetId])
+  }, [availableBudgetIds, form, selectedBudgetId])
 
   useEffect(() => {
     if (!selectedBudgetId) {
@@ -256,19 +278,17 @@ export function EmployeeQuotaRequestCard({
 
   const submitMutation = useMutation({
     mutationFn: async (values: QuotaRequestFormValues) =>
-      submitQuotaRequest({
-        tenant_id: Number(values.tenant_id) || undefined,
-        department_id: Number(values.department_id),
-        department_budget_id: Number(values.department_budget_id),
-        budget_mode: values.budget_mode,
-        requested_quota: Number(values.requested_quota),
-        request_reason: values.request_reason.trim() || undefined,
-      }),
-    onSuccess: async (result) => {
-      if (!result.success) {
-        toast.error(result.message || t('Request failed'))
-        return
-      }
+      requireServerSuccess(
+        await submitQuotaRequest({
+          tenant_id: Number(values.tenant_id) || undefined,
+          department_id: Number(values.department_id),
+          department_budget_id: Number(values.department_budget_id),
+          budget_mode: values.budget_mode,
+          requested_quota: Number(values.requested_quota),
+          request_reason: values.request_reason.trim() || undefined,
+        })
+      ),
+    onSuccess: async () => {
       if (selectedDepartmentId) {
         await queryClient.invalidateQueries({
           queryKey: quotaRequestQueryScopeKey(
@@ -286,6 +306,7 @@ export function EmployeeQuotaRequestCard({
       form.setValue('request_reason', '')
       toast.success(t('Quota request submitted'))
     },
+    onError: (error) => handleEnterpriseApiError(error, t),
   })
 
   const handleDepartmentChange = (value: string | null) => {
@@ -298,6 +319,7 @@ export function EmployeeQuotaRequestCard({
     form.setValue('department_id', departmentId)
     form.setValue('tenant_id', department?.tenant_id ?? 0)
     form.setValue('department_budget_id', 0)
+    form.clearErrors('requested_quota')
   }
 
   return (
@@ -325,9 +347,36 @@ export function EmployeeQuotaRequestCard({
         <Form {...form}>
           <form
             className='grid gap-4 md:grid-cols-2'
-            onSubmit={form.handleSubmit((values) =>
+            onSubmit={form.handleSubmit((values) => {
+              if (
+                !selectedBudget ||
+                !availableBudgetIds.includes(values.department_budget_id)
+              ) {
+                form.setError('department_budget_id', {
+                  type: 'validate',
+                  message: t('Choose a target budget pool'),
+                })
+                return
+              }
+              if (
+                !Number.isFinite(selectedBudget.remaining) ||
+                values.requested_quota > selectedBudget.remaining
+              ) {
+                form.setError('requested_quota', {
+                  type: 'validate',
+                  message:
+                    selectedBudget.type === 'subscription'
+                      ? t(
+                          'Quota exceeds the available allocation for this subscription cycle'
+                        )
+                      : t(
+                          'Quota exceeds the remaining balance of the budget pool'
+                        ),
+                })
+                return
+              }
               submitMutation.mutate(values)
-            )}
+            })}
           >
             <FormField
               control={form.control}
@@ -336,7 +385,7 @@ export function EmployeeQuotaRequestCard({
                 <FormItem>
                   <FormLabel>{t('Target Department')}</FormLabel>
                   <Select
-                    value={field.value ? String(field.value) : undefined}
+                    value={field.value ? String(field.value) : null}
                     onValueChange={handleDepartmentChange}
                   >
                     <FormControl>
@@ -376,8 +425,11 @@ export function EmployeeQuotaRequestCard({
                 <FormItem>
                   <FormLabel>{t('Target Budget Pool')}</FormLabel>
                   <Select
-                    value={field.value ? String(field.value) : undefined}
-                    onValueChange={(value) => field.onChange(Number(value))}
+                    value={field.value ? String(field.value) : null}
+                    onValueChange={(value) => {
+                      field.onChange(Number(value))
+                      form.clearErrors('requested_quota')
+                    }}
                   >
                     <FormControl>
                       <SelectTrigger>
@@ -398,6 +450,7 @@ export function EmployeeQuotaRequestCard({
                         <SelectItem
                           key={item.id}
                           value={String(item.id)}
+                          disabled={!availableBudgetIds.includes(item.id)}
                           className='items-start py-2'
                         >
                           <QuotaRequestBudgetOption item={item} />

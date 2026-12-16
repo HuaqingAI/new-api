@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { Coins, History } from 'lucide-react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -37,7 +39,9 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
+import { FieldDescription } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -59,7 +63,11 @@ import {
   enterpriseBudgetStatusLabel,
   formatBudgetType,
 } from '../quota-request-budget-display'
-import type { GovernanceTimelineItem, QuotaRequestItem } from '../types'
+import type {
+  GovernanceTimelineItem,
+  QuotaRequestDecisionDraft,
+  QuotaRequestItem,
+} from '../types'
 import { EnterpriseUserDisplay } from './EnterpriseUserDisplay'
 import { GovernanceTargetDisplay } from './GovernanceTargetDisplay'
 
@@ -232,21 +240,10 @@ export function QuotaRequestTable({
 }: {
   items: QuotaRequestItem[]
   loading: boolean
-  decisionDrafts: Record<
-    number,
-    {
-      approvedQuota: string
-      approvalReason: string
-      rejectedReason: string
-    }
-  >
+  decisionDrafts: Record<number, QuotaRequestDecisionDraft>
   onDecisionDraftChange: (
     requestId: number,
-    patch: Partial<{
-      approvedQuota: string
-      approvalReason: string
-      rejectedReason: string
-    }>
+    patch: Partial<QuotaRequestDecisionDraft>
   ) => void
   onApprove: (item: QuotaRequestItem) => void
   onReject: (item: QuotaRequestItem) => void
@@ -255,7 +252,34 @@ export function QuotaRequestTable({
   showActions?: boolean
   showDetails?: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const decisionNoteId = useId()
+  const defaultApprovalReasons = new Set([
+    'Approved in workspace',
+    '工作区内已批准',
+    '已在工作區核准',
+    '工作區內已核准',
+  ])
+  const defaultRejectionReasons = new Set([
+    'Rejected in workspace',
+    '工作区内已拒绝',
+    '已在工作區拒絕',
+    '工作區內已拒絕',
+  ])
+  for (const language of Object.keys(i18n.options.resources ?? {})) {
+    const approved = i18n.getResource(
+      language,
+      'translation',
+      'Approved in workspace'
+    )
+    const rejected = i18n.getResource(
+      language,
+      'translation',
+      'Rejected in workspace'
+    )
+    if (typeof approved === 'string') defaultApprovalReasons.add(approved)
+    if (typeof rejected === 'string') defaultRejectionReasons.add(rejected)
+  }
 
   if (loading) {
     return <Skeleton className='h-32 w-full' />
@@ -305,10 +329,15 @@ export function QuotaRequestTable({
         {items.map((item) => {
           const draft = decisionDrafts[item.id] ?? {
             approvedQuota: String(item.requested_quota),
-            approvalReason: '',
-            rejectedReason: '',
+            decisionReason: '',
           }
           const actionable = canGovern && item.status === 'submitted'
+          let approvalReason = item.approval_reason || '-'
+          if (defaultApprovalReasons.has(item.approval_reason)) {
+            approvalReason = t('Approved')
+          } else if (defaultRejectionReasons.has(item.approval_reason)) {
+            approvalReason = t('Rejected')
+          }
           return (
             <TableRow key={item.id}>
               <TableCell>
@@ -390,7 +419,7 @@ export function QuotaRequestTable({
                       : '-'}
                   </TableCell>
                   <TableCell className='max-w-64 break-words whitespace-normal'>
-                    {item.approval_reason || '-'}
+                    {approvalReason}
                   </TableCell>
                 </>
               ) : null}
@@ -423,37 +452,45 @@ export function QuotaRequestTable({
                         size='sm'
                         variant='outline'
                         disabled={!actionable || pendingRequestId === item.id}
-                        onClick={() => onReject(item)}
+                        onClick={() => {
+                          if (!draft.decisionReason.trim()) {
+                            toast.error(
+                              t(
+                                'Rejected requests must include a reject reason'
+                              )
+                            )
+                            return
+                          }
+                          onReject(item)
+                        }}
                       >
                         {t('Reject')}
                       </Button>
                     </div>
-                    <Input
-                      value={draft.approvalReason}
-                      onChange={(event) =>
-                        onDecisionDraftChange(item.id, {
-                          approvalReason: event.target.value,
-                        })
-                      }
-                      disabled={!actionable}
-                      placeholder={t('Approval reason is required')}
-                      aria-label={t('Approval reason is required')}
-                    />
-                    <Input
-                      value={draft.rejectedReason}
-                      onChange={(event) =>
-                        onDecisionDraftChange(item.id, {
-                          rejectedReason: event.target.value,
-                        })
-                      }
-                      disabled={!actionable}
-                      placeholder={t(
-                        'Rejected requests must include a reject reason'
-                      )}
-                      aria-label={t(
-                        'Rejected requests must include a reject reason'
-                      )}
-                    />
+                    <div className='space-y-1'>
+                      <Label htmlFor={`${decisionNoteId}-${item.id}`}>
+                        {t('Decision note')}
+                      </Label>
+                      <Input
+                        id={`${decisionNoteId}-${item.id}`}
+                        value={draft.decisionReason}
+                        onChange={(event) =>
+                          onDecisionDraftChange(item.id, {
+                            decisionReason: event.target.value,
+                          })
+                        }
+                        disabled={!actionable}
+                        placeholder={t('Decision note')}
+                        aria-label={t('Decision note')}
+                        aria-describedby={`${decisionNoteId}-${item.id}-description`}
+                      />
+                      <FieldDescription
+                        id={`${decisionNoteId}-${item.id}-description`}
+                        className='text-xs'
+                      >
+                        {t('Optional for approval; required for rejection')}
+                      </FieldDescription>
+                    </div>
                   </div>
                 </TableCell>
               ) : null}

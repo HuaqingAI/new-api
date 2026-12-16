@@ -488,6 +488,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/enterprise/departments/:id/budgets", UserAuth(), ok)
 	router.POST("/api/enterprise/departments/:id/budget", UserAuth(), ok)
 	router.GET("/api/enterprise/dingtalk/config", RootAuth(), ok)
+	router.GET("/api/enterprise/dingtalk/sync/tasks/latest", RootAuth(), ok)
 	router.PUT("/api/enterprise/departments/:id/members/:user_id/username", UserAuth(), ok)
 	router.GET("/api/agent-platform/resources", AdminAuth(), ok)
 	router.GET("/api/agent-platform/skills/:id/package/download", AdminAuth(), ok)
@@ -577,6 +578,8 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "legacy token cannot rename an enterprise account", method: http.MethodPut, path: "/api/enterprise/departments/1/members/2/username", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "DingTalk credentials require a browser session", path: "/api/enterprise/dingtalk/config", token: rootScoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "legacy root token cannot manage DingTalk credentials", path: "/api/enterprise/dingtalk/config", token: rootLegacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "latest DingTalk sync task requires a browser session", path: "/api/enterprise/dingtalk/sync/tasks/latest", token: rootScoped, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "legacy root token cannot read the latest DingTalk sync task", path: "/api/enterprise/dingtalk/sync/tasks/latest", token: rootLegacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method := test.method
@@ -609,6 +612,24 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 			assert.Contains(t, string(params), `"failure_reason":"`+test.reason+`"`)
 			if test.code == "ACCESS_TOKEN_SCOPE_DENIED" {
 				assert.Contains(t, string(params), `"required_scope":"`)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name   string
+		userID int
+		status int
+	}{
+		{name: "root browser session can read the latest DingTalk sync task", userID: root.Id, status: http.StatusOK},
+		{name: "administrator browser session cannot read the latest DingTalk sync task", userID: admin.Id, status: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bundle, err := service.CreateLoginSession(test.userID, "password", "127.0.0.1", "route-rule-test")
+			require.NoError(t, err)
+			response := middlewareBearerRequest(router, "/api/enterprise/dingtalk/sync/tasks/latest", bundle.AccessToken)
+			assert.Equal(t, test.status, response.Code, response.Body.String())
+			if test.status == http.StatusForbidden {
+				assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
 			}
 		})
 	}

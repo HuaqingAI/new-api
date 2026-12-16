@@ -401,6 +401,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/enterprise/dingtalk/config":                             accessTokenSessionRule,
 	"POST /api/enterprise/dingtalk/connectivity-test":                 accessTokenSessionRule,
 	"POST /api/enterprise/dingtalk/sync/full":                         accessTokenSessionRule,
+	"GET /api/enterprise/dingtalk/sync/tasks/latest":                  accessTokenSessionRule,
 	"GET /api/enterprise/dingtalk/sync/tasks/:id":                     accessTokenSessionRule,
 	"GET /api/enterprise/dingtalk/sync/logs":                          accessTokenSessionRule,
 	"GET /api/enterprise/dingtalk/sync/conflicts":                     accessTokenSessionRule,

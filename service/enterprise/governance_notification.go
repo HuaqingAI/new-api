@@ -3,6 +3,7 @@ package enterprise
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -105,12 +106,12 @@ func (s *GovernanceNotificationService) EnqueueQuotaRequestDecision(result Quota
 	}
 	s.enqueueQuotaRequestBestEffort(result.Request, actorId, actionType)
 	if actionType == GovernanceActionQuotaRequestApproved && result.Allocation != nil {
-		s.enqueueAllocationBestEffort(*result.Allocation, actorId, GovernanceActionAllocationCreated)
+		s.enqueueAllocationBestEffort(*result.Allocation, actorId, GovernanceActionAllocationCreated, result.Request.RequesterUserId)
 	}
 }
 
 func (s *GovernanceNotificationService) EnqueueAllocationGovernance(item QuotaAllocationItem, actorId int, actionType string) {
-	s.enqueueAllocationBestEffort(item, actorId, actionType)
+	s.enqueueAllocationBestEffort(item, actorId, actionType, 0)
 }
 
 func (s *GovernanceNotificationService) enqueueQuotaRequestBestEffort(item QuotaRequestItem, actorId int, actionType string) {
@@ -122,11 +123,11 @@ func (s *GovernanceNotificationService) enqueueQuotaRequestBestEffort(item Quota
 	}
 }
 
-func (s *GovernanceNotificationService) enqueueAllocationBestEffort(item QuotaAllocationItem, actorId int, actionType string) {
+func (s *GovernanceNotificationService) enqueueAllocationBestEffort(item QuotaAllocationItem, actorId int, actionType string, notifiedUserId int) {
 	if s == nil || s.db == nil || item.Id <= 0 {
 		return
 	}
-	if err := s.enqueueAllocation(item, actorId, actionType); err != nil {
+	if err := s.enqueueAllocation(item, actorId, actionType, notifiedUserId); err != nil {
 		common.SysLog(fmt.Sprintf("enterprise governance notification enqueue failed: source=quota_allocation id=%d action=%s error=%v", item.Id, actionType, err))
 	}
 }
@@ -139,6 +140,11 @@ func (s *GovernanceNotificationService) enqueueQuotaRequest(item QuotaRequestIte
 	if len(recipients) == 0 {
 		recipients = []governanceNotificationRecipient{{UserId: 0, Kind: entmodel.GovernanceNotificationRecipientAdmin}}
 	}
+	reason := item.RequestReason
+	if actionType != GovernanceActionQuotaRequestSubmitted {
+		reason = item.ApprovalReason
+	}
+	reason = strings.TrimSpace(reason)
 	for _, recipient := range recipients {
 		payload := entmodel.GovernanceNotificationTracePayload{
 			TraceId:           fmt.Sprintf("quota_request:%d", item.Id),
@@ -155,7 +161,7 @@ func (s *GovernanceNotificationService) enqueueQuotaRequest(item QuotaRequestIte
 			TargetUserId:      item.RequesterUserId,
 			TargetUsername:    item.RequesterUsername,
 			TargetDisplayName: item.RequesterDisplayName,
-			QuotaDelta:        quotaRequestTimelineDelta(entmodel.QuotaRequest{RequestedQuota: item.RequestedQuota, ApprovedQuota: item.ApprovedQuota}),
+			QuotaDelta:        quotaRequestTimelineDelta(entmodel.QuotaRequest{RequestedQuota: item.RequestedQuota, ApprovedQuota: item.ApprovedQuota, Status: item.Status}),
 			RequestedQuota:    item.RequestedQuota,
 			ApprovedQuota:     item.ApprovedQuota,
 			Status:            item.Status,
@@ -163,7 +169,8 @@ func (s *GovernanceNotificationService) enqueueQuotaRequest(item QuotaRequestIte
 			OccurredAt:        quotaRequestItemOccurredAt(item),
 			DetailRoute:       buildGovernanceDetailRoute(GovernanceSourceQuotaRequest, item.Id, item.TenantId),
 			DetailAPIPath:     buildGovernanceDetailAPIPath(GovernanceSourceQuotaRequest, item.Id, item.TenantId),
-			Summary:           firstNonEmptyGovernance(item.ApprovalReason, item.RequestReason, item.Fallback),
+			Summary:           reason,
+			ReasonSnapshot:    &reason,
 			RecipientUserId:   recipient.UserId,
 			RecipientKind:     recipient.Kind,
 		}
@@ -174,7 +181,7 @@ func (s *GovernanceNotificationService) enqueueQuotaRequest(item QuotaRequestIte
 	return nil
 }
 
-func (s *GovernanceNotificationService) enqueueAllocation(item QuotaAllocationItem, actorId int, actionType string) error {
+func (s *GovernanceNotificationService) enqueueAllocation(item QuotaAllocationItem, actorId int, actionType string, notifiedUserId int) error {
 	recipients := []governanceNotificationRecipient{
 		{UserId: item.TargetUserId, Kind: entmodel.GovernanceNotificationRecipientMember},
 	}
@@ -183,7 +190,17 @@ func (s *GovernanceNotificationService) enqueueAllocation(item QuotaAllocationIt
 		return err
 	}
 	recipients = append(recipients, owners...)
+	reason := item.Reason
+	if actionType != GovernanceActionAllocationCreated {
+		reason = item.RevokeReason
+	}
+	reason = strings.TrimSpace(reason)
 	for _, recipient := range dedupeGovernanceRecipients(recipients) {
+		// The requester already receives the approval result. Keep allocation
+		// notifications for the other affected department owners.
+		if notifiedUserId > 0 && recipient.UserId == notifiedUserId {
+			continue
+		}
 		payload := entmodel.GovernanceNotificationTracePayload{
 			TraceId:           fmt.Sprintf("quota_allocation:%d", item.Id),
 			SourceType:        GovernanceSourceQuotaAllocation,
@@ -203,15 +220,13 @@ func (s *GovernanceNotificationService) enqueueAllocation(item QuotaAllocationIt
 			OccurredAt:        nonZeroInt64(item.ProcessedAt, item.CreatedAt),
 			DetailRoute:       buildGovernanceDetailRoute(GovernanceSourceQuotaAllocation, item.Id, item.TenantId),
 			DetailAPIPath:     buildGovernanceDetailAPIPath(GovernanceSourceQuotaAllocation, item.Id, item.TenantId),
-			Summary:           firstNonEmptyGovernance(item.RevokeReason, item.Reason, item.ProcessedSource),
+			Summary:           reason,
+			ReasonSnapshot:    &reason,
 			RecipientUserId:   recipient.UserId,
 			RecipientKind:     recipient.Kind,
 		}
 		if actionType == GovernanceActionAllocationReclaim || actionType == GovernanceActionAllocationCancel || actionType == GovernanceActionAllocationRevoke {
 			payload.QuotaDelta = -item.ReclaimedQuota
-			if payload.QuotaDelta == 0 {
-				payload.QuotaDelta = -item.CommittedQuota
-			}
 		}
 		if err := s.createDeliveryIfMissing(payload, recipient); err != nil {
 			return err
@@ -221,6 +236,11 @@ func (s *GovernanceNotificationService) enqueueAllocation(item QuotaAllocationIt
 }
 
 func (s *GovernanceNotificationService) createDeliveryIfMissing(payload entmodel.GovernanceNotificationTracePayload, recipient governanceNotificationRecipient) error {
+	departmentPath, err := s.loadGovernanceDepartmentPath(payload.TenantId, payload.DepartmentId, payload.DepartmentName)
+	if err != nil {
+		return err
+	}
+	payload.DepartmentName = departmentPath
 	nowUnix := s.now().Unix()
 	dedupeKey := buildGovernanceNotificationDedupeKey(payload, recipient)
 	delivery := entmodel.GovernanceNotificationDelivery{
@@ -245,7 +265,13 @@ func (s *GovernanceNotificationService) createDeliveryIfMissing(payload entmodel
 		return err
 	}
 	var existing entmodel.GovernanceNotificationDelivery
-	err := s.db.Where("dedupe_key = ?", dedupeKey).First(&existing).Error
+	// Older deliveries include a role in their key. Match the business event
+	// and actual recipient so a change of role cannot enqueue it again.
+	err = s.db.Where(map[string]any{
+		"tenant_id": payload.TenantId, "source_type": payload.SourceType, "source_id": payload.SourceId,
+		"action_type": payload.ActionType, "recipient_user_id": recipient.UserId,
+		"channel_type": delivery.ChannelType, "trigger_source": entmodel.GovernanceNotificationTriggerGovernanceAction,
+	}).First(&existing).Error
 	if err == nil {
 		return nil
 	}
@@ -253,6 +279,107 @@ func (s *GovernanceNotificationService) createDeliveryIfMissing(payload entmodel
 		return err
 	}
 	return s.db.Create(&delivery).Error
+}
+
+// loadGovernanceDepartmentPath keeps the notification's department names in
+// root-to-leaf order without following parent references into another tenant.
+func (s *GovernanceNotificationService) loadGovernanceDepartmentPath(tenantId int, departmentId int, fallback string) (string, error) {
+	names := make([]string, 0)
+	visited := make(map[int]struct{})
+	for departmentId > 0 {
+		if _, exists := visited[departmentId]; exists {
+			break
+		}
+		visited[departmentId] = struct{}{}
+		var department entmodel.Department
+		err := s.db.Select("id", "name", "parent_id").Where("tenant_id = ? AND id = ?", tenantId, departmentId).First(&department).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if name := strings.TrimSpace(department.Name); name != "" {
+			names = append(names, name)
+		}
+		if department.ParentId == nil {
+			break
+		}
+		departmentId = *department.ParentId
+	}
+	if len(names) == 0 {
+		return strings.TrimSpace(fallback), nil
+	}
+	slices.Reverse(names)
+	return strings.Join(names, " / "), nil
+}
+
+// prepareNotificationTrace also repairs older queued snapshots whose summary
+// used an internal approval route instead of an actual reason.
+func (s *GovernanceNotificationService) prepareNotificationTrace(delivery *entmodel.GovernanceNotificationDelivery, trace *entmodel.GovernanceNotificationTracePayload) (*entmodel.GovernanceNotificationTracePayload, error) {
+	prepared := entmodel.GovernanceNotificationTracePayload{}
+	if trace != nil {
+		prepared = *trace
+	}
+	if prepared.ReasonSnapshot == nil && prepared.Fallback != "" && prepared.Summary == prepared.Fallback {
+		prepared.Summary = ""
+	}
+	switch delivery.SourceType {
+	case GovernanceSourceQuotaRequest:
+		var request entmodel.QuotaRequest
+		err := s.db.Select("department_id", "request_reason", "approval_reason").Where("tenant_id = ? AND id = ?", delivery.TenantId, delivery.SourceId).First(&request).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			prepared.DepartmentId = request.DepartmentId
+			if prepared.ReasonSnapshot == nil {
+				prepared.Summary = request.RequestReason
+				if delivery.ActionType != GovernanceActionQuotaRequestSubmitted {
+					prepared.Summary = request.ApprovalReason
+				}
+			}
+		}
+	case GovernanceSourceQuotaAllocation:
+		var allocation entmodel.QuotaAllocation
+		err := s.db.Select("department_id", "target_user_id", "committed_quota", "reclaimed_quota", "reason", "revoke_reason").Where("tenant_id = ? AND id = ?", delivery.TenantId, delivery.SourceId).First(&allocation).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			prepared.DepartmentId = allocation.DepartmentId
+			prepared.TargetUserId = allocation.TargetUserId
+			if prepared.ReasonSnapshot == nil {
+				prepared.CommittedQuota = allocation.CommittedQuota
+				prepared.Summary = allocation.Reason
+				if delivery.ActionType != GovernanceActionAllocationCreated {
+					prepared.Summary = allocation.RevokeReason
+					prepared.QuotaDelta = -allocation.ReclaimedQuota
+				}
+			}
+		}
+		if prepared.TargetDisplayName == "" && prepared.TargetUsername == "" && prepared.TargetUserId > 0 {
+			var target model.User
+			err := s.db.Select("username", "display_name").Where("id = ?", prepared.TargetUserId).First(&target).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				prepared.TargetUsername = target.Username
+				prepared.TargetDisplayName = target.DisplayName
+			}
+		}
+	}
+	if prepared.ReasonSnapshot != nil {
+		prepared.Summary = *prepared.ReasonSnapshot
+	}
+	departmentPath, err := s.loadGovernanceDepartmentPath(delivery.TenantId, prepared.DepartmentId, prepared.DepartmentName)
+	if err != nil {
+		return nil, err
+	}
+	prepared.DepartmentName = departmentPath
+	prepared.Summary = strings.TrimSpace(prepared.Summary)
+	return &prepared, nil
 }
 
 func (s *GovernanceNotificationService) ListDeliveries(query GovernanceNotificationQuery) (GovernanceNotificationListResult, error) {
@@ -337,7 +464,7 @@ func (s *GovernanceNotificationService) ResendDelivery(tenantId int, deliveryId 
 	if err != nil {
 		return GovernanceNotificationResendResult{}, err
 	}
-	if !allowed || parent.Status != entmodel.GovernanceNotificationStatusFinalFailed {
+	if !allowed || (parent.Status != entmodel.GovernanceNotificationStatusFinalFailed && parent.Status != entmodel.GovernanceNotificationStatusUnconfigured) {
 		return GovernanceNotificationResendResult{}, ErrGovernanceNotificationResendNotAllowed
 	}
 	var existing entmodel.GovernanceNotificationDelivery
@@ -382,6 +509,16 @@ func (s *GovernanceNotificationService) ResendDelivery(tenantId int, deliveryId 
 	child.DedupeKey = buildManualGovernanceNotificationDedupeKey(parent, round)
 	child.CreatedAt = nowUnix
 	child.UpdatedAt = nowUnix
+	trace, err := child.ParsedTracePayload()
+	if err != nil {
+		return GovernanceNotificationResendResult{}, err
+	}
+	if trace != nil {
+		trace.ProcessQueryKey = ""
+		if err := child.SetTracePayload(trace); err != nil {
+			return GovernanceNotificationResendResult{}, err
+		}
+	}
 	if err := s.db.Create(&child).Error; err != nil {
 		return GovernanceNotificationResendResult{}, err
 	}
@@ -504,7 +641,7 @@ func buildGovernanceNotificationDedupeKey(payload entmodel.GovernanceNotificatio
 		strconv.Itoa(payload.SourceId),
 		payload.ActionType,
 		strconv.Itoa(recipient.UserId),
-		recipient.Kind,
+		entmodel.GovernanceNotificationChannelDingTalkRobot,
 	}, ":")
 }
 
@@ -570,14 +707,13 @@ func quotaRequestItemOccurredAt(item QuotaRequestItem) int64 {
 }
 
 func dedupeGovernanceRecipients(recipients []governanceNotificationRecipient) []governanceNotificationRecipient {
-	seen := map[string]struct{}{}
+	seen := make(map[int]struct{}, len(recipients))
 	out := make([]governanceNotificationRecipient, 0, len(recipients))
 	for _, recipient := range recipients {
-		key := strconv.Itoa(recipient.UserId) + ":" + recipient.Kind
-		if _, ok := seen[key]; ok {
+		if _, ok := seen[recipient.UserId]; ok {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[recipient.UserId] = struct{}{}
 		out = append(out, recipient)
 	}
 	return out

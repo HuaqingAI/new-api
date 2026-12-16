@@ -331,6 +331,7 @@ export type GovernanceTimelineItem = {
   actor_display_name?: string
   target: GovernanceTimelineTarget
   quota_delta: number
+  requested_quota?: number
   before_quota: number
   after_quota: number
   status: string
@@ -338,6 +339,10 @@ export type GovernanceTimelineItem = {
   detail_route: string
   detail_api_path: string
   summary: string
+  notification_delivery?: {
+    total: number
+    sent: number
+  }
 }
 
 export type GovernanceTimelineResponse = {
@@ -376,6 +381,7 @@ export type GovernanceNotificationTraceItem = {
   recipient_user_id: number
   recipient_kind: string
   notification_target?: string
+  process_query_key?: string
 }
 
 export type GovernanceNotificationItem = {

@@ -6,6 +6,8 @@ type DingTalkConfig struct {
 	CorpId                      string `json:"corp_id" gorm:"type:varchar(128);not null;default:''"`
 	AppKey                      string `json:"app_key" gorm:"type:varchar(128);not null;default:''"`
 	AppSecret                   string `json:"-" gorm:"type:varchar(512);not null;default:''"`
+	RobotCode                   string `json:"robot_code" gorm:"type:varchar(128);not null;default:''"`
+	NotificationEnabled         bool   `json:"notification_enabled" gorm:"not null;default:false"`
 	CallbackUrl                 string `json:"callback_url" gorm:"type:varchar(1024);not null;default:''"`
 	SyncScope                   string `json:"sync_scope" gorm:"type:text;not null"`
 	LoginEnabled                bool   `json:"login_enabled" gorm:"not null;default:false"`

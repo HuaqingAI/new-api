@@ -32,6 +32,8 @@ export type DingTalkConfig = {
   login_enabled: boolean
   sync_enabled: boolean
   auto_sync_on_login: boolean
+  notification_enabled?: boolean
+  robot_code?: string
   scheduled_full_sync_enabled?: boolean
   scheduled_full_sync_cron?: string
   scheduled_full_sync_timezone?: string
@@ -57,6 +59,8 @@ export type DingTalkConfigPayload = {
   login_enabled?: boolean
   sync_enabled?: boolean
   auto_sync_on_login?: boolean
+  notification_enabled?: boolean
+  robot_code?: string
   scheduled_full_sync_enabled?: boolean
   scheduled_full_sync_cron?: string
   scheduled_full_sync_timezone?: string

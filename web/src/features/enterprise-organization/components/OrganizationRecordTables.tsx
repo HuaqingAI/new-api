@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { Coins, History } from 'lucide-react'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -47,54 +47,35 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { formatTimestamp } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { governanceActionLabel } from '../lib/governance-display'
+import {
+  governanceActionLabel,
+  governanceSourceTypeLabel,
+} from '../lib/governance-display'
 import { QuotaAmountDisplay, QuotaAmountInput } from '../quota-amount-controls'
 import {
   enterpriseBudgetStatusLabel,
   formatBudgetType,
 } from '../quota-request-budget-display'
-import type {
-  GovernanceNotificationItem,
-  GovernanceTimelineItem,
-  QuotaRequestItem,
-} from '../types'
+import type { GovernanceTimelineItem, QuotaRequestItem } from '../types'
 import { EnterpriseUserDisplay } from './EnterpriseUserDisplay'
-import { GovernanceNotificationSummary } from './GovernanceNotificationSummary'
 import { GovernanceTargetDisplay } from './GovernanceTargetDisplay'
 
 export function GovernanceActivityCard({
   timelineItems,
-  notificationItems,
   loading,
-  resendPendingId,
-  onResend,
   scopeDescription,
   showTime = false,
 }: {
   scopeDescription?: string
   showTime?: boolean
   timelineItems: GovernanceTimelineItem[]
-  notificationItems: GovernanceNotificationItem[]
   loading: boolean
-  resendPendingId?: number | null
-  onResend?: (deliveryId: number) => void
 }) {
-  const { t } = useTranslation()
-  const notificationsByTrace = useMemo(() => {
-    const map = new Map<string, GovernanceNotificationItem[]>()
-    for (const item of notificationItems) {
-      const current = map.get(item.trace_id) ?? []
-      current.push(item)
-      map.set(item.trace_id, current)
-    }
-    return map
-  }, [notificationItems])
-  const timelineTraceIds = useMemo(
-    () => new Set(timelineItems.map((item) => item.trace_id)),
-    [timelineItems]
-  )
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
   if (loading) {
     return <Skeleton className='h-48 w-full' />
@@ -103,9 +84,7 @@ export function GovernanceActivityCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>
-          {t('Governance Timeline and Notification Delivery')}
-        </CardTitle>
+        <CardTitle>{t('Governance timeline')}</CardTitle>
         <CardDescription>
           {t(
             scopeDescription ??
@@ -114,7 +93,7 @@ export function GovernanceActivityCard({
         </CardDescription>
       </CardHeader>
       <CardContent className='space-y-4'>
-        {timelineItems.length === 0 && notificationItems.length === 0 ? (
+        {timelineItems.length === 0 ? (
           <Empty className='min-h-[180px] border'>
             <EmptyHeader>
               <EmptyMedia variant='icon'>
@@ -133,7 +112,7 @@ export function GovernanceActivityCard({
             <TableHeader>
               <TableRow>
                 {showTime ? <TableHead>{t('Time')}</TableHead> : null}
-                <TableHead>{t('Trace ID')}</TableHead>
+                <TableHead>{t('Type')}</TableHead>
                 <TableHead>{t('Action')}</TableHead>
                 <TableHead>{t('Actor')}</TableHead>
                 <TableHead>{t('Target')}</TableHead>
@@ -144,9 +123,28 @@ export function GovernanceActivityCard({
             </TableHeader>
             <TableBody>
               {timelineItems.map((item) => {
-                const deliveries = notificationsByTrace.get(item.trace_id) ?? []
+                const showQuotaDelta =
+                  item.quota_delta !== 0 ||
+                  (item.source_type !== 'admin_action' &&
+                    item.requested_quota == null)
+                const total = item.notification_delivery?.total ?? 0
+                const sent = item.notification_delivery?.sent ?? 0
+                let deliveryLabel = t('Not sent')
+                let deliveryVariant: StatusVariant = 'neutral'
+                if (total === 0) {
+                  deliveryLabel = '—'
+                } else if (sent === total) {
+                  deliveryLabel = t('Sent')
+                  deliveryVariant = 'success'
+                } else if (sent > 0) {
+                  deliveryLabel = t('Sent {{sent}}/{{total}}', {
+                    sent: formatNumber(sent, locale),
+                    total: formatNumber(total, locale),
+                  })
+                  deliveryVariant = 'warning'
+                }
                 return (
-                  <TableRow key={`${item.source_type}-${item.source_id}`}>
+                  <TableRow key={item.trace_id}>
                     {showTime ? (
                       <TableCell className='whitespace-nowrap'>
                         {item.occurred_at
@@ -155,14 +153,7 @@ export function GovernanceActivityCard({
                       </TableCell>
                     ) : null}
                     <TableCell>
-                      <div className='flex min-w-[180px] flex-col gap-1'>
-                        <span className='font-mono text-xs'>
-                          {item.trace_id}
-                        </span>
-                        <span className='text-muted-foreground text-xs'>
-                          {item.source_type} #{item.source_id}
-                        </span>
-                      </div>
+                      {governanceSourceTypeLabel(item.source_type, t)}
                     </TableCell>
                     <TableCell>
                       {governanceActionLabel(item.action_type, t)}
@@ -178,7 +169,29 @@ export function GovernanceActivityCard({
                       <GovernanceTargetDisplay target={item.target} />
                     </TableCell>
                     <TableCell>
-                      <QuotaAmountDisplay quota={item.quota_delta} />
+                      {showQuotaDelta ? (
+                        <QuotaAmountDisplay quota={item.quota_delta} />
+                      ) : null}
+                      {!showQuotaDelta && item.requested_quota == null
+                        ? '-'
+                        : null}
+                      {item.requested_quota != null ? (
+                        <div
+                          className={
+                            showQuotaDelta
+                              ? 'text-muted-foreground mt-2 space-y-0.5 text-xs'
+                              : 'space-y-0.5'
+                          }
+                        >
+                          <div className='text-muted-foreground text-xs'>
+                            {t('Requested Quota')}
+                          </div>
+                          <QuotaAmountDisplay
+                            quota={item.requested_quota}
+                            className={showQuotaDelta ? 'text-xs' : undefined}
+                          />
+                        </div>
+                      ) : null}
                     </TableCell>
                     <TableCell>
                       <Badge variant='secondary'>
@@ -188,10 +201,10 @@ export function GovernanceActivityCard({
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <GovernanceNotificationSummary
-                        items={deliveries}
-                        resendPendingId={resendPendingId}
-                        onResend={onResend}
+                      <StatusBadge
+                        label={deliveryLabel}
+                        variant={deliveryVariant}
+                        copyable={false}
                       />
                     </TableCell>
                   </TableRow>
@@ -200,17 +213,6 @@ export function GovernanceActivityCard({
             </TableBody>
           </Table>
         )}
-        {notificationItems.some(
-          (item) => !timelineTraceIds.has(item.trace_id)
-        ) ? (
-          <GovernanceNotificationSummary
-            items={notificationItems.filter(
-              (item) => !timelineTraceIds.has(item.trace_id)
-            )}
-            resendPendingId={resendPendingId}
-            onResend={onResend}
-          />
-        ) : null}
       </CardContent>
     </Card>
   )

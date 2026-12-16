@@ -202,3 +202,85 @@ func TestDingTalkConfigPersistsAutoSyncOnLoginIndependently(t *testing.T) {
 	require.NoError(t, db.Where("tenant_id = ?", 0).First(&config).Error)
 	require.True(t, config.AutoSyncOnLogin)
 }
+
+func TestDingTalkNotificationConfigValidatesAndPreservesOptionalFields(t *testing.T) {
+	secret := "notification-secret"
+	robotCode := "  ding-robot  "
+	longRobotCode := strings.Repeat("机", 129)
+	enabled := true
+	for _, test := range []struct {
+		name  string
+		input entservice.DingTalkConfigInput
+		want  error
+	}{
+		{
+			name:  "robot code exceeds database character limit",
+			input: entservice.DingTalkConfigInput{RobotCode: &longRobotCode},
+			want:  entservice.ErrDingTalkRobotCodeTooLong,
+		},
+		{
+			name: "missing app credentials",
+			input: entservice.DingTalkConfigInput{
+				CorpId: "corp", RobotCode: &robotCode, NotificationEnabled: &enabled,
+			},
+			want: entservice.ErrDingTalkMissingCredentials,
+		},
+		{
+			name: "missing robot code",
+			input: entservice.DingTalkConfigInput{
+				CorpId: "corp", AppKey: "key", AppSecret: &secret, NotificationEnabled: &enabled,
+			},
+			want: entservice.ErrDingTalkMissingRobotCode,
+		},
+		{
+			name: "login still requires callback",
+			input: entservice.DingTalkConfigInput{
+				CorpId: "corp", AppKey: "key", AppSecret: &secret, RobotCode: &robotCode, NotificationEnabled: &enabled, LoginEnabled: true,
+			},
+			want: entservice.ErrDingTalkInvalidCallbackURL,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			svc, _ := newDingTalkConfigTestService(t)
+			_, err := svc.Save(test.input)
+			require.ErrorIs(t, err, test.want)
+		})
+	}
+
+	svc, db := newDingTalkConfigTestService(t)
+	saved, err := svc.Save(entservice.DingTalkConfigInput{
+		CorpId: "corp", AppKey: "key", AppSecret: &secret, RobotCode: &robotCode, NotificationEnabled: &enabled,
+	})
+	require.NoError(t, err)
+	assert.True(t, saved.NotificationEnabled)
+	assert.Equal(t, "ding-robot", saved.RobotCode)
+	assert.Empty(t, saved.CallbackUrl)
+	assert.False(t, saved.LoginEnabled)
+	assert.False(t, saved.SyncEnabled)
+
+	kept, err := svc.Save(entservice.DingTalkConfigInput{CorpId: "corp", AppKey: "key"})
+	require.NoError(t, err)
+	assert.True(t, kept.NotificationEnabled)
+	assert.Equal(t, "ding-robot", kept.RobotCode)
+	assert.True(t, kept.HasAppSecret)
+
+	blank := " "
+	_, err = svc.Save(entservice.DingTalkConfigInput{CorpId: "corp", AppKey: "key", RobotCode: &blank})
+	require.ErrorIs(t, err, entservice.ErrDingTalkMissingRobotCode)
+	var config entmodel.DingTalkConfig
+	require.NoError(t, db.First(&config).Error)
+	assert.Equal(t, "ding-robot", config.RobotCode)
+	assert.Equal(t, secret, config.AppSecret)
+
+	disabled := false
+	cleared, err := svc.Save(entservice.DingTalkConfigInput{
+		CorpId: "corp", AppKey: "key", RobotCode: &blank, NotificationEnabled: &disabled,
+	})
+	require.NoError(t, err)
+	assert.False(t, cleared.NotificationEnabled)
+	assert.Empty(t, cleared.RobotCode)
+	fetched, err := svc.Get(0)
+	require.NoError(t, err)
+	assert.False(t, fetched.NotificationEnabled)
+	assert.Empty(t, fetched.RobotCode)
+}

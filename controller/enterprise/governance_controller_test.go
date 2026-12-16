@@ -45,7 +45,7 @@ func setupGovernanceIdentityTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &entmodel.AdminAction{}, &entmodel.Department{}, &entmodel.DepartmentBudget{}, &entmodel.AlertRule{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &entmodel.AdminAction{}, &entmodel.Department{}, &entmodel.DepartmentRole{}, &entmodel.QuotaRequest{}, &entmodel.QuotaAllocation{}, &entmodel.BudgetDelegation{}, &entmodel.GovernanceNotificationDelivery{}))
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	previousDB := model.DB
@@ -57,6 +57,10 @@ func setupGovernanceIdentityTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	require.NoError(t, tx.Create(&[]model.User{
 		{Id: 100, Username: "alice", DisplayName: "Alice", AffCode: "identity-alice"},
 		{Id: 999, Username: "actor-admin", DisplayName: "Actor Admin", AffCode: "identity-admin", Role: common.RoleAdminUser},
+	}).Error)
+	require.NoError(t, tx.Create(&[]entmodel.Department{
+		{Id: 1, Name: "Engineering"},
+		{Id: 2, Name: "Security"},
 	}).Error)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -110,7 +114,10 @@ func TestGovernanceTimelineAPIReturnsRequesterDisplayIdentity(t *testing.T) {
 
 	payload := decodeEnterpriseData[dtoenterprise.GovernanceTimelineResponse](t, response)
 	require.Len(t, payload.Items, 1)
-	assert.Equal(t, "quota_request:42", payload.Items[0].TraceId)
+	assert.Equal(t, "quota_request:42:"+entservice.AdminActionQuotaRequestSubmit, payload.Items[0].TraceId)
+	assert.EqualValues(t, 0, payload.Items[0].QuotaDelta)
+	require.NotNil(t, payload.Items[0].RequestedQuota)
+	assert.EqualValues(t, 220, *payload.Items[0].RequestedQuota)
 	assert.Equal(t, "alice", payload.Items[0].ActorName)
 	assert.Equal(t, "alice", payload.Items[0].ActorUsername)
 	assert.Equal(t, "Alice", payload.Items[0].ActorDisplayName)
@@ -154,22 +161,16 @@ func TestGovernanceTimelineAPIResolvesCurrentActorAndUserTargets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			router, db := setupGovernanceIdentityTest(t)
-			payload, err := common.Marshal(map[string]any{
-				"department_id": 1,
-				"user_id":       tc.targetUserID,
-			})
-			require.NoError(t, err)
-			require.NoError(t, db.Create(&entmodel.AdminAction{
-				ActionId:   42,
-				ActorId:    tc.actorID,
-				ActionType: entservice.AdminActionMembershipAdd,
-				ObjectType: "enterprise_department",
-				ObjectId:   "1",
-				Payload:    string(payload),
-				CreatedAt:  1717117200,
-			}).Error)
+			sourceType := "budget_delegation"
+			objectType := "enterprise_budget_delegation"
+			if tc.targetUserID > 0 {
+				sourceType, objectType = "quota_allocation", "enterprise_quota_allocation"
+				require.NoError(t, db.Create(&entmodel.QuotaAllocation{Id: 42, ActorId: tc.actorID, DepartmentId: 1, TargetUserId: tc.targetUserID, CommittedQuota: 100, CreatedAt: 1717117200}).Error)
+			} else {
+				require.NoError(t, db.Create(&entmodel.BudgetDelegation{Id: 42, ActorId: tc.actorID, SourceDepartmentId: 2, TargetDepartmentId: 1, CommittedQuota: 100, CreatedAt: 1717117200}).Error)
+			}
 
-			recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type=admin_action&department_id=1&page=1&page_size=20", nil)
+			recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type="+sourceType+"&department_id=1&page=1&page_size=20", nil)
 			response := decodeEnterpriseAPIResponse(t, recorder)
 			require.True(t, response.Success, response.Message)
 			result := decodeEnterpriseData[dtoenterprise.GovernanceTimelineResponse](t, response)
@@ -183,8 +184,8 @@ func TestGovernanceTimelineAPIResolvesCurrentActorAndUserTargets(t *testing.T) {
 			assert.Equal(t, tc.targetUsername, item.Target.Username)
 			assert.Equal(t, tc.targetDisplay, item.Target.DisplayName)
 			assert.Equal(t, 1, item.Target.DepartmentId)
-			assert.Equal(t, "enterprise_department", item.Target.ObjectType)
-			assert.Equal(t, "1", item.Target.ObjectId)
+			assert.Equal(t, objectType, item.Target.ObjectType)
+			assert.Equal(t, "42", item.Target.ObjectId)
 		})
 	}
 }
@@ -202,10 +203,10 @@ func TestGovernanceTimelineAPIKeepsIdentityEnrichmentWithinVisiblePage(t *testin
 		Effect:       constant.EnterpriseDepartmentRoleEffectAllow,
 		Status:       constant.EnterpriseDepartmentRoleStatusActive,
 	}).Error)
-	require.NoError(t, db.Create(&[]entmodel.AdminAction{
-		{ActionId: 1, ActorId: 999, ActionType: entservice.AdminActionMembershipAdd, ObjectType: "enterprise_department", ObjectId: "1", Payload: `{"department_id":1,"user_id":101}`, CreatedAt: 1717117200},
-		{ActionId: 2, ActorId: 999, ActionType: entservice.AdminActionMembershipAdd, ObjectType: "enterprise_department", ObjectId: "1", Payload: `{"department_id":1,"user_id":100}`, CreatedAt: 1717117100},
-		{ActionId: 3, ActorId: 102, ActionType: entservice.AdminActionMembershipAdd, ObjectType: "enterprise_department", ObjectId: "2", Payload: `{"department_id":2,"user_id":102}`, CreatedAt: 1717117300},
+	require.NoError(t, db.Create(&[]entmodel.QuotaAllocation{
+		{Id: 1, ActorId: 999, DepartmentId: 1, TargetUserId: 101, CommittedQuota: 100, CreatedAt: 1717117200},
+		{Id: 2, ActorId: 999, DepartmentId: 1, TargetUserId: 100, CommittedQuota: 200, CreatedAt: 1717117100},
+		{Id: 3, ActorId: 102, DepartmentId: 2, TargetUserId: 102, CommittedQuota: 300, CreatedAt: 1717117300},
 	}).Error)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -215,13 +216,13 @@ func TestGovernanceTimelineAPIKeepsIdentityEnrichmentWithinVisiblePage(t *testin
 	})
 	router.GET("/api/enterprise/governance/timeline", ListGovernanceTimeline)
 
-	recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type=admin_action&page=1&page_size=1", nil)
+	recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type=quota_allocation&page=1&page_size=1", nil)
 	response := decodeEnterpriseAPIResponse(t, recorder)
 	require.True(t, response.Success, response.Message)
 	result := decodeEnterpriseData[dtoenterprise.GovernanceTimelineResponse](t, response)
 	require.Len(t, result.Items, 1)
 	assert.Equal(t, 2, result.Total)
-	assert.Equal(t, "admin_action:1", result.Items[0].TraceId)
+	assert.Equal(t, "quota_allocation:1", result.Items[0].TraceId)
 	assert.Equal(t, "actor-admin", result.Items[0].ActorUsername)
 	assert.Equal(t, "Actor Admin", result.Items[0].ActorDisplayName)
 	assert.Equal(t, "bob", result.Items[0].Target.Username)
@@ -231,121 +232,63 @@ func TestGovernanceTimelineAPIKeepsIdentityEnrichmentWithinVisiblePage(t *testin
 	assert.NotContains(t, string(response.Data), "Hidden User")
 }
 
-func TestGovernanceTimelineAPIReturnsNamedObjectTargets(t *testing.T) {
+func TestGovernanceTimelineAPIIncludesOnlyBusinessRecords(t *testing.T) {
 	router, db := setupGovernanceIdentityTest(t)
-	require.NoError(t, db.Create(&[]entmodel.Department{
-		{Id: 16, Name: "AI Native"},
-		{Id: 17, Name: "Platform"},
-		{Id: 77, TenantId: 7, Name: "Other tenant department"},
+	require.NoError(t, db.Create(&entmodel.QuotaRequest{
+		Id: 42, DepartmentId: 1, RequesterUserId: 100, ApproverUserId: 999,
+		RequestedQuota: 100, ApprovedQuota: 60, Status: entmodel.QuotaRequestStatusFulfilled,
+		SubmittedAt: 1717117200, CreatedAt: 1717117200, ProcessedAt: 1717117300,
 	}).Error)
-	require.NoError(t, db.Create(&[]entmodel.DepartmentBudget{
-		{Id: 91, DepartmentId: 16, Name: "Native budget"},
-		{Id: 92, ScopeType: entmodel.DepartmentBudgetScopePublic, Name: "Shared budget"},
-		{Id: 93, DepartmentId: 16},
-		{Id: 97, TenantId: 7, DepartmentId: 77, Name: "Other tenant budget"},
+	require.NoError(t, db.Create(&entmodel.QuotaAllocation{
+		Id: 8, DepartmentId: 1, TargetUserId: 100, ActorId: 999,
+		CommittedQuota: 60, CreatedAt: 1717117400,
 	}).Error)
-	require.NoError(t, db.Create(&[]entmodel.AlertRule{
-		{Id: 94, Name: "Cost guard"},
-		{Id: 98, TenantId: 7, Name: "Other tenant rule"},
+	require.NoError(t, db.Create(&entmodel.BudgetDelegation{
+		Id: 9, SourceDepartmentId: 1, TargetDepartmentId: 2, ActorId: 999,
+		CommittedQuota: 200, CreatedAt: 1717117500,
 	}).Error)
-	cases := []struct {
-		name           string
-		action         string
-		objectType     string
-		objectID       string
-		payload        string
-		targetType     string
-		objectName     string
-		departmentID   int
-		departmentName string
-	}{
-		{
-			name: "budget resize", action: entservice.AdminActionDepartmentBudgetResize,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "91", payload: `{"department_id":16,"budget_id":91}`,
-			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
-		},
-		{
-			name: "rejected creation targets department", action: entservice.AdminActionDepartmentBudgetReject,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "16", payload: `{"department_id":16}`,
-			targetType: "enterprise_department", objectName: "AI Native", departmentID: 16, departmentName: "AI Native",
-		},
-		{
-			name: "rejected resize keeps budget target", action: entservice.AdminActionDepartmentBudgetResizeReject,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "91", payload: `{"department_id":16,"budget_id":91}`,
-			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
-		},
-		{
-			name: "rejected delegation targets source budget", action: entservice.AdminActionBudgetDelegationReject,
-			objectType: entservice.AdminObjectBudgetDelegation, objectID: "91", payload: `{"source_department_id":16,"source_budget_id":91,"target_department_id":17,"target_budget_id":93}`,
-			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Native budget", departmentID: 16, departmentName: "AI Native",
-		},
-		{
-			name: "public budget uses current name", action: entservice.AdminActionPublicBudgetCreate,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "92", payload: `{"budget_id":92,"name":"Previous name"}`,
-			targetType: entservice.AdminObjectDepartmentBudget, objectName: "Shared budget",
-		},
-		{
-			name: "unnamed budget", action: entservice.AdminActionDepartmentBudgetResume,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "93", payload: `{"department_id":16,"budget_id":93}`,
-			targetType: entservice.AdminObjectDepartmentBudget, departmentID: 16, departmentName: "AI Native",
-		},
-		{
-			name: "alert rule", action: entservice.AdminActionAlertRuleSave,
-			objectType: entservice.AdminObjectAlertRule, objectID: "94", payload: `{}`,
-			targetType: entservice.AdminObjectAlertRule, objectName: "Cost guard",
-		},
-		{
-			name: "deleted rule retains name snapshot", action: entservice.AdminActionAlertRuleDelete,
-			objectType: entservice.AdminObjectAlertRule, objectID: "95", payload: `{"name":"Deleted rule"}`,
-			targetType: entservice.AdminObjectAlertRule, objectName: "Deleted rule",
-		},
-		{
-			name: "other tenant department is not enriched", action: entservice.AdminActionDepartmentBudgetReject,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "77", payload: `{"department_id":77}`,
-			targetType: "enterprise_department", departmentID: 77,
-		},
-		{
-			name: "other tenant budget is not enriched", action: entservice.AdminActionPublicBudgetResize,
-			objectType: entservice.AdminObjectDepartmentBudget, objectID: "97", payload: `{"budget_id":97}`,
-			targetType: entservice.AdminObjectDepartmentBudget,
-		},
-		{
-			name: "other tenant rule is not enriched", action: entservice.AdminActionAlertRuleSave,
-			objectType: entservice.AdminObjectAlertRule, objectID: "98", payload: `{}`,
-			targetType: entservice.AdminObjectAlertRule,
-		},
-		{
-			name: "unrelated entity keeps type and id", action: entservice.AdminActionDingTalkSyncStart,
-			objectType: entservice.AdminObjectDingTalkSyncTask, objectID: "200", payload: `{}`,
-			targetType: entservice.AdminObjectDingTalkSyncTask,
-		},
-	}
-	for i, tc := range cases {
-		require.NoError(t, db.Create(&entmodel.AdminAction{
-			ActionId: i + 1, ActorId: 999, ActionType: tc.action, ObjectType: tc.objectType,
-			ObjectId: tc.objectID, Payload: tc.payload, CreatedAt: 1717117200 + int64(i),
-		}).Error)
-	}
-	recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?source_type=admin_action&page=1&page_size=20", nil)
+	require.NoError(t, db.Create(&entmodel.QuotaAllocation{
+		Id: 10, TenantId: 7, DepartmentId: 1, TargetUserId: 100, ActorId: 999,
+		CommittedQuota: 999, CreatedAt: 1717117800,
+	}).Error)
+	require.NoError(t, db.Create(&[]entmodel.AdminAction{
+		{ActionId: 1, ActorId: 999, ActionType: entservice.AdminActionDingTalkConfigSet, ObjectType: entservice.AdminObjectDingTalkConfig, ObjectId: "0", Payload: "{}", CreatedAt: 1717117600},
+		{ActionId: 2, ActorId: 999, ActionType: entservice.AdminActionQuotaRequestApprove, ObjectType: entservice.AdminObjectQuotaRequest, ObjectId: "42", Payload: `{"department_id":1,"requester_user_id":100,"approved_quota":60,"status":"fulfilled"}`, CreatedAt: 1717117300},
+		{ActionId: 3, ActorId: 999, ActionType: entservice.AdminActionQuotaRequestSubmit, ObjectType: entservice.AdminObjectQuotaRequest, ObjectId: "43", Payload: `{"department_id":1,"requester_user_id":100,"requested_quota":999,"status":"submitted"}`, CreatedAt: 1717117700},
+	}).Error)
+
+	recorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/governance/timeline?page=1&page_size=20", nil)
 	response := decodeEnterpriseAPIResponse(t, recorder)
 	require.True(t, response.Success, response.Message)
 	result := decodeEnterpriseData[dtoenterprise.GovernanceTimelineResponse](t, response)
-	require.Len(t, result.Items, len(cases))
-	targets := make(map[int]dtoenterprise.GovernanceTimelineTarget, len(result.Items))
+	require.Len(t, result.Items, 4)
+	assert.Equal(t, 4, result.Total)
+	assert.Equal(t, "budget_delegation", result.Items[0].SourceType)
+	assert.Equal(t, "enterprise_budget_delegation", result.Items[0].Target.ObjectType)
+	assert.Equal(t, "9", result.Items[0].Target.ObjectId)
+	assert.Equal(t, "Security", result.Items[0].Target.DepartmentName)
+	assert.Equal(t, "quota_allocation", result.Items[1].SourceType)
+	assert.Equal(t, "alice", result.Items[1].Target.Username)
+	assert.Equal(t, "Alice", result.Items[1].Target.DisplayName)
+	assert.Equal(t, "Engineering", result.Items[1].Target.DepartmentName)
+	assert.Equal(t, entservice.AdminActionQuotaRequestApprove, result.Items[2].ActionType)
+	assert.Equal(t, entservice.AdminActionQuotaRequestSubmit, result.Items[3].ActionType)
 	for _, item := range result.Items {
-		targets[item.SourceId] = item.Target
+		assert.NotEqual(t, "admin_action", item.SourceType)
+		assert.Zero(t, item.TenantId)
 	}
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			target := targets[i+1]
-			assert.Equal(t, tc.targetType, target.ObjectType)
-			assert.Equal(t, tc.objectID, target.ObjectId)
-			assert.Equal(t, tc.objectName, target.ObjectName)
-			assert.Equal(t, tc.departmentID, target.DepartmentId)
-			assert.Equal(t, tc.departmentName, target.DepartmentName)
-		})
+	var auditCount int64
+	require.NoError(t, db.Model(&entmodel.AdminAction{}).Count(&auditCount).Error)
+	assert.EqualValues(t, 3, auditCount, "audit records remain available independently of the business timeline")
+
+	for _, target := range []string{
+		"/api/enterprise/governance/timeline?source_type=admin_action",
+		"/api/enterprise/governance/timeline?source_type=admin_action&source_id=1",
+	} {
+		recorder = performEnterpriseRequest(t, router, http.MethodGet, target, nil)
+		response = decodeEnterpriseAPIResponse(t, recorder)
+		assert.False(t, response.Success, "the business timeline must reject an audit-only source")
 	}
-	assert.Contains(t, string(response.Data), `"object_name":"Native budget"`)
 }
 
 func TestGovernanceNotificationListAndResendAPI(t *testing.T) {
@@ -370,13 +313,14 @@ func TestGovernanceNotificationListAndResendAPI(t *testing.T) {
 		UpdatedAt:       1717117201,
 	}
 	require.NoError(t, delivery.SetTracePayload(&entmodel.GovernanceNotificationTracePayload{
-		TraceId:        "quota_request:42",
-		SourceType:     entservice.GovernanceSourceQuotaRequest,
-		SourceId:       42,
-		ActionType:     entservice.GovernanceActionQuotaRequestApproved,
-		DepartmentId:   1,
-		DepartmentName: "Engineering",
-		Status:         "fulfilled",
+		TraceId:         "quota_request:42",
+		SourceType:      entservice.GovernanceSourceQuotaRequest,
+		SourceId:        42,
+		ActionType:      entservice.GovernanceActionQuotaRequestApproved,
+		DepartmentId:    1,
+		DepartmentName:  "Engineering",
+		Status:          "fulfilled",
+		ProcessQueryKey: "robot-query-42",
 	}))
 	require.NoError(t, db.Create(&delivery).Error)
 
@@ -387,6 +331,8 @@ func TestGovernanceNotificationListAndResendAPI(t *testing.T) {
 	require.Len(t, listPayload.Items, 1)
 	require.Equal(t, "webhook request failed", listPayload.Items[0].ErrorReason)
 	require.Equal(t, "quota_request:42", listPayload.Items[0].TraceId)
+	require.NotNil(t, listPayload.Items[0].Trace)
+	require.Equal(t, "robot-query-42", listPayload.Items[0].Trace.ProcessQueryKey)
 
 	resend := performEnterpriseRequest(t, router, http.MethodPost, "/api/enterprise/governance/notifications/1/resend", nil)
 	resendResponse := decodeEnterpriseAPIResponse(t, resend)
@@ -394,6 +340,8 @@ func TestGovernanceNotificationListAndResendAPI(t *testing.T) {
 	resendPayload := decodeEnterpriseData[dtoenterprise.GovernanceNotificationResendResponse](t, resendResponse)
 	require.True(t, resendPayload.Created)
 	require.Equal(t, entmodel.GovernanceNotificationStatusPending, resendPayload.Item.Status)
+	require.NotNil(t, resendPayload.Item.Trace)
+	require.Empty(t, resendPayload.Item.Trace.ProcessQueryKey)
 	require.NotNil(t, resendPayload.Item.ManualParentId)
 	require.Equal(t, 1, *resendPayload.Item.ManualParentId)
 }
@@ -441,12 +389,22 @@ func TestGovernanceNotificationUnconfiguredListAndResendBoundary(t *testing.T) {
 
 	resend := performEnterpriseRequest(t, router, http.MethodPost, "/api/enterprise/governance/notifications/1/resend", nil)
 	resendResponse := decodeEnterpriseAPIResponse(t, resend)
-	require.False(t, resendResponse.Success)
-	require.Equal(t, "common.forbidden", resendResponse.Message)
+	require.True(t, resendResponse.Success, resendResponse.Message)
+	resendPayload := decodeEnterpriseData[dtoenterprise.GovernanceNotificationResendResponse](t, resendResponse)
+	require.True(t, resendPayload.Created)
+	require.Equal(t, entmodel.GovernanceNotificationStatusPending, resendPayload.Item.Status)
+	require.Equal(t, &delivery.Id, resendPayload.Item.ManualParentId)
+
+	resendAgain := performEnterpriseRequest(t, router, http.MethodPost, "/api/enterprise/governance/notifications/1/resend", nil)
+	resendAgainResponse := decodeEnterpriseAPIResponse(t, resendAgain)
+	require.True(t, resendAgainResponse.Success, resendAgainResponse.Message)
+	resendAgainPayload := decodeEnterpriseData[dtoenterprise.GovernanceNotificationResendResponse](t, resendAgainResponse)
+	require.False(t, resendAgainPayload.Created)
+	require.Equal(t, resendPayload.Item.Id, resendAgainPayload.Item.Id)
 
 	var manualCount int64
 	require.NoError(t, db.Model(&entmodel.GovernanceNotificationDelivery{}).
 		Where("manual_parent_id = ? AND trigger_source = ?", delivery.Id, entmodel.GovernanceNotificationTriggerManual).
 		Count(&manualCount).Error)
-	require.Equal(t, int64(0), manualCount)
+	require.Equal(t, int64(1), manualCount)
 }

@@ -41,6 +41,7 @@ type GovernanceNotificationTraceItem struct {
 	RecipientUserId    int    `json:"recipient_user_id"`
 	RecipientKind      string `json:"recipient_kind"`
 	NotificationTarget string `json:"notification_target,omitempty"`
+	ProcessQueryKey    string `json:"process_query_key,omitempty"`
 }
 
 type GovernanceNotificationItem struct {

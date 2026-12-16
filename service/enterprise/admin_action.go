@@ -46,6 +46,8 @@ const (
 	AdminActionQuotaRequestSubmit            = "enterprise.organization.quota_request.submit"
 	AdminActionQuotaRequestApprove           = "enterprise.organization.quota_request.approve"
 	AdminActionQuotaRequestReject            = "enterprise.organization.quota_request.reject"
+	AdminActionQuotaRequestCancel            = "enterprise.organization.quota_request.cancel"
+	AdminActionQuotaRequestExpire            = "enterprise.organization.quota_request.expire"
 	AdminActionAlertRuleSave                 = "enterprise.alert.rule.save"
 	AdminActionAlertRuleDelete               = "enterprise.alert.rule.delete"
 	AdminActionAlertDeliveryResend           = "enterprise.alert.delivery.resend"

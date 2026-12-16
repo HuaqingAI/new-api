@@ -45,7 +45,7 @@ import type {
   BudgetDelegationItem,
   DepartmentBudgetItem,
   DepartmentMemberItem,
-  GovernanceNotificationItem,
+  GovernanceTimelineItem,
   QuotaAllocationItem,
   QuotaRequestItem,
 } from '../types'
@@ -355,7 +355,7 @@ function mockBudgetWorkflowApi(options?: {
   budgetListReady?: Promise<void>
   capabilityBudgets?: DepartmentBudgetItem[]
   requests?: QuotaRequestItem[]
-  notifications?: GovernanceNotificationItem[]
+  governanceRecords?: GovernanceTimelineItem[]
   tenantId?: number
   subordinateStatus?: DepartmentBudgetItem['status']
   failedDetailBudgetId?: number
@@ -429,10 +429,10 @@ function mockBudgetWorkflowApi(options?: {
         items: [...(options?.requests ?? [])],
         total: options?.requests?.length ?? 0,
       }
-    } else if (url.endsWith('/governance/notifications')) {
+    } else if (url.endsWith('/governance/timeline')) {
       data = {
-        items: [...(options?.notifications ?? [])],
-        total: options?.notifications?.length ?? 0,
+        items: [...(options?.governanceRecords ?? [])],
+        total: options?.governanceRecords?.length ?? 0,
       }
     }
     return {
@@ -769,63 +769,78 @@ it('shows a newly submitted request in the open department history without a man
   ).toBeVisible()
 })
 
-it('refreshes the department notification list after using its existing resend action', async () => {
+it('updates delivery status from department timeline summaries when filtering without loading a separate notification list', async () => {
   const user = userEvent.setup()
-  const failed: GovernanceNotificationItem = {
-    id: 55,
+  const record: GovernanceTimelineItem = {
     tenant_id: 0,
     source_type: 'quota_request',
     source_id: 51,
     trace_id: 'quota_request:51',
     action_type: 'enterprise.organization.quota_request.submit',
-    recipient_user_id: member.user_id,
-    recipient_kind: 'owner',
-    channel_type: 'dingtalk',
-    status: 'final_failed',
-    attempt_count: 3,
-    max_attempts: 3,
-    next_retry_at: 0,
-    last_attempt_at: 1796918400,
-    sent_at: 0,
-    final_failed_at: 1796918400,
-    error_reason: 'Delivery failed',
-    dedupe_key: 'request-51-owner',
-    trigger_source: 'automatic',
-    trace_summary: '',
-    created_at: 1796918400,
-    updated_at: 1796918400,
+    actor_id: member.user_id,
+    actor_name: member.display_name,
+    target: {
+      department_id: 16,
+      department_name: 'AI Native',
+      user_id: member.user_id,
+      username: member.username,
+      display_name: member.display_name,
+      object_type: 'enterprise_quota_request',
+      object_id: '51',
+      object_name: 'Approval review',
+    },
+    quota_delta: 0,
+    before_quota: 0,
+    after_quota: 0,
+    status: 'submitted',
+    occurred_at: 1796918400,
+    detail_route: '',
+    detail_api_path: '',
+    summary: '',
+    notification_delivery: { total: 1, sent: 0 },
   }
-  const workflowData = { notifications: [failed] }
+  const workflowData = { governanceRecords: [record] }
   const post = mockBudgetWorkflowApi(workflowData)
-  post.mockImplementation(async () => {
-    const queued = {
-      ...failed,
-      id: 56,
-      status: 'pending',
-      trigger_source: 'manual',
-      manual_parent_id: failed.id,
-    }
-    workflowData.notifications = [failed, queued]
-    return {
-      data: { success: true, data: { item: queued, created: true } },
-    } as Awaited<ReturnType<typeof api.post>>
-  })
   render(<BudgetWorkflowFixture mode='governance' />)
-  await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
-  await user.click(
-    await screen.findByRole('button', { name: /Notifications: 1/ })
-  )
-  await user.click(screen.getByRole('button', { name: 'Resend' }))
+  const row = await screen.findByRole('row', { name: /Approval review/ })
+  expect(within(row).getByText('Not sent', { exact: true })).toBeVisible()
+  expect(
+    screen.queryByRole('tab', { name: 'Notification delivery' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Resend' })
+  ).not.toBeInTheDocument()
 
+  workflowData.governanceRecords = [
+    { ...record, notification_delivery: { total: 1, sent: 1 } },
+  ]
+  await user.click(screen.getByRole('combobox', { name: 'Record type' }))
+  await user.click(screen.getByRole('option', { name: 'Quota requests' }))
   await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/enterprise/governance/notifications/55/resend',
-      null,
-      { params: undefined }
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/enterprise/governance/timeline',
+      {
+        params: expect.objectContaining({
+          department_id: 16,
+          tenant_id: 0,
+          source_type: 'quota_request',
+        }),
+      }
     )
   )
-  expect(await screen.findByText('Notifications: 2')).toBeVisible()
-  expect(screen.getByText('Pending: 1')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole('row', { name: /Approval review/ })).getByText(
+        'Sent',
+        { exact: true }
+      )
+    ).toBeVisible()
+  )
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/enterprise/governance/notifications',
+    expect.anything()
+  )
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('switches the workspace to the owning department before loading or pausing a selected descendant budget', async () => {

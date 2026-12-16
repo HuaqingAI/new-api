@@ -5,11 +5,15 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"gorm.io/gorm"
 )
+
+var ErrDingTalkMissingRobotCode = errors.New("DingTalk RobotCode is required when notifications are enabled")
+var ErrDingTalkRobotCodeTooLong = errors.New("DingTalk RobotCode must be 128 characters or fewer")
 
 type DingTalkConfigService struct {
 	db *gorm.DB
@@ -20,6 +24,8 @@ type DingTalkConfigInput struct {
 	CorpId                    string
 	AppKey                    string
 	AppSecret                 *string
+	RobotCode                 *string
+	NotificationEnabled       *bool
 	CallbackUrl               string
 	SyncScope                 string
 	LoginEnabled              bool
@@ -64,6 +70,14 @@ func (s *DingTalkConfigService) Save(input DingTalkConfigInput) (dtoenterprise.D
 	if hasSecretUpdate {
 		appSecret = strings.TrimSpace(*input.AppSecret)
 	}
+	robotCode := existing.RobotCode
+	if input.RobotCode != nil {
+		robotCode = strings.TrimSpace(*input.RobotCode)
+	}
+	notificationEnabled := existing.NotificationEnabled
+	if input.NotificationEnabled != nil {
+		notificationEnabled = *input.NotificationEnabled
+	}
 	autoSyncOnLogin := existing.AutoSyncOnLogin
 	if input.AutoSyncOnLogin != nil {
 		autoSyncOnLogin = *input.AutoSyncOnLogin
@@ -89,7 +103,7 @@ func (s *DingTalkConfigService) Save(input DingTalkConfigInput) (dtoenterprise.D
 	if scheduledTimezone == "" {
 		scheduledTimezone = DefaultDingTalkScheduleTimezone
 	}
-	if err := validateDingTalkConfig(input, appSecret, autoSyncOnLogin); err != nil {
+	if err := validateDingTalkConfig(input, appSecret, autoSyncOnLogin, notificationEnabled, robotCode); err != nil {
 		return dtoenterprise.DingTalkConfigResponse{}, err
 	}
 	if _, err := nextDingTalkScheduleTime(scheduledCron, scheduledTimezone, time.Now()); err != nil {
@@ -110,6 +124,8 @@ func (s *DingTalkConfigService) Save(input DingTalkConfigInput) (dtoenterprise.D
 			CorpId:                     input.CorpId,
 			AppKey:                     input.AppKey,
 			AppSecret:                  appSecret,
+			RobotCode:                  robotCode,
+			NotificationEnabled:        notificationEnabled,
 			CallbackUrl:                input.CallbackUrl,
 			SyncScope:                  input.SyncScope,
 			LoginEnabled:               input.LoginEnabled,
@@ -135,6 +151,8 @@ func (s *DingTalkConfigService) Save(input DingTalkConfigInput) (dtoenterprise.D
 	updates := map[string]any{
 		"corp_id":                      input.CorpId,
 		"app_key":                      input.AppKey,
+		"robot_code":                   robotCode,
+		"notification_enabled":         notificationEnabled,
 		"callback_url":                 input.CallbackUrl,
 		"sync_scope":                   input.SyncScope,
 		"login_enabled":                input.LoginEnabled,
@@ -181,17 +199,23 @@ func normalizeDingTalkConfigInput(input DingTalkConfigInput) DingTalkConfigInput
 	return input
 }
 
-func validateDingTalkConfig(input DingTalkConfigInput, appSecret string, autoSyncOnLogin bool) error {
+func validateDingTalkConfig(input DingTalkConfigInput, appSecret string, autoSyncOnLogin bool, notificationEnabled bool, robotCode string) error {
+	if utf8.RuneCountInString(robotCode) > 128 {
+		return ErrDingTalkRobotCodeTooLong
+	}
 	if input.CallbackUrl != "" && !isValidDingTalkCallbackURL(input.CallbackUrl) {
 		return ErrDingTalkInvalidCallbackURL
 	}
-	if !input.LoginEnabled && !input.SyncEnabled && !autoSyncOnLogin {
+	if !input.LoginEnabled && !input.SyncEnabled && !autoSyncOnLogin && !notificationEnabled {
 		return nil
 	}
 	if input.CorpId == "" || input.AppKey == "" || strings.TrimSpace(appSecret) == "" {
 		return ErrDingTalkMissingCredentials
 	}
-	if input.CallbackUrl == "" || !isValidDingTalkCallbackURL(input.CallbackUrl) {
+	if notificationEnabled && robotCode == "" {
+		return ErrDingTalkMissingRobotCode
+	}
+	if (input.LoginEnabled || input.SyncEnabled || autoSyncOnLogin) && (input.CallbackUrl == "" || !isValidDingTalkCallbackURL(input.CallbackUrl)) {
 		return ErrDingTalkInvalidCallbackURL
 	}
 	return nil
@@ -211,6 +235,8 @@ func mapDingTalkConfig(config entmodel.DingTalkConfig) dtoenterprise.DingTalkCon
 		TenantId:                    config.TenantId,
 		CorpId:                      config.CorpId,
 		AppKey:                      config.AppKey,
+		RobotCode:                   config.RobotCode,
+		NotificationEnabled:         config.NotificationEnabled,
 		CallbackUrl:                 config.CallbackUrl,
 		SyncScope:                   config.SyncScope,
 		LoginEnabled:                config.LoginEnabled,

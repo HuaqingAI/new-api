@@ -194,3 +194,63 @@ user.register_disabled: "New user registration has been disabled by administrato
 aionui.notification.not_found: "Notification not found"
 aionui.notification.unavailable: "Notifications are temporarily unavailable"
 channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notification"
+enterprise.governance.notification.submitted: |-
+  A quota request awaits approval
+  Department: {{.Department}}
+  Requested quota: {{.RequestedQuota}}
+  Reason: {{.Reason}}
+  Submitted at: {{.OccurredAt}}
+enterprise.governance.notification.approved: |-
+  Your quota request was approved
+  Department: {{.Department}}
+  Requested quota: {{.RequestedQuota}}
+  Approved quota: {{.ApprovedQuota}}{{if .Reason}}
+  Approval note: {{.Reason}}{{end}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.rejected: |-
+  Your quota request was rejected
+  Department: {{.Department}}
+  Requested quota: {{.RequestedQuota}}
+  Rejection reason: {{.Reason}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.action: |-
+  Organization quota change
+  Action: {{.Action}}
+  Department: {{.Department}}
+  Quota change: {{.QuotaDelta}}
+  Reason: {{.Reason}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.allocation_created: "Quota allocation"
+enterprise.governance.notification.allocation_reclaim: "Quota reclamation"
+enterprise.governance.notification.allocation_cancel: "Quota allocation cancellation"
+enterprise.governance.notification.allocation_revoke: "Quota allocation revocation"
+enterprise.governance.notification.workspace_approved: "Approved in workspace"
+enterprise.governance.notification.workspace_rejected: "Rejected in workspace"
+enterprise.governance.notification.wallet_created: |-
+  Member wallet allocated
+  Member: {{.Member}}
+  Department: {{.Department}}
+  Allocated quota: {{.CommittedQuota}}
+  Note: {{.Reason}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.wallet_reclaimed: |-
+  Member wallet quota reclaimed
+  Member: {{.Member}}
+  Department: {{.Department}}
+  Reclaimed quota: {{.ReclaimedQuota}}
+  Note: {{.Reason}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.wallet_cancelled: |-
+  Member wallet allocation cancelled
+  Member: {{.Member}}
+  Department: {{.Department}}
+  Reclaimed quota: {{.ReclaimedQuota}}
+  Note: {{.Reason}}
+  Processed at: {{.OccurredAt}}
+enterprise.governance.notification.wallet_revoked: |-
+  Member wallet allocation revoked
+  Member: {{.Member}}
+  Department: {{.Department}}
+  Reclaimed quota: {{.ReclaimedQuota}}
+  Note: {{.Reason}}
+  Processed at: {{.OccurredAt}}

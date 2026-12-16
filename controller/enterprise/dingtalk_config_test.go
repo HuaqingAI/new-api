@@ -20,14 +20,17 @@ func TestDingTalkConfigAPIStoresSecretWithoutReturningIt(t *testing.T) {
 	router.PUT("/api/enterprise/dingtalk/config", SaveDingTalkConfig)
 
 	secret := "plain-secret"
+	robotCode := "ding-robot"
 	recorder := performEnterpriseRequest(t, router, http.MethodPut, "/api/enterprise/dingtalk/config", dtoenterprise.DingTalkConfigRequest{
-		CorpId:       "corp-id",
-		AppKey:       "app-key",
-		AppSecret:    &secret,
-		CallbackUrl:  "http://127.0.0.1:3001/oauth/dingtalk",
-		SyncScope:    "1,2",
-		LoginEnabled: boolPtr(true),
-		SyncEnabled:  boolPtr(true),
+		CorpId:              "corp-id",
+		AppKey:              "app-key",
+		AppSecret:           &secret,
+		RobotCode:           &robotCode,
+		NotificationEnabled: boolPtr(true),
+		CallbackUrl:         "http://127.0.0.1:3001/oauth/dingtalk",
+		SyncScope:           "1,2",
+		LoginEnabled:        boolPtr(true),
+		SyncEnabled:         boolPtr(true),
 	})
 
 	response := decodeEnterpriseAPIResponse(t, recorder)
@@ -36,6 +39,8 @@ func TestDingTalkConfigAPIStoresSecretWithoutReturningIt(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), `"app_secret":`)
 	saved := decodeEnterpriseData[dtoenterprise.DingTalkConfigResponse](t, response)
 	require.True(t, saved.HasAppSecret)
+	assert.True(t, saved.NotificationEnabled)
+	assert.Equal(t, robotCode, saved.RobotCode)
 	assert.Equal(t, "http://127.0.0.1:3001/oauth/dingtalk", saved.CallbackUrl)
 
 	getRecorder := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/dingtalk/config", nil)
@@ -46,6 +51,8 @@ func TestDingTalkConfigAPIStoresSecretWithoutReturningIt(t *testing.T) {
 	fetched := decodeEnterpriseData[dtoenterprise.DingTalkConfigResponse](t, getResponse)
 	require.True(t, fetched.HasAppSecret)
 	require.Equal(t, "corp-id", fetched.CorpId)
+	assert.True(t, fetched.NotificationEnabled)
+	assert.Equal(t, robotCode, fetched.RobotCode)
 	assert.Equal(t, saved.CallbackUrl, fetched.CallbackUrl)
 
 	var config entmodel.DingTalkConfig
@@ -58,6 +65,7 @@ func TestDingTalkConfigAPIStoresSecretWithoutReturningIt(t *testing.T) {
 	require.NotContains(t, actions[0].Payload, secret)
 	require.NotContains(t, actions[0].Payload, "app-key")
 	require.Contains(t, actions[0].Payload, "[REDACTED]")
+	assert.Contains(t, actions[0].Payload, `"notification_enabled":true`)
 }
 
 func TestDingTalkConfigAPIRejectsEnableWithDistinctErrors(t *testing.T) {

@@ -18,10 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { useSearch } from '@tanstack/react-router'
 import {
   AlertCircle,
-  Building2,
   CheckCircle2,
   RefreshCw,
   Save,
@@ -63,6 +62,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  dingTalkTenantQueryKey,
   enterpriseDingTalkQueryKey,
   getDingTalkConfig,
   saveDingTalkConfig,
@@ -92,17 +92,39 @@ const dingTalkConfigSchema = (t: (key: string) => string) =>
       login_enabled: z.boolean(),
       sync_enabled: z.boolean(),
       auto_sync_on_login: z.boolean(),
+      notification_enabled: z.boolean(),
+      robot_code: z
+        .string()
+        .max(128, t('DingTalk RobotCode must be 128 characters or fewer')),
       scheduled_full_sync_enabled: z.boolean(),
       scheduled_full_sync_cron: z.string().max(128),
-      scheduled_full_sync_timezone: z.string().max(64),
     })
     .superRefine((values, ctx) => {
       const enabling =
         values.login_enabled ||
         values.sync_enabled ||
         values.auto_sync_on_login ||
+        values.scheduled_full_sync_enabled ||
+        values.notification_enabled
+      const needsCallback =
+        values.login_enabled ||
+        values.sync_enabled ||
+        values.auto_sync_on_login ||
         values.scheduled_full_sync_enabled
       const callbackUrl = values.callback_url.trim()
+      const cron = values.scheduled_full_sync_cron.trim()
+      if (
+        values.scheduled_full_sync_enabled &&
+        (cron.split(/\s+/).length !== 5 || /^(?:CRON_TZ|TZ)=/i.test(cron))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['scheduled_full_sync_cron'],
+          message: t(
+            'Use a five-field cron expression without a timezone prefix.'
+          ),
+        })
+      }
       if (callbackUrl) {
         try {
           const parsed = new URL(callbackUrl)
@@ -139,11 +161,20 @@ const dingTalkConfigSchema = (t: (key: string) => string) =>
           message: t('App key is required when enabling DingTalk'),
         })
       }
-      if (!callbackUrl) {
+      if (needsCallback && !callbackUrl) {
         ctx.addIssue({
           code: 'custom',
           path: ['callback_url'],
           message: t('Callback URL is required when enabling DingTalk'),
+        })
+      }
+      if (values.notification_enabled && !values.robot_code.trim()) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['robot_code'],
+          message: t(
+            'DingTalk RobotCode is required when notifications are enabled'
+          ),
         })
       }
     })
@@ -160,6 +191,8 @@ const emptyConfig: DingTalkConfig = {
   login_enabled: false,
   sync_enabled: false,
   auto_sync_on_login: false,
+  notification_enabled: false,
+  robot_code: '',
   scheduled_full_sync_enabled: false,
   scheduled_full_sync_cron: '0 0 * * *',
   scheduled_full_sync_timezone: 'Asia/Shanghai',
@@ -185,10 +218,10 @@ function configToFormValues(config: DingTalkConfig): DingTalkConfigFormValues {
     login_enabled: Boolean(config.login_enabled),
     sync_enabled: Boolean(config.sync_enabled),
     auto_sync_on_login: Boolean(config.auto_sync_on_login),
+    notification_enabled: Boolean(config.notification_enabled),
+    robot_code: config.robot_code ?? '',
     scheduled_full_sync_enabled: Boolean(config.scheduled_full_sync_enabled),
     scheduled_full_sync_cron: config.scheduled_full_sync_cron || '0 0 * * *',
-    scheduled_full_sync_timezone:
-      config.scheduled_full_sync_timezone || 'Asia/Shanghai',
   }
 }
 
@@ -196,13 +229,19 @@ export function EnterpriseDingTalk() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const search = useSearch({ strict: false }) as { tenant_id?: number }
+  const tenantId = search.tenant_id
+  const configQueryKey = dingTalkTenantQueryKey(
+    enterpriseDingTalkQueryKey,
+    tenantId
+  )
   const userRole = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
   const canEdit = userRole >= ROLE.SUPER_ADMIN
 
   const query = useQuery({
-    queryKey: enterpriseDingTalkQueryKey,
+    queryKey: configQueryKey,
     queryFn: async () => {
-      const result = await getDingTalkConfig()
+      const result = await getDingTalkConfig(tenantId)
       if (!result.success) {
         throw new Error(result.message || t('Request failed'))
       }
@@ -223,7 +262,9 @@ export function EnterpriseDingTalk() {
       if (
         (values.login_enabled ||
           values.sync_enabled ||
-          values.scheduled_full_sync_enabled) &&
+          values.auto_sync_on_login ||
+          values.scheduled_full_sync_enabled ||
+          values.notification_enabled) &&
         !config.has_app_secret
       ) {
         if (!values.app_secret.trim()) {
@@ -231,6 +272,7 @@ export function EnterpriseDingTalk() {
         }
       }
       const payload = {
+        ...(tenantId === undefined ? {} : { tenant_id: tenantId }),
         corp_id: values.corp_id.trim(),
         app_key: values.app_key.trim(),
         callback_url: values.callback_url.trim(),
@@ -238,10 +280,11 @@ export function EnterpriseDingTalk() {
         login_enabled: values.login_enabled,
         sync_enabled: values.sync_enabled,
         auto_sync_on_login: values.auto_sync_on_login,
+        notification_enabled: values.notification_enabled,
+        robot_code: values.robot_code.trim(),
         scheduled_full_sync_enabled: values.scheduled_full_sync_enabled,
         scheduled_full_sync_cron: values.scheduled_full_sync_cron.trim(),
-        scheduled_full_sync_timezone:
-          values.scheduled_full_sync_timezone.trim(),
+        scheduled_full_sync_timezone: 'Asia/Shanghai',
       }
       const appSecret = values.app_secret.trim()
       const result = await saveDingTalkConfig(
@@ -253,10 +296,10 @@ export function EnterpriseDingTalk() {
       return result.data ?? emptyConfig
     },
     onSuccess: async (saved) => {
-      queryClient.setQueryData(enterpriseDingTalkQueryKey, saved)
+      queryClient.setQueryData(configQueryKey, saved)
       form.reset(configToFormValues(saved))
       await queryClient.invalidateQueries({
-        queryKey: enterpriseDingTalkQueryKey,
+        queryKey: configQueryKey,
       })
       toast.success(t('DingTalk configuration saved'))
     },
@@ -267,7 +310,7 @@ export function EnterpriseDingTalk() {
 
   const connectivityMutation = useMutation({
     mutationFn: async () => {
-      const result = await testDingTalkConnectivity()
+      const result = await testDingTalkConnectivity(tenantId)
       if (!result.success) {
         throw new Error(result.message || t('Request failed'))
       }
@@ -295,7 +338,6 @@ export function EnterpriseDingTalk() {
     Boolean(config.has_app_secret) &&
     Boolean((formValues.corp_id ?? '').trim()) &&
     Boolean((formValues.app_key ?? '').trim()) &&
-    Boolean((formValues.callback_url ?? '').trim()) &&
     !form.formState.isDirty
 
   return (
@@ -337,14 +379,14 @@ export function EnterpriseDingTalk() {
                 autoComplete='off'
                 onSubmit={form.handleSubmit(onSubmit)}
               >
-                <Card>
+                <Card role='region' aria-label={t('Enterprise App')}>
                   <CardHeader className='gap-2'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <div>
                         <CardTitle>{t('Enterprise App')}</CardTitle>
                         <CardDescription>
                           {t(
-                            'Configure the DingTalk app used for login and address book sync.'
+                            'Configure the DingTalk app used for login, address book sync, and enterprise notifications.'
                           )}
                         </CardDescription>
                       </div>
@@ -399,34 +441,63 @@ export function EnterpriseDingTalk() {
                       />
                     </div>
 
-                    <FormField
-                      control={form.control}
-                      name='app_secret'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('App Secret')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              autoComplete='new-password'
-                              type='password'
-                              placeholder={
-                                config.has_app_secret
-                                  ? t('Leave blank to keep the saved secret')
-                                  : t('Enter DingTalk app secret')
-                              }
-                              disabled={!canEdit}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Saved secrets are never returned by the API or stored in page state.'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
+                    <div
+                      role='group'
+                      aria-label={`${t('App Secret')} / ${t('RobotCode')}`}
+                      className='grid items-start gap-6 md:grid-cols-2'
+                    >
+                      <FormField
+                        control={form.control}
+                        name='app_secret'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('App Secret')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                autoComplete='new-password'
+                                type='password'
+                                placeholder={
+                                  config.has_app_secret
+                                    ? t('Leave blank to keep the saved secret')
+                                    : t('Enter DingTalk app secret')
+                                }
+                                disabled={!canEdit}
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Saved secrets are never returned by the API or stored in page state.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name='robot_code'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('RobotCode')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                autoComplete='off'
+                                disabled={!canEdit}
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Use the RobotCode of the robot enabled for this app in the DingTalk developer console.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
 
                     <FormField
                       control={form.control}
@@ -444,7 +515,7 @@ export function EnterpriseDingTalk() {
                           </FormControl>
                           <FormDescription>
                             {t(
-                              'Use the same callback URL in the DingTalk developer console.'
+                              'A callback URL is required for login and address book sync; enterprise notifications do not require it.'
                             )}
                           </FormDescription>
                           <FormMessage />
@@ -460,7 +531,8 @@ export function EnterpriseDingTalk() {
                           <FormLabel>{t('Sync Scope')}</FormLabel>
                           <FormControl>
                             <Textarea
-                              className='min-h-24'
+                              rows={3}
+                              className='field-sizing-fixed min-h-0'
                               placeholder={t(
                                 'One department ID or rule per line'
                               )}
@@ -477,17 +549,62 @@ export function EnterpriseDingTalk() {
                         </FormItem>
                       )}
                     />
+                    <FormField
+                      control={form.control}
+                      name='scheduled_full_sync_cron'
+                      render={({ field }) => (
+                        <FormItem
+                          role='group'
+                          aria-label={t('Scheduled full sync')}
+                        >
+                          <FormLabel>{t('Cron expression')}</FormLabel>
+                          <FormControl>
+                            <Input
+                              placeholder='0 0 * * *'
+                              disabled={!canEdit}
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t('Five fields: minute hour day month weekday.')}{' '}
+                            {t(
+                              'Scheduled sync runs in the Asia/Shanghai timezone.'
+                            )}
+                          </FormDescription>
+                          {config.scheduled_full_sync_enabled ? (
+                            <div className='text-muted-foreground text-sm'>
+                              {(config.scheduled_full_sync_next_run_at ?? 0) > 0
+                                ? `${t('Next run')}: ${new Date((config.scheduled_full_sync_next_run_at ?? 0) * 1000).toLocaleString(locale, { timeZone: 'Asia/Shanghai' })}`
+                                : t('No next run scheduled')}
+                              {config.scheduled_full_sync_last_status
+                                ? ` · ${t('Last status')}: ${t(syncStatusLabel(config.scheduled_full_sync_last_status))}`
+                                : ''}
+                            </div>
+                          ) : null}
+                          {config.scheduled_full_sync_last_error ? (
+                            <p className='text-destructive text-sm'>
+                              {t(
+                                syncFailureLabel(
+                                  config.scheduled_full_sync_last_error
+                                )
+                              )}
+                            </p>
+                          ) : null}
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
                   </CardContent>
                 </Card>
 
-                <Card>
+                <Card role='region' aria-label={t('Enablement')}>
                   <CardHeader>
                     <div className='flex flex-wrap items-start justify-between gap-3'>
                       <div>
                         <CardTitle>{t('Enablement')}</CardTitle>
                         <CardDescription>
                           {t(
-                            'Credentials and a valid callback URL are required before enabling either switch.'
+                            'Manage DingTalk login, address book sync, enterprise notifications, and scheduled sync.'
                           )}
                         </CardDescription>
                       </div>
@@ -524,7 +641,7 @@ export function EnterpriseDingTalk() {
                             )}
                       </p>
                     ) : null}
-                    <div className='grid gap-4 md:grid-cols-3'>
+                    <div className='grid gap-4 md:grid-cols-2 lg:grid-cols-3'>
                       <FormField
                         control={form.control}
                         name='login_enabled'
@@ -574,109 +691,41 @@ export function EnterpriseDingTalk() {
                           />
                         )}
                       />
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle>{t('Scheduled full sync')}</CardTitle>
-                    <CardDescription>
-                      {t(
-                        'Run a complete DingTalk address book sync on a cron schedule.'
-                      )}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className='grid gap-4'>
-                    <FormField
-                      control={form.control}
-                      name='scheduled_full_sync_enabled'
-                      render={({ field }) => (
-                        <ToggleField
-                          label={t('Enable scheduled full sync')}
-                          description={t(
-                            'The schedule requires address book sync to be enabled.'
-                          )}
-                          checked={field.value}
-                          disabled={!canEdit || !formValues.sync_enabled}
-                          onCheckedChange={field.onChange}
-                        />
-                      )}
-                    />
-                    <div className='grid gap-4 md:grid-cols-2'>
                       <FormField
                         control={form.control}
-                        name='scheduled_full_sync_cron'
+                        name='notification_enabled'
                         render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Cron expression')}</FormLabel>
-                            <FormControl>
-                              <Input
-                                placeholder='0 0 * * *'
-                                disabled={!canEdit}
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormDescription>
-                              {t('Five fields: minute hour day month weekday.')}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
+                          <ToggleField
+                            label={t('Enable enterprise notifications')}
+                            description={t(
+                              'Notifications work independently of DingTalk login and address book sync.'
+                            )}
+                            checked={field.value}
+                            disabled={!canEdit}
+                            onCheckedChange={field.onChange}
+                          />
                         )}
                       />
                       <FormField
                         control={form.control}
-                        name='scheduled_full_sync_timezone'
+                        name='scheduled_full_sync_enabled'
                         render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Timezone')}</FormLabel>
-                            <FormControl>
-                              <Input
-                                placeholder='Asia/Shanghai'
-                                disabled={!canEdit}
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormDescription>
-                              {t(
-                                'Use an IANA timezone such as Asia/Shanghai or UTC.'
-                              )}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
+                          <ToggleField
+                            label={t('Enable scheduled full sync')}
+                            description={t(
+                              'The schedule requires address book sync to be enabled.'
+                            )}
+                            checked={field.value}
+                            disabled={!canEdit || !formValues.sync_enabled}
+                            onCheckedChange={field.onChange}
+                          />
                         )}
                       />
                     </div>
-                    {config.scheduled_full_sync_enabled ? (
-                      <div className='text-muted-foreground text-sm'>
-                        {(config.scheduled_full_sync_next_run_at ?? 0) > 0
-                          ? `${t('Next run')}: ${new Date((config.scheduled_full_sync_next_run_at ?? 0) * 1000).toLocaleString(locale)}`
-                          : t('No next run scheduled')}
-                        {config.scheduled_full_sync_last_status
-                          ? ` · ${t('Last status')}: ${t(syncStatusLabel(config.scheduled_full_sync_last_status))}`
-                          : ''}
-                      </div>
-                    ) : null}
-                    {config.scheduled_full_sync_last_error ? (
-                      <p className='text-destructive text-sm'>
-                        {t(
-                          syncFailureLabel(
-                            config.scheduled_full_sync_last_error
-                          )
-                        )}
-                      </p>
-                    ) : null}
                   </CardContent>
                 </Card>
 
-                <div className='flex flex-wrap items-center justify-between gap-3'>
-                  <Button
-                    variant='outline'
-                    render={<Link to='/enterprise-organization' />}
-                  >
-                    <Building2 className='size-4' />
-                    {t('Enterprise Organization')}
-                  </Button>
+                <div className='flex justify-end'>
                   <Button
                     type='submit'
                     disabled={!canEdit || mutation.isPending}
@@ -687,8 +736,10 @@ export function EnterpriseDingTalk() {
                 </div>
 
                 <EnterpriseDingTalkSyncPanel
+                  key={tenantId ?? 'default'}
                   canEdit={canEdit}
                   config={config}
+                  tenantId={tenantId}
                 />
               </form>
             </Form>
@@ -706,7 +757,7 @@ export function EnterpriseDingTalkConnectivityResult({
 }) {
   const { t } = useTranslation()
   const passed = result.code === 'auth_success'
-  const guidance = getConnectivityGuidance(t, result.code)
+  const guidance = getConnectivityGuidance(t, result.code, result.stage)
 
   return (
     <Alert
@@ -743,15 +794,21 @@ export function EnterpriseDingTalkConnectivityResult({
 
 function getConnectivityGuidance(
   t: (key: string) => string,
-  code: DingTalkConnectivityCode
+  code: DingTalkConnectivityCode,
+  stage: string
 ) {
   switch (code) {
     case 'auth_success':
       return {
         title: t('DingTalk app is reachable'),
-        description: t(
-          'Credentials and address book permission are ready for login and sync.'
-        ),
+        description:
+          stage === 'robot_access_token'
+            ? t(
+                'Application credentials are valid. Robot message permissions and recipient availability still need to be verified.'
+              )
+            : t(
+                'Credentials and address book permission are ready for login and sync.'
+              ),
       }
     case 'auth_invalid_credentials':
       return {

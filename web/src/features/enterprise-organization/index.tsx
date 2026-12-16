@@ -136,13 +136,11 @@ import {
   getDepartmentBudgets,
   getBudgetDelegations,
   getDepartmentMembers,
-  getGovernanceNotifications,
   getGovernanceTimeline,
   getQuotaAllocations,
   getQuotaRequestCapability,
   getQuotaRequests,
   getPublicBudgetPools,
-  governanceNotificationQueryKey,
   governanceTimelineQueryKey,
   getUserDepartments,
   invalidateGovernanceQueries,
@@ -157,7 +155,6 @@ import {
   resizePublicBudgetPool,
   resumeDepartmentBudget,
   resumePublicBudgetPool,
-  resendGovernanceNotification,
   restoreDepartmentMember,
   pauseDepartmentBudget,
   pausePublicBudgetPool,
@@ -3431,22 +3428,6 @@ export function DepartmentBudgetPanel({
     },
     enabled: mode === 'all',
   })
-  const governanceNotificationQuery = useQuery({
-    queryKey: governanceNotificationQueryKey(departmentId, normalizedTenantId),
-    queryFn: async () => {
-      const result = await getGovernanceNotifications({
-        tenant_id: formTenantId || undefined,
-        department_id: departmentId,
-        page: 1,
-        page_size: 20,
-      })
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return result.data?.items ?? []
-    },
-    enabled: mode === 'all',
-  })
 
   const descendantBudgetOptions = (
     descendantBudgetListQuery.data?.items ?? []
@@ -3898,27 +3879,6 @@ export function DepartmentBudgetPanel({
     },
   })
 
-  const governanceResendMutation = useMutation({
-    mutationFn: (deliveryId: number) =>
-      resendGovernanceNotification(deliveryId, formTenantId || undefined),
-    onSuccess: async (result) => {
-      if (!result.success) {
-        toast.error(renderApiMessage(result))
-        return
-      }
-      await queryClient.invalidateQueries({
-        queryKey: governanceNotificationQueryKey(
-          departmentId,
-          normalizedTenantId
-        ),
-      })
-      await queryClient.invalidateQueries({
-        queryKey: [...enterpriseOrganizationQueryKey, 'notification-records'],
-      })
-      toast.success(t('Governance notification resend queued'))
-    },
-  })
-
   useEffect(() => {
     if (form.getValues('department_id') !== departmentId) {
       form.setValue('department_id', departmentId)
@@ -4169,28 +4129,12 @@ export function DepartmentBudgetPanel({
         <OrganizationGovernance
           departmentId={departmentId}
           tenantId={normalizedTenantId}
-          resendPendingId={
-            governanceResendMutation.isPending
-              ? governanceResendMutation.variables
-              : null
-          }
-          onResend={(id) => governanceResendMutation.mutate(id)}
         />
       ) : null}
       {mode === 'all' ? (
         <GovernanceActivityCard
           timelineItems={governanceTimelineQuery.data ?? []}
-          notificationItems={governanceNotificationQuery.data ?? []}
-          loading={
-            governanceTimelineQuery.isLoading ||
-            governanceNotificationQuery.isLoading
-          }
-          resendPendingId={
-            governanceResendMutation.isPending
-              ? (governanceResendMutation.variables ?? null)
-              : null
-          }
-          onResend={(deliveryId) => governanceResendMutation.mutate(deliveryId)}
+          loading={governanceTimelineQuery.isLoading}
         />
       ) : null}
       {mode === 'allocations' || mode === 'all' ? (

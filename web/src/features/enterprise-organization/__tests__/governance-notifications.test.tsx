@@ -64,7 +64,8 @@ function notification(
     last_attempt_at: 0,
     sent_at: 0,
     final_failed_at: 0,
-    error_reason: 'governance notification channel is not configured',
+    error_reason:
+      'DingTalk application robot notifications are not configured.',
     dedupe_key: 'quota_request:1:owner:20',
     trigger_source: 'governance_action',
     trace_summary: '',
@@ -135,22 +136,23 @@ it('shows one collapsed summary for an action and reveals recipients using Enter
   expect(screen.queryByText('Owner #20')).not.toBeInTheDocument()
 })
 
-it('explains unconfigured notifications without attempts, raw errors or resend and links administrators to configuration', async () => {
+it('links unconfigured notifications to the matching tenant integration and allows a manual resend after configuration', async () => {
   const user = userEvent.setup()
   useAuthStore
     .getState()
-    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
-  renderSummary({ items: [notification()], onResend: vi.fn() })
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const onResend = vi.fn()
+  renderSummary({ items: [notification({ tenant_id: 7 })], onResend })
 
   expect(
     screen.getByText('DingTalk notifications are not configured; not sent')
   ).toBeVisible()
   expect(
     screen.getByRole('link', { name: 'Configure DingTalk notifications' })
-  ).toHaveAttribute('href', '/enterprise-alerts?tab=rules')
+  ).toHaveAttribute('href', '/enterprise-dingtalk?tenant_id=7')
   expect(
     screen.queryByText(
-      'Configuration applies to future notifications. These records will not be sent automatically.'
+      'After configuring enterprise notifications, you can resend these records manually.'
     )
   ).not.toBeInTheDocument()
   await user.click(
@@ -162,44 +164,70 @@ it('explains unconfigured notifications without attempts, raw errors or resend a
   ).toBeVisible()
   expect(
     screen.getByText(
-      'Configuration applies to future notifications. These records will not be sent automatically.'
+      'After configuring enterprise notifications, you can resend these records manually.'
     )
   ).toBeVisible()
   expect(screen.queryByText(/0\/4/)).not.toBeInTheDocument()
   expect(
-    screen.queryByText('governance notification channel is not configured')
-  ).not.toBeInTheDocument()
+    screen.getByText(
+      'DingTalk application robot notifications are not configured.'
+    )
+  ).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Diagnostic details' })
   ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Resend' })
-  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Resend' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Resend' }))
+  expect(onResend).toHaveBeenCalledExactlyOnceWith(1)
   expect(
     screen.getByRole('link', { name: 'Configure DingTalk notifications' })
-  ).toHaveAttribute('href', '/enterprise-alerts?tab=rules')
+  ).toHaveAttribute('href', '/enterprise-dingtalk?tenant_id=7')
 })
 
-it('hides configuration links from a department user without administrator access', async () => {
-  const user = userEvent.setup()
-  useAuthStore.getState().auth.setUser({
-    id: 20,
-    username: 'owner',
-    role: ROLE.USER,
-    permissions: { enterprise_organization: true },
-  })
-  renderSummary({ items: [notification()] })
+it.each([ROLE.USER, ROLE.ADMIN])(
+  'hides configuration links from role %s without root access',
+  async (role) => {
+    const user = userEvent.setup()
+    useAuthStore.getState().auth.setUser({
+      id: 20,
+      username: 'owner',
+      role,
+      permissions: { enterprise_organization: true },
+    })
+    renderSummary({ items: [notification()] })
 
+    await user.click(
+      screen.getByRole('button', { name: /Quota request submitted/ })
+    )
+
+    expect(
+      screen.getByText('DingTalk notifications are not configured; not sent')
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('link', { name: 'Configure DingTalk notifications' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it('shows why an unconfigured recipient cannot receive a notification', async () => {
+  const user = userEvent.setup()
+  renderSummary({
+    items: [
+      notification({
+        error_reason:
+          'DingTalk notification recipient has no active identity in this enterprise.',
+      }),
+    ],
+  })
   await user.click(
     screen.getByRole('button', { name: /Quota request submitted/ })
   )
 
   expect(
-    screen.getByText('DingTalk notifications are not configured; not sent')
+    screen.getByText(
+      'DingTalk notification recipient has no active identity in this enterprise.'
+    )
   ).toBeVisible()
-  expect(
-    screen.queryByRole('link', { name: 'Configure DingTalk notifications' })
-  ).not.toBeInTheDocument()
 })
 
 it('keeps different actions separate and counts mixed statuses within each action', async () => {

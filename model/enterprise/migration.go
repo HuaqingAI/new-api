@@ -87,6 +87,16 @@ func Migrate(db *gorm.DB) error {
 	if err != nil {
 		return err
 	}
+	if dingTalkColumns.configTableExists {
+		for _, column := range []string{"notification_enabled", "robot_code"} {
+			if db.Migrator().HasColumn(&DingTalkConfig{}, column) {
+				continue
+			}
+			if err := db.Migrator().AddColumn(&DingTalkConfig{}, column); err != nil {
+				return err
+			}
+		}
+	}
 	if err := ensureDingTalkScheduleColumns(db); err != nil {
 		return err
 	}

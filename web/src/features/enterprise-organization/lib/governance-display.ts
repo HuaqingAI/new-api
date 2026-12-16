@@ -16,6 +16,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export function governanceSourceTypeLabel(
+  sourceType: string,
+  t: (key: string) => string
+): string {
+  switch (sourceType) {
+    case 'admin_action':
+      return t('Administrative actions')
+    case 'quota_request':
+      return t('Quota requests')
+    case 'quota_allocation':
+      return t('Member wallet allocations')
+    case 'budget_delegation':
+      return t('Department budget delegations')
+    default:
+      return t('Unknown')
+  }
+}
+
 export function governanceActionLabel(
   actionType: string,
   t: (key: string) => string
@@ -76,10 +94,19 @@ export function governanceActionLabel(
     'enterprise.organization.quota_request.submit': 'Quota request submitted',
     'enterprise.organization.quota_request.approve': 'Quota request approved',
     'enterprise.organization.quota_request.reject': 'Quota request rejected',
+    'enterprise.organization.quota_request.cancel': 'Quota request cancelled',
+    'enterprise.organization.quota_request.expire': 'Quota request expired',
     'enterprise.organization.quota_allocation.create': 'Allocation created',
     'enterprise.organization.quota_allocation.reclaim': 'Allocation reclaimed',
     'enterprise.organization.quota_allocation.cancel': 'Allocation cancelled',
     'enterprise.organization.quota_allocation.revoke': 'Allocation revoked',
+    'enterprise.organization.quota_allocation.balance_expiry_task':
+      'Allocation expired',
+    'enterprise.organization.quota_allocation.wallet_state_sync_task':
+      'Allocation revoked',
+    'enterprise.organization.quota_allocation.supersede': 'Allocation adjusted',
+    'enterprise.organization.quota_allocation.supersede.create':
+      'Allocation created',
     'enterprise.alert.rule.save': 'Alert rule saved',
     'enterprise.alert.rule.delete': 'Alert rule deleted',
     'enterprise.alert.delivery.resend': 'Alert delivery resent',

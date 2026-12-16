@@ -2,13 +2,17 @@ package enterprise_test
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,6 +95,67 @@ func TestDingTalkConnectivityMapsCallbackMisconfigured(t *testing.T) {
 	require.Equal(t, dtoenterprise.DingTalkConnectivityCallbackMisconfigured, result.Code)
 	require.Equal(t, "callback", result.Stage)
 	require.Equal(t, "callback_url_invalid", result.Summary)
+}
+
+func TestDingTalkConnectivityNotificationOnlyUsesApplicationToken(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		status       int
+		response     string
+		loginEnabled bool
+		wantCode     string
+		wantStage    string
+	}{
+		{name: "notification only", status: http.StatusOK, response: `{"accessToken":"token-secret","expireIn":3600}`, wantCode: dtoenterprise.DingTalkConnectivityAuthSuccess, wantStage: "robot_access_token"},
+		{name: "invalid credentials", status: http.StatusUnauthorized, response: `{"code":"InvalidAuthentication","message":"plain-secret rejected"}`, wantCode: dtoenterprise.DingTalkConnectivityAuthInvalidCredentials, wantStage: "robot_access_token"},
+		{name: "expired token", status: http.StatusOK, response: `{"accessToken":"token-secret","expireIn":0}`, wantCode: dtoenterprise.DingTalkConnectivityAuthInvalidCredentials, wantStage: "robot_access_token"},
+		{name: "login still requires callback", loginEnabled: true, wantCode: dtoenterprise.DingTalkConnectivityCallbackMisconfigured, wantStage: "callback"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			type requestCapture struct {
+				method, path, query string
+				body                []byte
+				err                 error
+			}
+			requests := make(chan requestCapture, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				body, err := io.ReadAll(req.Body)
+				requests <- requestCapture{method: req.Method, path: req.URL.Path, query: req.URL.RawQuery, body: body, err: err}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.response)
+			}))
+			t.Cleanup(server.Close)
+			_, db := newDingTalkConfigTestService(t)
+			require.NoError(t, db.Create(&entmodel.DingTalkConfig{
+				CorpId: "corp-id", AppKey: "app-key", AppSecret: "plain-secret", RobotCode: "ding-robot",
+				NotificationEnabled: true, LoginEnabled: test.loginEnabled,
+			}).Error)
+			client := entservice.NewDingTalkClient(entservice.WithDingTalkAPIBaseURL(server.URL), entservice.WithDingTalkHTTPClient(server.Client()))
+			result, err := entservice.NewDingTalkConnectivityService(db, client).Test(context.Background(), 0)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantCode, result.Code)
+			assert.Equal(t, test.wantStage, result.Stage)
+			assert.NotContains(t, result.Summary, "plain-secret")
+			assert.NotContains(t, result.Summary, "token-secret")
+			if test.loginEnabled {
+				assert.Empty(t, requests)
+				return
+			}
+			require.Len(t, requests, 1)
+			captured := <-requests
+			require.NoError(t, captured.err)
+			assert.Equal(t, http.MethodPost, captured.method)
+			assert.Equal(t, "/v1.0/oauth2/accessToken", captured.path)
+			assert.Empty(t, captured.query)
+			var credentials map[string]string
+			require.NoError(t, common.Unmarshal(captured.body, &credentials))
+			assert.Equal(t, map[string]string{"appKey": "app-key", "appSecret": "plain-secret"}, credentials)
+			if test.wantCode == dtoenterprise.DingTalkConnectivityAuthSuccess {
+				assert.Equal(t, "application_token_ok", result.Summary)
+			}
+		})
+	}
 }
 
 func newDingTalkConnectivityTestService(t *testing.T, transport http.RoundTripper) *entservice.DingTalkConnectivityService {

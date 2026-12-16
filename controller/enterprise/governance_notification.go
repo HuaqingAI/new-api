@@ -156,5 +156,6 @@ func mapGovernanceNotificationTrace(trace *entmodel.GovernanceNotificationTraceP
 		RecipientUserId:    trace.RecipientUserId,
 		RecipientKind:      trace.RecipientKind,
 		NotificationTarget: trace.NotificationTarget,
+		ProcessQueryKey:    trace.ProcessQueryKey,
 	}
 }

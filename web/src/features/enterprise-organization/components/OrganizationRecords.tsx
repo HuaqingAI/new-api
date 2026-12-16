@@ -52,10 +52,10 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   decideQuotaRequest,
   enterpriseOrganizationQueryKey,
-  getGovernanceNotifications,
   getGovernanceTimeline,
   getQuotaRequests,
 } from '../api'
+import { governanceSourceTypeLabel } from '../lib/governance-display'
 import type { QuotaRequestItem } from '../types'
 import {
   GovernanceActivityCard,
@@ -66,8 +66,6 @@ type OrganizationScope = { departmentId?: number; tenantId: number }
 
 type GovernanceProps = OrganizationScope & {
   mode?: 'governance' | 'allocations'
-  onResend?: (deliveryId: number) => void
-  resendPendingId?: number | null
 }
 
 type DecisionDraft = {
@@ -309,25 +307,18 @@ function OrganizationGovernanceList(props: GovernanceProps) {
   const { t } = useTranslation()
   const viewerId = useAuthStore((state) => state.auth.user?.id ?? 0)
   const allocations = props.mode === 'allocations'
-  const [view, setView] = useState(
-    allocations ? 'quota_allocation' : 'timeline'
+  const [view, setView] = useState<'quota_allocation' | 'budget_delegation'>(
+    'quota_allocation'
   )
   const [source, setSource] = useState('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  const notifications = view === 'notifications'
-  const notificationSources = new Set([
-    'all',
-    'quota_request',
-    'quota_allocation',
-  ])
   const sourceOptions = [
     { value: 'all', label: t('All record types') },
-    { value: 'admin_action', label: t('Administrative actions') },
-    { value: 'quota_request', label: t('Quota requests') },
-    { value: 'quota_allocation', label: t('Member wallet allocations') },
-    { value: 'budget_delegation', label: t('Department budget delegations') },
-  ].filter((option) => !notifications || notificationSources.has(option.value))
+    ...['quota_request', 'quota_allocation', 'budget_delegation'].map(
+      (value) => ({ value, label: governanceSourceTypeLabel(value, t) })
+    ),
+  ]
   const sourceType = allocations ? view : source
   const params = {
     tenant_id: props.tenantId,
@@ -345,68 +336,55 @@ function OrganizationGovernanceList(props: GovernanceProps) {
     ],
     queryFn: async () =>
       requireServerSuccess(await getGovernanceTimeline(params)).data,
-    enabled: !notifications,
     meta: { errorToast: false },
   })
-  const deliveries = useQuery({
-    queryKey: [
-      ...enterpriseOrganizationQueryKey,
-      'notification-records',
-      viewerId,
-      params,
-    ],
-    queryFn: async () =>
-      requireServerSuccess(await getGovernanceNotifications(params)).data,
-    enabled: notifications,
-    meta: { errorToast: false },
-  })
-  const activeQuery = notifications ? deliveries : timeline
   const scopeDescription = allocations
     ? t(
         'Review wallet allocations and department budget delegations within your existing access scope.'
       )
     : t(
-        'Review governance actions and notification delivery separately within your existing access scope.'
+        'Review governance actions and notification delivery within your existing access scope.'
       )
+  const records = timeline.isError ? (
+    <ErrorState
+      description={getServerErrorMessage(timeline.error)}
+      onRetry={() => void timeline.refetch()}
+    />
+  ) : (
+    <GovernanceActivityCard
+      timelineItems={timeline.data?.items ?? []}
+      loading={timeline.isLoading}
+      scopeDescription={scopeDescription}
+      showTime
+    />
+  )
 
   return (
     <div className='space-y-3'>
-      <Tabs
-        value={view}
-        onValueChange={(value) => {
-          if (value === 'notifications' && !notificationSources.has(source)) {
-            setSource('all')
-          }
-          setView(String(value))
-          setPage(1)
-        }}
-      >
-        <TabsList
-          aria-label={
-            allocations ? t('Allocation records') : t('Governance records')
-          }
+      {allocations ? (
+        <Tabs
+          value={view}
+          onValueChange={(value) => {
+            setView(
+              value === 'budget_delegation'
+                ? 'budget_delegation'
+                : 'quota_allocation'
+            )
+            setPage(1)
+          }}
         >
-          {allocations ? (
-            <>
-              <TabsTrigger value='quota_allocation'>
-                {t('Member wallet allocations')}
-              </TabsTrigger>
-              <TabsTrigger value='budget_delegation'>
-                {t('Department budget delegations')}
-              </TabsTrigger>
-            </>
-          ) : (
-            <>
-              <TabsTrigger value='timeline'>
-                {t('Governance timeline')}
-              </TabsTrigger>
-              <TabsTrigger value='notifications'>
-                {t('Notification delivery')}
-              </TabsTrigger>
-            </>
-          )}
-        </TabsList>
-        {!allocations ? (
+          <TabsList aria-label={t('Allocation records')}>
+            <TabsTrigger value='quota_allocation'>
+              {t('Member wallet allocations')}
+            </TabsTrigger>
+            <TabsTrigger value='budget_delegation'>
+              {t('Department budget delegations')}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value={view}>{records}</TabsContent>
+        </Tabs>
+      ) : (
+        <>
           <Select
             items={sourceOptions}
             value={source}
@@ -426,32 +404,13 @@ function OrganizationGovernanceList(props: GovernanceProps) {
               ))}
             </SelectContent>
           </Select>
-        ) : null}
-        <TabsContent value={view}>
-          {activeQuery.isError ? (
-            <ErrorState
-              description={getServerErrorMessage(activeQuery.error)}
-              onRetry={() => void activeQuery.refetch()}
-            />
-          ) : (
-            <GovernanceActivityCard
-              timelineItems={notifications ? [] : (timeline.data?.items ?? [])}
-              notificationItems={
-                notifications ? (deliveries.data?.items ?? []) : []
-              }
-              loading={activeQuery.isLoading}
-              scopeDescription={scopeDescription}
-              showTime
-              onResend={props.onResend}
-              resendPendingId={props.resendPendingId}
-            />
-          )}
-        </TabsContent>
-      </Tabs>
-      {!activeQuery.isError ? (
+          {records}
+        </>
+      )}
+      {!timeline.isError ? (
         <OrganizationRecordPagination
-          items={activeQuery.data?.items ?? []}
-          total={activeQuery.data?.total ?? 0}
+          items={timeline.data?.items ?? []}
+          total={timeline.data?.total ?? 0}
           page={page}
           pageSize={pageSize}
           onPageChange={setPage}

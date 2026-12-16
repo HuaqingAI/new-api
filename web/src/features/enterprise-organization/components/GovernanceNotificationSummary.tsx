@@ -27,9 +27,10 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { useIsAdmin } from '@/hooks/use-admin'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { governanceActionLabel } from '../lib/governance-display'
 import type { GovernanceNotificationItem } from '../types'
@@ -45,7 +46,9 @@ export function GovernanceNotificationSummary(
 ) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const canConfigure = useIsAdmin()
+  const canConfigure = useAuthStore(
+    (state) => (state.auth.user?.role ?? ROLE.GUEST) >= ROLE.SUPER_ADMIN
+  )
   const groups = new Map<
     string,
     { traceId: string; actionType: string; items: GovernanceNotificationItem[] }
@@ -128,8 +131,12 @@ export function GovernanceNotificationSummary(
                     size='sm'
                     variant='outline'
                     role='link'
+                    nativeButton={false}
                     render={
-                      <Link to='/enterprise-alerts' search={{ tab: 'rules' }} />
+                      <Link
+                        to='/enterprise-dingtalk'
+                        search={{ tenant_id: group.items[0].tenant_id }}
+                      />
                     }
                   >
                     {t('Configure DingTalk notifications')}
@@ -141,7 +148,7 @@ export function GovernanceNotificationSummary(
               {statusCounts.has('unconfigured') ? (
                 <p className='text-muted-foreground text-xs'>
                   {t(
-                    'Configuration applies to future notifications. These records will not be sent automatically.'
+                    'After configuring enterprise notifications, you can resend these records manually.'
                   )}
                 </p>
               ) : null}
@@ -193,7 +200,8 @@ function GovernanceNotificationDelivery(props: {
           variant={display.variant}
           copyable={false}
         />
-        {props.item.status === 'final_failed' ? (
+        {props.item.status === 'final_failed' ||
+        props.item.status === 'unconfigured' ? (
           <Button
             type='button'
             size='sm'
@@ -208,6 +216,11 @@ function GovernanceNotificationDelivery(props: {
           </Button>
         ) : null}
       </div>
+      {props.item.status === 'unconfigured' && props.item.error_reason ? (
+        <p className='text-muted-foreground mt-2 text-xs break-words'>
+          {t(props.item.error_reason)}
+        </p>
+      ) : null}
       {failed ? (
         <Collapsible className='mt-2'>
           <CollapsibleTrigger
@@ -224,7 +237,7 @@ function GovernanceNotificationDelivery(props: {
             </p>
             {props.item.error_reason ? (
               <p className='text-destructive break-words'>
-                {props.item.error_reason}
+                {t(props.item.error_reason)}
               </p>
             ) : null}
           </CollapsibleContent>

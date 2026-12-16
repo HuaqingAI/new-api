@@ -61,10 +61,19 @@ export const enterpriseDingTalkSyncConflictsQueryKey = [
   'conflicts',
 ] as const
 
-export async function getDingTalkConfig(): Promise<
-  ApiResponse<DingTalkConfig>
-> {
-  const res = await api.get('/api/enterprise/dingtalk/config')
+export function dingTalkTenantQueryKey(
+  queryKey: readonly string[],
+  tenantId?: number
+): readonly (string | number)[] {
+  return tenantId === undefined ? queryKey : [...queryKey, tenantId]
+}
+
+export async function getDingTalkConfig(
+  tenantId?: number
+): Promise<ApiResponse<DingTalkConfig>> {
+  const res = await api.get('/api/enterprise/dingtalk/config', {
+    params: { tenant_id: tenantId },
+  })
   return res.data
 }
 
@@ -75,35 +84,51 @@ export async function saveDingTalkConfig(
   return res.data
 }
 
-export async function testDingTalkConnectivity(): Promise<
-  ApiResponse<DingTalkConnectivityResult>
-> {
-  const res = await api.post('/api/enterprise/dingtalk/connectivity-test')
+export async function testDingTalkConnectivity(
+  tenantId?: number
+): Promise<ApiResponse<DingTalkConnectivityResult>> {
+  const res = await api.post(
+    '/api/enterprise/dingtalk/connectivity-test',
+    null,
+    {
+      params: { tenant_id: tenantId },
+    }
+  )
   return res.data
 }
 
 export async function startDingTalkFullSync(
-  inline = false
+  inline = false,
+  tenantId?: number
 ): Promise<ApiResponse<DingTalkSyncTask>> {
-  const res = await api.post('/api/enterprise/dingtalk/sync/full', { inline })
+  const res = await api.post('/api/enterprise/dingtalk/sync/full', {
+    inline,
+    ...(tenantId === undefined ? {} : { tenant_id: tenantId }),
+  })
   return res.data
 }
 
 export async function getDingTalkSyncTask(
-  taskId: number
+  taskId: number,
+  tenantId?: number
 ): Promise<ApiResponse<DingTalkSyncTask>> {
-  const res = await api.get(`/api/enterprise/dingtalk/sync/tasks/${taskId}`)
+  const res = await api.get(`/api/enterprise/dingtalk/sync/tasks/${taskId}`, {
+    params: { tenant_id: tenantId },
+  })
   return res.data
 }
 
-export async function getLatestDingTalkSyncTask(): Promise<
-  ApiResponse<DingTalkSyncTask | null>
-> {
-  const res = await api.get('/api/enterprise/dingtalk/sync/tasks/latest')
+export async function getLatestDingTalkSyncTask(
+  tenantId?: number
+): Promise<ApiResponse<DingTalkSyncTask | null>> {
+  const res = await api.get('/api/enterprise/dingtalk/sync/tasks/latest', {
+    params: { tenant_id: tenantId },
+  })
   return res.data
 }
 
 export async function listDingTalkSyncLogs(params?: {
+  tenant_id?: number
   task_id?: number
   status?: string
   object_type?: string
@@ -115,6 +140,7 @@ export async function listDingTalkSyncLogs(params?: {
 }
 
 export async function listDingTalkSyncConflicts(params?: {
+  tenant_id?: number
   status?: string
   page?: number
   page_size?: number
@@ -127,11 +153,15 @@ export async function listDingTalkSyncConflicts(params?: {
 
 export async function bindDingTalkSyncConflictCandidate(
   conflictId: number,
-  candidateUserId: number
+  candidateUserId: number,
+  tenantId?: number
 ): Promise<ApiResponse<unknown>> {
   const res = await api.post(
     `/api/enterprise/dingtalk/sync/conflicts/${conflictId}/bind-candidate`,
-    { candidate_user_id: candidateUserId }
+    {
+      candidate_user_id: candidateUserId,
+      ...(tenantId === undefined ? {} : { tenant_id: tenantId }),
+    }
   )
   return res.data
 }

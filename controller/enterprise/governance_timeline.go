@@ -52,6 +52,13 @@ func ListGovernanceTimeline(c *gin.Context) {
 }
 
 func mapGovernanceTimelineItem(item entservice.GovernanceTimelineItem) dtoenterprise.GovernanceTimelineItem {
+	var notificationDelivery *dtoenterprise.GovernanceNotificationDeliverySummary
+	if item.NotificationDelivery != nil {
+		notificationDelivery = &dtoenterprise.GovernanceNotificationDeliverySummary{
+			Total: item.NotificationDelivery.Total,
+			Sent:  item.NotificationDelivery.Sent,
+		}
+	}
 	return dtoenterprise.GovernanceTimelineItem{
 		TraceId:          item.TraceId,
 		SourceType:       item.SourceType,
@@ -72,14 +79,16 @@ func mapGovernanceTimelineItem(item entservice.GovernanceTimelineItem) dtoenterp
 			ObjectId:       item.Target.ObjectId,
 			ObjectName:     item.Target.ObjectName,
 		},
-		QuotaDelta:    item.QuotaDelta,
-		BeforeQuota:   item.BeforeQuota,
-		AfterQuota:    item.AfterQuota,
-		Status:        item.Status,
-		OccurredAt:    item.OccurredAt,
-		DetailRoute:   item.DetailRoute,
-		DetailAPIPath: item.DetailAPIPath,
-		Summary:       item.Summary,
+		QuotaDelta:           item.QuotaDelta,
+		RequestedQuota:       item.RequestedQuota,
+		BeforeQuota:          item.BeforeQuota,
+		AfterQuota:           item.AfterQuota,
+		Status:               item.Status,
+		OccurredAt:           item.OccurredAt,
+		DetailRoute:          item.DetailRoute,
+		DetailAPIPath:        item.DetailAPIPath,
+		Summary:              item.Summary,
+		NotificationDelivery: notificationDelivery,
 	}
 }
 

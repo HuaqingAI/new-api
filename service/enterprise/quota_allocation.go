@@ -138,6 +138,9 @@ func (s *QuotaAllocationService) Create(input CreateQuotaAllocationInput) (Quota
 			return nil
 		})
 	})
+	if err == nil {
+		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(result, input.ActorId, GovernanceActionAllocationCreated)
+	}
 	return result, err
 }
 
@@ -236,7 +239,9 @@ func (s *QuotaAllocationService) Revoke(input RevokeQuotaAllocationInput) (Quota
 	}
 	item, err := s.governProcessedAllocation(quotaAllocationGovernModeRevoke, input.TenantId, input.DepartmentId, input.AllocationId, input.ActorId, input.RevokeReason, input.TriggeredBy, input.TriggeredTime)
 	if err == nil && input.TriggeredBy == QuotaAllocationProcessTriggerManual {
-		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(item, input.ActorId, GovernanceActionAllocationRevoke)
+		notification := item
+		notification.RevokeReason = strings.TrimSpace(input.RevokeReason)
+		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(notification, input.ActorId, GovernanceActionAllocationRevoke)
 	}
 	return item, err
 }
@@ -250,7 +255,9 @@ func (s *QuotaAllocationService) Cancel(input CancelQuotaAllocationInput) (Quota
 	}
 	item, err := s.governProcessedAllocation(quotaAllocationGovernModeCancel, input.TenantId, input.DepartmentId, input.AllocationId, input.ActorId, input.Reason, entmodel.QuotaAllocationProcessedManual, input.ProcessedTime)
 	if err == nil {
-		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(item, input.ActorId, GovernanceActionAllocationCancel)
+		notification := item
+		notification.RevokeReason = strings.TrimSpace(input.Reason)
+		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(notification, input.ActorId, GovernanceActionAllocationCancel)
 	}
 	return item, err
 }
@@ -264,7 +271,9 @@ func (s *QuotaAllocationService) Reclaim(input ReclaimQuotaAllocationInput) (Quo
 	}
 	item, err := s.governProcessedAllocation(quotaAllocationGovernModeReclaim, input.TenantId, input.DepartmentId, input.AllocationId, input.ActorId, input.Reason, entmodel.QuotaAllocationProcessedReclaim, input.ProcessedTime)
 	if err == nil {
-		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(item, input.ActorId, GovernanceActionAllocationReclaim)
+		notification := item
+		notification.RevokeReason = strings.TrimSpace(input.Reason)
+		NewGovernanceNotificationService(s.db).EnqueueAllocationGovernance(notification, input.ActorId, GovernanceActionAllocationReclaim)
 	}
 	return item, err
 }
@@ -291,7 +300,8 @@ func (s *QuotaAllocationService) Supersede(input SupersedeQuotaAllocationInput) 
 				result = mapQuotaAllocationItem(allocation)
 				return nil
 			}
-			if _, err := s.applyAllocationRevokeBudgetUpdate(tx, &budget, allocation, wallet); err != nil {
+			reclaimedQuota, err := s.applyAllocationRevokeBudgetUpdate(tx, &budget, allocation, wallet)
+			if err != nil {
 				return err
 			}
 			if err := tx.Model(&model.UserSubscription{}).
@@ -375,6 +385,7 @@ func (s *QuotaAllocationService) Supersede(input SupersedeQuotaAllocationInput) 
 				return err
 			}
 			supersededItem = mapQuotaAllocationItem(allocation)
+			supersededItem.ReclaimedQuota = reclaimedQuota
 			result = mapQuotaAllocationItem(nextAllocation)
 			return nil
 		})

@@ -55,6 +55,118 @@ type DingTalkOAuthToken struct {
 	UnionId               string
 }
 
+type DingTalkRobotAccessToken struct {
+	AccessToken string
+	ExpiresIn   int64
+}
+
+// GetRobotAccessToken keeps application credentials out of URLs used by the
+// notification flow. OAuth login and directory clients retain their own APIs.
+func (c *DingTalkClient) GetRobotAccessToken(ctx context.Context, appKey string, appSecret string) (DingTalkRobotAccessToken, error) {
+	body, err := common.Marshal(map[string]string{"appKey": appKey, "appSecret": appSecret})
+	if err != nil {
+		return DingTalkRobotAccessToken{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBaseURL+"/v1.0/oauth2/accessToken", bytes.NewReader(body))
+	if err != nil {
+		return DingTalkRobotAccessToken{}, &DingTalkAPIError{Stage: "robot_access_token", Summary: "DingTalk application token request is invalid."}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.doRobotRequest(req)
+	if err != nil {
+		return DingTalkRobotAccessToken{}, &DingTalkAPIError{Stage: "robot_access_token", Summary: "DingTalk application token request failed.", Network: true}
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		AccessToken string `json:"accessToken"`
+		ExpireIn    int64  `json:"expireIn"`
+		Code        string `json:"code"`
+		ErrCode     int    `json:"errcode"`
+	}
+	if err := common.DecodeJson(resp.Body, &payload); err != nil {
+		return DingTalkRobotAccessToken{}, &DingTalkAPIError{Stage: "robot_access_token", HTTPStatus: resp.StatusCode, Summary: "DingTalk application token response is invalid."}
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || payload.Code != "" || payload.ErrCode != 0 || strings.TrimSpace(payload.AccessToken) == "" || payload.ExpireIn <= 0 {
+		return DingTalkRobotAccessToken{}, &DingTalkAPIError{Stage: "robot_access_token", HTTPStatus: resp.StatusCode, Summary: "DingTalk application token request was rejected."}
+	}
+	return DingTalkRobotAccessToken{AccessToken: strings.TrimSpace(payload.AccessToken), ExpiresIn: payload.ExpireIn}, nil
+}
+
+// SendRobotDirectMessage addresses exactly one staff ID in the application's
+// enterprise. A 2xx response alone does not prove that DingTalk accepted it.
+func (c *DingTalkClient) SendRobotDirectMessage(ctx context.Context, accessToken string, robotCode string, userId string, content string) (string, error) {
+	if strings.TrimSpace(accessToken) == "" || strings.TrimSpace(robotCode) == "" || strings.TrimSpace(userId) == "" {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", Summary: "DingTalk robot message parameters are invalid."}
+	}
+	msgParam, err := common.Marshal(map[string]string{"content": content})
+	if err != nil {
+		return "", err
+	}
+	body, err := common.Marshal(map[string]any{
+		"robotCode": robotCode,
+		"userIds":   []string{userId},
+		"msgKey":    "sampleText",
+		"msgParam":  string(msgParam),
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBaseURL+"/v1.0/robot/oToMessages/batchSend", bytes.NewReader(body))
+	if err != nil {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", Summary: "DingTalk robot message request is invalid."}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-acs-dingtalk-access-token", accessToken)
+	resp, err := c.doRobotRequest(req)
+	if err != nil {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", Summary: "DingTalk robot message request failed.", Network: true}
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		ProcessQueryKey           string   `json:"processQueryKey"`
+		FilteredStaffIdList       []string `json:"filteredStaffIdList"`
+		FlowControlledStaffIdList []string `json:"flowControlledStaffIdList"`
+		InvalidStaffIdList        []string `json:"invalidStaffIdList"`
+		Code                      string   `json:"code"`
+		ErrCode                   int      `json:"errcode"`
+	}
+	if err := common.DecodeJson(resp.Body, &payload); err != nil {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot message response is invalid."}
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot message permission was denied."}
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || payload.Code != "" || payload.ErrCode != 0 {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot message request was rejected."}
+	}
+	if len(payload.InvalidStaffIdList) > 0 {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot recipient is invalid."}
+	}
+	if len(payload.FilteredStaffIdList) > 0 {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot recipient was filtered."}
+	}
+	if len(payload.FlowControlledStaffIdList) > 0 {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot message rate limit was reached."}
+	}
+	if strings.TrimSpace(payload.ProcessQueryKey) == "" {
+		return "", &DingTalkAPIError{Stage: "robot_direct_message", HTTPStatus: resp.StatusCode, Summary: "DingTalk robot response did not confirm acceptance."}
+	}
+	return payload.ProcessQueryKey, nil
+}
+
+func (c *DingTalkClient) doRobotRequest(req *http.Request) (*http.Response, error) {
+	if client, ok := c.httpClient.(*http.Client); ok {
+		// Never forward a token header or replay an application secret body to
+		// a redirect target. Clone so OAuth clients retain their existing policy.
+		notificationClient := *client
+		notificationClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		return notificationClient.Do(req)
+	}
+	return c.httpClient.Do(req)
+}
+
 type DingTalkOAuthUserInfo struct {
 	UnionId string
 	OpenId  string

@@ -36,6 +36,8 @@ func SaveDingTalkConfig(c *gin.Context) {
 		CorpId:                    req.CorpId,
 		AppKey:                    req.AppKey,
 		AppSecret:                 req.AppSecret,
+		RobotCode:                 req.RobotCode,
+		NotificationEnabled:       req.NotificationEnabled,
 		CallbackUrl:               req.CallbackUrl,
 		SyncScope:                 req.SyncScope,
 		LoginEnabled:              boolValue(req.LoginEnabled),
@@ -77,6 +79,8 @@ func SaveDingTalkConfig(c *gin.Context) {
 				"corp_id":                      result.CorpId,
 				"app_key":                      result.AppKey,
 				"app_secret_updated":           req.AppSecret != nil && strings.TrimSpace(*req.AppSecret) != "",
+				"robot_code":                   result.RobotCode,
+				"notification_enabled":         result.NotificationEnabled,
 				"callback_url":                 result.CallbackUrl,
 				"sync_scope":                   result.SyncScope,
 				"login_enabled":                result.LoginEnabled,
@@ -303,6 +307,10 @@ func writeDingTalkConfigError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, entservice.ErrDingTalkMissingCredentials):
 		common.ApiErrorI18n(c, i18n.MsgEnterpriseDingTalkMissingCredentials)
+	case errors.Is(err, entservice.ErrDingTalkMissingRobotCode):
+		common.ApiErrorT(c, entservice.ErrDingTalkMissingRobotCode.Error())
+	case errors.Is(err, entservice.ErrDingTalkRobotCodeTooLong):
+		common.ApiErrorT(c, entservice.ErrDingTalkRobotCodeTooLong.Error())
 	case errors.Is(err, entservice.ErrDingTalkInvalidCallbackURL):
 		common.ApiErrorI18n(c, i18n.MsgEnterpriseDingTalkInvalidCallbackURL)
 	case errors.Is(err, entservice.ErrDingTalkConfigNotFound):

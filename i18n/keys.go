@@ -221,3 +221,21 @@ const (
 	MsgUserNotExists                                      = "user.not_exists"
 	MsgUserRegisterDisabled                               = "user.register_disabled"
 )
+
+// Enterprise governance notifications.
+const (
+	MsgEnterpriseGovernanceNotificationSubmitted         = "enterprise.governance.notification.submitted"
+	MsgEnterpriseGovernanceNotificationApproved          = "enterprise.governance.notification.approved"
+	MsgEnterpriseGovernanceNotificationRejected          = "enterprise.governance.notification.rejected"
+	MsgEnterpriseGovernanceNotificationAction            = "enterprise.governance.notification.action"
+	MsgEnterpriseGovernanceNotificationAllocationCreated = "enterprise.governance.notification.allocation_created"
+	MsgEnterpriseGovernanceNotificationAllocationReclaim = "enterprise.governance.notification.allocation_reclaim"
+	MsgEnterpriseGovernanceNotificationAllocationCancel  = "enterprise.governance.notification.allocation_cancel"
+	MsgEnterpriseGovernanceNotificationAllocationRevoke  = "enterprise.governance.notification.allocation_revoke"
+	MsgEnterpriseGovernanceNotificationWorkspaceApproved = "enterprise.governance.notification.workspace_approved"
+	MsgEnterpriseGovernanceNotificationWorkspaceRejected = "enterprise.governance.notification.workspace_rejected"
+	MsgEnterpriseGovernanceNotificationWalletCreated     = "enterprise.governance.notification.wallet_created"
+	MsgEnterpriseGovernanceNotificationWalletReclaimed   = "enterprise.governance.notification.wallet_reclaimed"
+	MsgEnterpriseGovernanceNotificationWalletCancelled   = "enterprise.governance.notification.wallet_cancelled"
+	MsgEnterpriseGovernanceNotificationWalletRevoked     = "enterprise.governance.notification.wallet_revoked"
+)

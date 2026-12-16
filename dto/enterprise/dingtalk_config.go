@@ -5,6 +5,8 @@ type DingTalkConfigRequest struct {
 	CorpId                    string  `json:"corp_id"`
 	AppKey                    string  `json:"app_key"`
 	AppSecret                 *string `json:"app_secret,omitempty"`
+	RobotCode                 *string `json:"robot_code,omitempty"`
+	NotificationEnabled       *bool   `json:"notification_enabled,omitempty"`
 	CallbackUrl               string  `json:"callback_url"`
 	SyncScope                 string  `json:"sync_scope"`
 	LoginEnabled              *bool   `json:"login_enabled,omitempty"`
@@ -20,6 +22,8 @@ type DingTalkConfigResponse struct {
 	TenantId                    int    `json:"tenant_id"`
 	CorpId                      string `json:"corp_id"`
 	AppKey                      string `json:"app_key"`
+	RobotCode                   string `json:"robot_code"`
+	NotificationEnabled         bool   `json:"notification_enabled"`
 	CallbackUrl                 string `json:"callback_url"`
 	SyncScope                   string `json:"sync_scope"`
 	LoginEnabled                bool   `json:"login_enabled"`

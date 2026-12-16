@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
@@ -99,10 +105,10 @@ function quotaRequest(
 
 function governanceRecord(id = 42): GovernanceTimelineItem {
   return {
-    trace_id: `admin_action:${id}`,
-    source_type: 'admin_action',
+    trace_id: `budget_delegation:${id}:create`,
+    source_type: 'budget_delegation',
     source_id: id,
-    action_type: 'enterprise.organization.department_budget.resize',
+    action_type: 'enterprise.organization.budget_delegation.create',
     tenant_id: 0,
     actor_id: 7,
     actor_name: 'Owner',
@@ -112,18 +118,19 @@ function governanceRecord(id = 42): GovernanceTimelineItem {
       user_id: 0,
       username: '',
       display_name: '',
-      object_type: 'enterprise_department_budget',
-      object_id: '8',
+      object_type: 'enterprise_budget_delegation',
+      object_id: String(id),
       object_name: 'Engineering Pool',
     },
     quota_delta: 0,
     before_quota: 0,
     after_quota: 0,
-    status: 'recorded',
+    status: 'active',
     occurred_at: 1796918400,
     detail_route: '',
     detail_api_path: '',
     summary: '',
+    notification_delivery: { total: 1, sent: 1 },
   }
 }
 
@@ -341,7 +348,7 @@ it('shows request failures as a retryable error instead of an empty result', asy
   expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
 })
 
-it('pages governance actions without a department filter and exposes notification records separately', async () => {
+it('pages governance actions using timeline delivery summaries without a separate notification view or request', async () => {
   const user = userEvent.setup()
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
@@ -355,7 +362,12 @@ it('pages governance actions without a department filter and exposes notificatio
     },
   }))
   render(<OrganizationGovernance tenantId={0} />, { wrapper: Wrapper })
-  await screen.findByText('admin_action:42')
+  await screen.findByText(/Engineering Pool/)
+  expect(
+    screen.queryByRole('tab', { name: 'Notification delivery' })
+  ).not.toBeInTheDocument()
+  const row = screen.getByRole('row', { name: /Engineering Pool/ })
+  expect(within(row).getByText('Sent', { exact: true })).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Go to next page' }))
   await waitFor(() =>
     expect(get).toHaveBeenLastCalledWith(
@@ -369,88 +381,90 @@ it('pages governance actions without a department filter and exposes notificatio
       }
     )
   )
-  await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
-  await waitFor(() =>
-    expect(get).toHaveBeenLastCalledWith(
-      '/api/enterprise/governance/notifications',
-      {
-        params: expect.objectContaining({
-          department_id: undefined,
-          page: 1,
-          page_size: 20,
-        }),
-      }
-    )
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/enterprise/governance/notifications',
+    expect.anything()
   )
-  expect(await screen.findByText('No governance activity yet')).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Resend' })
   ).not.toBeInTheDocument()
 })
 
-it('offers only supported notification sources while retaining all timeline sources', async () => {
+it('offers only business record types without administrative audit or notification-specific filters', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { items: [], total: 0 } },
   })
   render(<OrganizationGovernance tenantId={0} />, { wrapper: Wrapper })
-  await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
-  await user.click(screen.getByRole('combobox', { name: 'Record type' }))
-  expect(
-    screen.getAllByRole('option').map((option) => option.textContent)
-  ).toEqual(['All record types', 'Quota requests', 'Member wallet allocations'])
-  await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('tab', { name: 'Governance timeline' }))
   await user.click(screen.getByRole('combobox', { name: 'Record type' }))
   expect(
     screen.getAllByRole('option').map((option) => option.textContent)
   ).toEqual([
     'All record types',
-    'Administrative actions',
     'Quota requests',
     'Member wallet allocations',
     'Department budget delegations',
   ])
 })
 
+it('clears prior governance rows and resets pagination when the tenant and department scope changes', async () => {
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const params = config?.params as {
+      tenant_id: number
+      department_id: number
+    }
+    const item = governanceRecord(params.tenant_id)
+    item.tenant_id = params.tenant_id
+    item.target = {
+      ...item.target,
+      department_id: params.department_id,
+      object_name: `Pool ${params.tenant_id}`,
+    }
+    return { data: { success: true, data: { items: [item], total: 21 } } }
+  })
+  const view = render(
+    <OrganizationGovernance tenantId={12} departmentId={14} />,
+    {
+      wrapper: Wrapper,
+    }
+  )
+  await screen.findByText(/Pool 12/)
+  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+  await screen.findByText('2 / 2')
+
+  view.rerender(<OrganizationGovernance tenantId={13} departmentId={15} />)
+  expect(await screen.findByText(/Pool 13/)).toBeVisible()
+  expect(screen.queryByText(/Pool 12/)).not.toBeInTheDocument()
+  expect(screen.getByText('1 / 2')).toBeVisible()
+  expect(get).toHaveBeenLastCalledWith('/api/enterprise/governance/timeline', {
+    params: expect.objectContaining({
+      tenant_id: 13,
+      department_id: 15,
+      page: 1,
+    }),
+  })
+})
+
 it.each([
-  {
-    label: 'Administrative actions',
-    source: 'admin_action',
-    expected: undefined,
-  },
   {
     label: 'Department budget delegations',
     source: 'budget_delegation',
-    expected: undefined,
   },
   {
     label: 'Quota requests',
     source: 'quota_request',
-    expected: 'quota_request',
   },
   {
     label: 'Member wallet allocations',
     source: 'quota_allocation',
-    expected: 'quota_allocation',
   },
 ])(
-  'uses a supported source when switching from $label to notification delivery',
+  'filters $label on the server and resets pagination while retaining page size when clearing the type',
   async (fixture) => {
     const user = userEvent.setup()
-    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-      const source = (config?.params as { source_type?: string } | undefined)
-        ?.source_type
-      if (
-        url.endsWith('/notifications') &&
-        source &&
-        !['quota_request', 'quota_allocation'].includes(source)
-      ) {
-        return {
-          data: { success: false, message: 'Invalid notification source' },
-        }
-      }
-      return { data: { success: true, data: { items: [], total: 201 } } }
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [], total: 201 } },
     })
     render(<OrganizationGovernance tenantId={12} departmentId={14} />, {
       wrapper: Wrapper,
@@ -476,15 +490,16 @@ it.each([
     expect(await screen.findByText('2 / 3')).toBeVisible()
     get.mockClear()
 
-    await user.click(screen.getByRole('tab', { name: 'Notification delivery' }))
+    await user.click(screen.getByRole('combobox', { name: 'Record type' }))
+    await user.click(screen.getByRole('option', { name: 'All record types' }))
     await waitFor(() =>
       expect(get).toHaveBeenLastCalledWith(
-        '/api/enterprise/governance/notifications',
+        '/api/enterprise/governance/timeline',
         {
           params: expect.objectContaining({
             tenant_id: 12,
             department_id: 14,
-            source_type: fixture.expected,
+            source_type: undefined,
             page: 1,
             page_size: 100,
           }),
@@ -493,18 +508,11 @@ it.each([
     )
     expect(
       screen.getByRole('combobox', { name: 'Record type' })
-    ).toHaveTextContent(fixture.expected ? fixture.label : 'All record types')
+    ).toHaveTextContent('All record types')
     expect(screen.getByText('1 / 3')).toBeVisible()
-    expect(
-      screen.queryByText('Invalid notification source')
-    ).not.toBeInTheDocument()
     expect(get).not.toHaveBeenCalledWith(
       '/api/enterprise/governance/notifications',
-      { params: expect.objectContaining({ source_type: 'admin_action' }) }
-    )
-    expect(get).not.toHaveBeenCalledWith(
-      '/api/enterprise/governance/notifications',
-      { params: expect.objectContaining({ source_type: 'budget_delegation' }) }
+      expect.anything()
     )
   }
 )
@@ -525,7 +533,7 @@ it('keeps allocation records within the existing allocation or delegation source
   render(<OrganizationGovernance tenantId={0} mode='allocations' />, {
     wrapper: Wrapper,
   })
-  await screen.findByText('admin_action:42')
+  await screen.findByText(/Engineering Pool/)
   expect(get).toHaveBeenLastCalledWith('/api/enterprise/governance/timeline', {
     params: expect.objectContaining({ source_type: 'quota_allocation' }),
   })
@@ -547,21 +555,17 @@ it('keeps allocation records within the existing allocation or delegation source
   )
 })
 
-it.each(['timeline', 'notifications'])(
-  'shows %s failures as errors rather than empty governance activity',
-  async (endpoint) => {
-    const user = userEvent.setup()
+it.each(['governance', 'allocations'] as const)(
+  'shows timeline failures in %s mode as errors rather than empty governance activity',
+  async (mode) => {
     vi.spyOn(api, 'get').mockImplementation(async (url) => ({
-      data: url.endsWith(`/${endpoint}`)
+      data: url.endsWith('/timeline')
         ? { success: false, message: 'Governance scope unavailable' }
         : { success: true, data: { items: [], total: 0 } },
     }))
-    render(<OrganizationGovernance tenantId={0} />, { wrapper: Wrapper })
-    if (endpoint === 'notifications') {
-      await user.click(
-        screen.getByRole('tab', { name: 'Notification delivery' })
-      )
-    }
+    render(<OrganizationGovernance tenantId={0} mode={mode} />, {
+      wrapper: Wrapper,
+    })
     expect(
       await screen.findByText('Governance scope unavailable')
     ).toBeVisible()
@@ -609,24 +613,6 @@ it.each([
     nextTab: 'Member wallet allocations',
     nextParams: { source_type: 'quota_allocation' },
   },
-  {
-    name: 'governance timeline',
-    kind: 'governance',
-    initialTab: undefined,
-    endpoint: '/api/enterprise/governance/timeline',
-    params: {},
-    nextTab: 'Notification delivery',
-    nextParams: {},
-  },
-  {
-    name: 'notification delivery',
-    kind: 'governance',
-    initialTab: 'Notification delivery',
-    endpoint: '/api/enterprise/governance/notifications',
-    params: {},
-    nextTab: 'Governance timeline',
-    nextParams: {},
-  },
 ])(
   'lets $name request 100 rows, resets the page on size changes and retains the size across tabs',
   async (fixture) => {
@@ -638,10 +624,7 @@ it.each([
       fixture.kind === 'requests' ? (
         <OrganizationRequests tenantId={0} />
       ) : (
-        <OrganizationGovernance
-          tenantId={0}
-          mode={fixture.kind === 'allocations' ? 'allocations' : 'governance'}
-        />
+        <OrganizationGovernance tenantId={0} mode='allocations' />
       ),
       { wrapper: Wrapper }
     )
@@ -689,12 +672,8 @@ it.each([
     )
     expect(await screen.findByText('2 / 3')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: fixture.nextTab }))
-    const nextEndpoint =
-      fixture.kind === 'governance'
-        ? `/api/enterprise/governance/${fixture.nextTab === 'Notification delivery' ? 'notifications' : 'timeline'}`
-        : fixture.endpoint
     await waitFor(() =>
-      expect(get).toHaveBeenLastCalledWith(nextEndpoint, {
+      expect(get).toHaveBeenLastCalledWith(fixture.endpoint, {
         params: expect.objectContaining({
           ...fixture.nextParams,
           page: 1,
@@ -748,7 +727,7 @@ it.each(['requester', 'request status', 'record type'])(
         screen.getByRole('option', {
           name:
             filter === 'record type'
-              ? 'Administrative actions'
+              ? 'Quota requests'
               : 'Approved and fulfilled',
         })
       )
@@ -759,7 +738,7 @@ it.each(['requester', 'request status', 'record type'])(
         : '/api/enterprise/quota-requests'
     let params: Record<string, string | number>
     if (filter === 'requester') params = { requester_keyword: 'employee' }
-    else if (filter === 'record type') params = { source_type: 'admin_action' }
+    else if (filter === 'record type') params = { source_type: 'quota_request' }
     else params = { status: 'fulfilled' }
     await waitFor(() =>
       expect(get).toHaveBeenLastCalledWith(endpoint, {

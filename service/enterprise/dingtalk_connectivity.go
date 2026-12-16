@@ -33,11 +33,25 @@ func (s *DingTalkConnectivityService) Test(ctx context.Context, tenantId int) (d
 		return dtoenterprise.DingTalkConnectivityResponse{}, err
 	}
 
-	if strings.TrimSpace(config.CallbackUrl) == "" || !isValidDingTalkCallbackURL(config.CallbackUrl) {
+	notificationOnly := config.NotificationEnabled && !config.LoginEnabled && !config.SyncEnabled && !config.AutoSyncOnLogin
+	if !notificationOnly && (strings.TrimSpace(config.CallbackUrl) == "" || !isValidDingTalkCallbackURL(config.CallbackUrl)) {
 		return dingTalkConnectivityResult(tenantId, dtoenterprise.DingTalkConnectivityCallbackMisconfigured, "callback", "callback_url_invalid", 0, checkedAt), nil
 	}
 	if strings.TrimSpace(config.CorpId) == "" || strings.TrimSpace(config.AppKey) == "" || strings.TrimSpace(config.AppSecret) == "" {
 		return dingTalkConnectivityResult(tenantId, dtoenterprise.DingTalkConnectivityAuthInvalidCredentials, "access_token", "missing_credentials", 0, checkedAt), nil
+	}
+	if notificationOnly {
+		if _, err := s.client.GetRobotAccessToken(ctx, config.AppKey, config.AppSecret); err != nil {
+			if apiErr, ok := dingTalkAPIError(err); ok {
+				code := dtoenterprise.DingTalkConnectivityAuthInvalidCredentials
+				if apiErr.Network {
+					code = dtoenterprise.DingTalkConnectivityNetworkUnreachable
+				}
+				return dingTalkConnectivityResult(tenantId, code, apiErr.Stage, stableDingTalkSummary(apiErr, "token_invalid_credentials"), apiErr.HTTPStatus, checkedAt), nil
+			}
+			return dtoenterprise.DingTalkConnectivityResponse{}, err
+		}
+		return dingTalkConnectivityResult(tenantId, dtoenterprise.DingTalkConnectivityAuthSuccess, "robot_access_token", "application_token_ok", 0, checkedAt), nil
 	}
 
 	accessToken, err := s.client.GetAccessToken(ctx, config.AppKey, config.AppSecret)

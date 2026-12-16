@@ -115,7 +115,6 @@ import type {
   EnterpriseBudgetErrorData,
   QuotaAllocationItem,
   QuotaRequestItem,
-  GovernanceNotificationItem,
   GovernanceTimelineItem,
 } from './types'
 
@@ -1326,7 +1325,7 @@ describe('Enterprise organization department tree workflow', () => {
     ])
   })
 
-  test('renders governance timeline traces with collapsed notification summaries', () => {
+  test('renders governance actions with compact delivery status and no trace IDs', () => {
     const knownActions = [
       ['enterprise.organization.membership.replace', 'Membership replaced'],
       ['enterprise.organization.membership.add', 'Membership added'],
@@ -1435,28 +1434,18 @@ describe('Enterprise organization department tree workflow', () => {
               actor_name: index === 1 ? 'Owner Alice' : `Actor ${index + 1}`,
               quota_delta: 80,
               status: 'fulfilled',
+              notification_delivery: { total: 1, sent: 0 },
             })
           )}
-          notificationItems={[
-            governanceNotificationItem({
-              id: 7,
-              trace_id: 'governance:2',
-              status: 'final_failed',
-              error_reason: 'webhook request failed',
-            }),
-          ]}
-          resendPendingId={null}
-          onResend={() => undefined}
         />
       </I18nextProvider>
     )
 
     for (const expected of [
-      'Governance Timeline and Notification Delivery',
-      'governance:2',
+      'Governance timeline',
       'Owner Alice',
-      'Final failed',
-      'Notifications: 1',
+      'Type',
+      'Not sent',
       '80 quota',
       'Approx. $0.0002',
       ...knownActions.map(([, label]) => label),
@@ -1466,32 +1455,17 @@ describe('Enterprise organization department tree workflow', () => {
     assert.doesNotMatch(html, /enterprise\.organization\./)
     assert.doesNotMatch(html, /webhook request failed/)
     assert.doesNotMatch(html, />Resend</)
-    assert.match(html, /aria-expanded="false"/)
+    assert.doesNotMatch(html, /governance:2|Notifications: 1/)
   })
 
-  test('renders governance notification action summary for delivery-only rows', () => {
+  test('shows the empty state when there are no governance timeline records', () => {
     const html = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}>
-        <GovernanceActivityCard
-          loading={false}
-          timelineItems={[]}
-          notificationItems={[
-            governanceNotificationItem({
-              id: 9,
-              trace_id: 'alert_delivery:9',
-              action_type: 'enterprise.alert.delivery.resend',
-              status: 'sent',
-            }),
-          ]}
-          resendPendingId={null}
-          onResend={() => undefined}
-        />
+        <GovernanceActivityCard loading={false} timelineItems={[]} />
       </I18nextProvider>
     )
 
-    assert.match(html, /Alert delivery resent/)
-    assert.match(html, /Sent/)
-    assert.doesNotMatch(html, /enterprise\.alert\.delivery\.resend/)
+    assert.match(html, /No governance activity yet/)
   })
 
   test('renders fulfilled governance action separately from unconfigured delivery', () => {
@@ -1509,19 +1483,9 @@ describe('Enterprise organization department tree workflow', () => {
               actor_display_name: 'Owner Alice',
               quota_delta: 150,
               status: 'fulfilled',
+              notification_delivery: { total: 1, sent: 0 },
             }),
           ]}
-          notificationItems={[
-            governanceNotificationItem({
-              id: 7,
-              trace_id: 'quota_request:42',
-              status: 'unconfigured',
-              attempt_count: 0,
-              error_reason: 'governance notification channel is not configured',
-            }),
-          ]}
-          resendPendingId={null}
-          onResend={() => undefined}
         />
       </I18nextProvider>
     )
@@ -1558,6 +1522,7 @@ describe('Enterprise organization department tree workflow', () => {
                 actor_name: 'Owner Alice',
                 quota_delta: 80,
                 status: 'fulfilled',
+                notification_delivery: { total: 1, sent: 0 },
               }),
               governanceTimelineItem({
                 source_id: 2,
@@ -1565,41 +1530,25 @@ describe('Enterprise organization department tree workflow', () => {
                 action_type:
                   'enterprise.organization.future_action.full.internal.key',
                 status: 'mystery_status',
+                notification_delivery: { total: 1, sent: 0 },
               }),
             ]}
-            notificationItems={[
-              governanceNotificationItem({
-                id: 7,
-                trace_id: 'quota_request:42',
-                status: 'final_failed',
-                error_reason: 'webhook request failed',
-              }),
-              governanceNotificationItem({
-                id: 8,
-                trace_id: 'unknown:99',
-                status: 'future_status',
-              }),
-            ]}
-            resendPendingId={null}
-            onResend={() => undefined}
           />
         </I18nextProvider>
       )
 
       for (const expected of [
-        '治理时间线与通知投递',
+        '治理时间线',
         '动作',
         '通知投递',
         '额度申请已批准',
-        '最终失败',
+        '未发送',
         '未知治理动作',
-        '未知投递状态',
-        'quota_request:42',
-        'unknown:99',
       ]) {
         assert.match(html, new RegExp(escapeRegExp(expected)))
       }
       assert.doesNotMatch(html, /webhook request failed/)
+      assert.doesNotMatch(html, /quota_request:42|unknown:99/)
       assert.doesNotMatch(html, />重新发送</)
       assert.doesNotMatch(
         html,
@@ -3141,38 +3090,7 @@ function governanceTimelineItem(
     detail_api_path:
       overrides.detail_api_path ?? '/api/enterprise/governance/timeline',
     summary: overrides.summary ?? '',
-  }
-}
-
-function governanceNotificationItem(
-  overrides: Partial<GovernanceNotificationItem> = {}
-): GovernanceNotificationItem {
-  return {
-    id: overrides.id ?? 1,
-    tenant_id: overrides.tenant_id ?? 0,
-    source_type: overrides.source_type ?? 'quota_request',
-    source_id: overrides.source_id ?? 1,
-    trace_id: overrides.trace_id ?? 'quota_request:1',
-    action_type:
-      overrides.action_type ?? 'enterprise.organization.quota_request.submit',
-    recipient_user_id: overrides.recipient_user_id ?? 1001,
-    recipient_kind: overrides.recipient_kind ?? 'owner',
-    channel_type: overrides.channel_type ?? 'dingtalk_robot',
-    status: overrides.status ?? 'pending',
-    attempt_count: overrides.attempt_count ?? 0,
-    max_attempts: overrides.max_attempts ?? 4,
-    next_retry_at: overrides.next_retry_at ?? 0,
-    last_attempt_at: overrides.last_attempt_at ?? 0,
-    sent_at: overrides.sent_at ?? 0,
-    final_failed_at: overrides.final_failed_at ?? 0,
-    error_reason: overrides.error_reason ?? '',
-    dedupe_key: overrides.dedupe_key ?? 'dedupe',
-    trigger_source: overrides.trigger_source ?? 'governance_action',
-    manual_parent_id: overrides.manual_parent_id,
-    trace_summary: overrides.trace_summary ?? '',
-    trace: overrides.trace,
-    created_at: overrides.created_at ?? 1700000000,
-    updated_at: overrides.updated_at ?? 1700000001,
+    notification_delivery: overrides.notification_delivery,
   }
 }
 

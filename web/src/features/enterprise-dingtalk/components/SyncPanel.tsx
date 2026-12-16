@@ -70,6 +70,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   bindDingTalkSyncConflictCandidate,
+  dingTalkTenantQueryKey,
   enterpriseDingTalkLatestSyncTaskQueryKey,
   enterpriseDingTalkQueryKey,
   enterpriseDingTalkSyncConflictsQueryKey,
@@ -94,6 +95,7 @@ import { DingTalkSyncLogTable } from './SyncLogTable'
 export function EnterpriseDingTalkSyncPanel(props: {
   canEdit: boolean
   config: DingTalkConfig
+  tenantId?: number
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -101,10 +103,14 @@ export function EnterpriseDingTalkSyncPanel(props: {
     { pageIndex: 0, pageSize: 20 }
   )
   const taskQuery = useQuery({
-    queryKey: enterpriseDingTalkLatestSyncTaskQueryKey,
+    queryKey: dingTalkTenantQueryKey(
+      enterpriseDingTalkLatestSyncTaskQueryKey,
+      props.tenantId
+    ),
     enabled: props.canEdit,
     queryFn: async () =>
-      requireServerSuccess(await getLatestDingTalkSyncTask()).data ?? null,
+      requireServerSuccess(await getLatestDingTalkSyncTask(props.tenantId))
+        .data ?? null,
     refetchInterval: (query) => {
       const status = query.state.data?.status
       return status === 'pending' || status === 'running' ? 2000 : false
@@ -115,13 +121,17 @@ export function EnterpriseDingTalkSyncPanel(props: {
   const active = task?.status === 'pending' || task?.status === 'running'
   const conflictsQuery = useQuery({
     queryKey: [
-      ...enterpriseDingTalkSyncConflictsQueryKey,
+      ...dingTalkTenantQueryKey(
+        enterpriseDingTalkSyncConflictsQueryKey,
+        props.tenantId
+      ),
       conflictPagination.pageIndex,
     ],
     enabled: props.canEdit,
     queryFn: async () =>
       requireServerSuccess(
         await listDingTalkSyncConflicts({
+          tenant_id: props.tenantId,
           status: 'pending',
           page: conflictPagination.pageIndex + 1,
           page_size: conflictPagination.pageSize,
@@ -141,30 +151,55 @@ export function EnterpriseDingTalkSyncPanel(props: {
   useEffect(() => {
     if (!taskId || active) return
     void Promise.all([
-      client.invalidateQueries({ queryKey: enterpriseDingTalkQueryKey }),
       client.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncLogsQueryKey,
+        queryKey: dingTalkTenantQueryKey(
+          enterpriseDingTalkQueryKey,
+          props.tenantId
+        ),
       }),
       client.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncConflictsQueryKey,
+        queryKey: dingTalkTenantQueryKey(
+          enterpriseDingTalkSyncLogsQueryKey,
+          props.tenantId
+        ),
+      }),
+      client.invalidateQueries({
+        queryKey: dingTalkTenantQueryKey(
+          enterpriseDingTalkSyncConflictsQueryKey,
+          props.tenantId
+        ),
       }),
     ])
-  }, [active, client, taskId])
+  }, [active, client, taskId, props.tenantId])
   const syncMutation = useMutation({
     mutationFn: async () => {
-      const task = requireServerSuccess(await startDingTalkFullSync(false)).data
+      const task = requireServerSuccess(
+        await startDingTalkFullSync(false, props.tenantId)
+      ).data
       if (!task) throw new Error(t('Missing sync task status'))
       return task
     },
     onSuccess: async (task) => {
-      client.setQueryData(enterpriseDingTalkLatestSyncTaskQueryKey, task)
+      client.setQueryData(
+        dingTalkTenantQueryKey(
+          enterpriseDingTalkLatestSyncTaskQueryKey,
+          props.tenantId
+        ),
+        task
+      )
       toast.success(t('DingTalk sync started'))
       await Promise.all([
         client.invalidateQueries({
-          queryKey: enterpriseDingTalkLatestSyncTaskQueryKey,
+          queryKey: dingTalkTenantQueryKey(
+            enterpriseDingTalkLatestSyncTaskQueryKey,
+            props.tenantId
+          ),
         }),
         client.invalidateQueries({
-          queryKey: enterpriseDingTalkSyncConflictsQueryKey,
+          queryKey: dingTalkTenantQueryKey(
+            enterpriseDingTalkSyncConflictsQueryKey,
+            props.tenantId
+          ),
         }),
       ])
     },
@@ -175,7 +210,8 @@ export function EnterpriseDingTalkSyncPanel(props: {
       requireServerSuccess(
         await bindDingTalkSyncConflictCandidate(
           conflict.id,
-          conflict.candidate_user_id
+          conflict.candidate_user_id,
+          props.tenantId
         )
       ),
     onSuccess: async () => {
@@ -183,10 +219,16 @@ export function EnterpriseDingTalkSyncPanel(props: {
       toast.success(t('DingTalk sync conflict resolved'))
       await Promise.all([
         client.invalidateQueries({
-          queryKey: enterpriseDingTalkSyncConflictsQueryKey,
+          queryKey: dingTalkTenantQueryKey(
+            enterpriseDingTalkSyncConflictsQueryKey,
+            props.tenantId
+          ),
         }),
         client.invalidateQueries({
-          queryKey: enterpriseDingTalkSyncLogsQueryKey,
+          queryKey: dingTalkTenantQueryKey(
+            enterpriseDingTalkSyncLogsQueryKey,
+            props.tenantId
+          ),
         }),
       ])
     },
@@ -247,7 +289,10 @@ export function EnterpriseDingTalkSyncPanel(props: {
                   taskQuery.refetch(),
                   conflictsQuery.refetch(),
                   client.invalidateQueries({
-                    queryKey: enterpriseDingTalkSyncLogsQueryKey,
+                    queryKey: dingTalkTenantQueryKey(
+                      enterpriseDingTalkSyncLogsQueryKey,
+                      props.tenantId
+                    ),
                   }),
                 ])
               }}
@@ -306,7 +351,11 @@ export function EnterpriseDingTalkSyncPanel(props: {
           />
         ) : null}
         {task ? (
-          <DingTalkSyncTaskResult key={task.id} task={task}>
+          <DingTalkSyncTaskResult
+            key={task.id}
+            task={task}
+            tenantId={props.tenantId}
+          >
             {conflictSection}
           </DingTalkSyncTaskResult>
         ) : (
@@ -320,6 +369,7 @@ export function EnterpriseDingTalkSyncPanel(props: {
 function DingTalkSyncTaskResult(props: {
   task: DingTalkSyncTask
   children: ReactNode
+  tenantId?: number
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -332,7 +382,10 @@ function DingTalkSyncTaskResult(props: {
     props.task.status === 'pending' || props.task.status === 'running'
   const failureQuery = useQuery({
     queryKey: [
-      ...enterpriseDingTalkSyncLogsQueryKey,
+      ...dingTalkTenantQueryKey(
+        enterpriseDingTalkSyncLogsQueryKey,
+        props.tenantId
+      ),
       props.task.id,
       'failures',
       props.task.failed_count,
@@ -342,6 +395,7 @@ function DingTalkSyncTaskResult(props: {
     queryFn: async () =>
       requireServerSuccess(
         await listDingTalkSyncLogs({
+          tenant_id: props.tenantId,
           task_id: props.task.id,
           status: 'failed',
           page: 1,
@@ -352,7 +406,10 @@ function DingTalkSyncTaskResult(props: {
   })
   const logsQuery = useQuery({
     queryKey: [
-      ...enterpriseDingTalkSyncLogsQueryKey,
+      ...dingTalkTenantQueryKey(
+        enterpriseDingTalkSyncLogsQueryKey,
+        props.tenantId
+      ),
       props.task.id,
       'details',
       onlyFailures,
@@ -364,6 +421,7 @@ function DingTalkSyncTaskResult(props: {
     queryFn: async () =>
       requireServerSuccess(
         await listDingTalkSyncLogs({
+          tenant_id: props.tenantId,
           task_id: props.task.id,
           status: onlyFailures ? 'failed' : undefined,
           page: pagination.pageIndex + 1,

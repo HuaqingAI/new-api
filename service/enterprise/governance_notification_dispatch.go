@@ -3,24 +3,22 @@ package enterprise
 import (
 	"context"
 	"errors"
-	"fmt"
-	"html"
+	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
-	"github.com/QuantumNous/new-api/service"
 	"gorm.io/gorm"
 )
 
-type governanceWebhookSender func(webhookURL string, secret string, data dto.Notify) error
-
 type GovernanceNotificationDispatchService struct {
-	db          *gorm.DB
-	now         func() time.Time
-	sendWebhook governanceWebhookSender
+	db     *gorm.DB
+	now    func() time.Time
+	client *DingTalkClient
 }
 
 type GovernanceNotificationDispatchResult struct {
@@ -35,19 +33,19 @@ func NewGovernanceNotificationDispatchService(db *gorm.DB) *GovernanceNotificati
 		db = model.DB
 	}
 	return &GovernanceNotificationDispatchService{
-		db:          db,
-		now:         time.Now,
-		sendWebhook: service.SendWebhookNotify,
+		db:     db,
+		now:    time.Now,
+		client: NewDingTalkClient(),
 	}
 }
 
-func NewGovernanceNotificationDispatchServiceForTest(db *gorm.DB, now func() time.Time, sendWebhook governanceWebhookSender) *GovernanceNotificationDispatchService {
+func NewGovernanceNotificationDispatchServiceForTest(db *gorm.DB, now func() time.Time, client *DingTalkClient) *GovernanceNotificationDispatchService {
 	svc := NewGovernanceNotificationDispatchService(db)
 	if now != nil {
 		svc.now = now
 	}
-	if sendWebhook != nil {
-		svc.sendWebhook = sendWebhook
+	if client != nil {
+		svc.client = client
 	}
 	return svc
 }
@@ -68,9 +66,12 @@ func (s *GovernanceNotificationDispatchService) DispatchDueDeliveries(ctx contex
 		return GovernanceNotificationDispatchResult{}, err
 	}
 	result := GovernanceNotificationDispatchResult{}
+	// Tokens live only for this dispatch pass and never beyond their provider
+	// expiry. Configuration changes cannot reuse another application's token.
+	tokens := make(map[int]governanceNotificationToken)
 	for _, delivery := range deliveries {
 		result.Processed++
-		status, err := s.dispatchDelivery(ctx, &delivery)
+		status, err := s.dispatchDelivery(ctx, &delivery, tokens)
 		if err != nil {
 			return result, err
 		}
@@ -86,21 +87,64 @@ func (s *GovernanceNotificationDispatchService) DispatchDueDeliveries(ctx contex
 	return result, nil
 }
 
-func (s *GovernanceNotificationDispatchService) dispatchDelivery(ctx context.Context, delivery *entmodel.GovernanceNotificationDelivery) (string, error) {
+type governanceNotificationToken struct {
+	appKey    string
+	appSecret string
+	value     string
+	expiresAt time.Time
+}
+
+type governanceNotificationConfigurationError struct {
+	reason string
+}
+
+func (e *governanceNotificationConfigurationError) Error() string {
+	return e.reason
+}
+
+func (s *GovernanceNotificationDispatchService) dispatchDelivery(ctx context.Context, delivery *entmodel.GovernanceNotificationDelivery, tokens map[int]governanceNotificationToken) (string, error) {
 	nowUnix := s.now().Unix()
 	trace, err := delivery.ParsedTracePayload()
 	if err != nil {
 		return "", err
 	}
-	channel, err := s.findDingTalkChannel(delivery.TenantId)
+	config, identity, _, err := s.resolveDingTalkRecipient(delivery.TenantId, delivery.RecipientUserId)
 	if err != nil {
-		return s.markDeliveryConfigurationFailure(delivery, nowUnix, err)
+		var configurationError *governanceNotificationConfigurationError
+		if errors.As(err, &configurationError) {
+			return s.markDeliveryConfigurationFailure(delivery, nowUnix, err)
+		}
+		return "", err
 	}
-	notify := buildGovernanceNotificationPayload(delivery, trace)
+	trace, err = NewGovernanceNotificationService(s.db).prepareNotificationTrace(delivery, trace)
+	if err != nil {
+		return "", err
+	}
+	content := buildGovernanceNotificationPayload(delivery, trace)
 	delivery.AttemptCount++
 	delivery.LastAttemptAt = nowUnix
-	sendErr := s.sendWebhook(channel.RobotWebhook, channel.RobotSecret, notify)
+	cached, ok := tokens[delivery.TenantId]
+	if !ok || cached.appKey != config.AppKey || cached.appSecret != config.AppSecret || !s.now().Before(cached.expiresAt) {
+		token, err := s.client.GetRobotAccessToken(ctx, config.AppKey, config.AppSecret)
+		if err != nil {
+			return s.markDeliverySendFailure(delivery, nowUnix, err)
+		}
+		ttl := time.Duration(min(token.ExpiresIn, int64(24*60*60))) * time.Second
+		cached = governanceNotificationToken{
+			appKey: config.AppKey, appSecret: config.AppSecret, value: token.AccessToken,
+			expiresAt: s.now().Add(ttl - min(30*time.Second, ttl/10)),
+		}
+		tokens[delivery.TenantId] = cached
+	}
+	processQueryKey, sendErr := s.client.SendRobotDirectMessage(ctx, cached.value, config.RobotCode, identity.ExternalUserId, content)
 	if sendErr == nil {
+		if trace == nil {
+			trace = &entmodel.GovernanceNotificationTracePayload{}
+		}
+		trace.ProcessQueryKey = processQueryKey
+		if err := delivery.SetTracePayload(trace); err != nil {
+			return "", err
+		}
 		nextStatus := entmodel.GovernanceNotificationStatusSent
 		if delivery.AttemptCount > 1 || delivery.TriggerSource == entmodel.GovernanceNotificationTriggerManual {
 			nextStatus = entmodel.GovernanceNotificationStatusResent
@@ -111,35 +155,52 @@ func (s *GovernanceNotificationDispatchService) dispatchDelivery(ctx context.Con
 			"last_attempt_at": delivery.LastAttemptAt,
 			"sent_at":         nowUnix,
 			"error_reason":    "",
+			"trace_payload":   delivery.TracePayload,
 			"updated_at":      nowUnix,
 		}).Error
 	}
 	return s.markDeliverySendFailure(delivery, nowUnix, sendErr)
 }
 
-func (s *GovernanceNotificationDispatchService) findDingTalkChannel(tenantId int) (*entmodel.AlertRuleChannelConfig, error) {
-	var rules []entmodel.AlertRule
-	if err := s.db.Where("tenant_id = ? AND enabled = ?", tenantId, true).Order("id ASC").Find(&rules).Error; err != nil {
-		return nil, err
+func (s *GovernanceNotificationDispatchService) resolveDingTalkRecipient(tenantId int, userId int) (entmodel.DingTalkConfig, entmodel.DingTalkIdentity, model.User, error) {
+	var config entmodel.DingTalkConfig
+	var identity entmodel.DingTalkIdentity
+	var user model.User
+	err := s.db.Where("tenant_id = ?", tenantId).First(&config).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk application robot notifications are not configured."}
 	}
-	for _, rule := range rules {
-		configs, err := rule.ParsedChannelConfigs()
-		if err != nil {
-			return nil, err
-		}
-		for _, config := range configs {
-			if config.Type == entmodel.AlertRuleChannelDingTalkRobot && config.Enabled && strings.TrimSpace(config.RobotWebhook) != "" {
-				return &config, nil
-			}
-		}
+	if err != nil {
+		return config, identity, user, err
 	}
-	return nil, ErrAlertRuleNotFound
+	if !config.NotificationEnabled {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk application robot notifications are disabled."}
+	}
+	if strings.TrimSpace(config.CorpId) == "" || strings.TrimSpace(config.AppKey) == "" || strings.TrimSpace(config.AppSecret) == "" || strings.TrimSpace(config.RobotCode) == "" {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk application robot notification credentials are incomplete."}
+	}
+	if userId <= 0 {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk notification recipient is not configured."}
+	}
+	err = s.db.Where("tenant_id = ? AND corp_id = ? AND user_id = ? AND status = ?", tenantId, config.CorpId, userId, DingTalkIdentityStatusActive).First(&identity).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && strings.TrimSpace(identity.ExternalUserId) == "") {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk notification recipient has no active identity in this enterprise."}
+	}
+	if err != nil {
+		return config, identity, user, err
+	}
+	err = s.db.Select("id", "status", "setting").Where("id = ?", userId).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && user.Status != common.UserStatusEnabled) {
+		return config, identity, user, &governanceNotificationConfigurationError{"DingTalk notification recipient account is unavailable."}
+	}
+	return config, identity, user, err
 }
 
 func (s *GovernanceNotificationDispatchService) markDeliveryConfigurationFailure(delivery *entmodel.GovernanceNotificationDelivery, nowUnix int64, reason error) (string, error) {
-	errorReason := "governance notification channel is not configured"
-	if reason != nil && !errors.Is(reason, ErrAlertRuleNotFound) {
-		errorReason = summarizeAlertDispatchError(reason)
+	errorReason := "DingTalk application robot notifications are not configured."
+	var configurationError *governanceNotificationConfigurationError
+	if errors.As(reason, &configurationError) {
+		errorReason = configurationError.reason
 	}
 	return entmodel.GovernanceNotificationStatusUnconfigured, s.db.Model(delivery).Updates(map[string]any{
 		"status":          entmodel.GovernanceNotificationStatusUnconfigured,
@@ -152,7 +213,10 @@ func (s *GovernanceNotificationDispatchService) markDeliveryConfigurationFailure
 }
 
 func (s *GovernanceNotificationDispatchService) markDeliverySendFailure(delivery *entmodel.GovernanceNotificationDelivery, nowUnix int64, sendErr error) (string, error) {
-	errorReason := summarizeAlertDispatchError(sendErr)
+	errorReason := "DingTalk robot message request failed."
+	if apiError, ok := dingTalkAPIError(sendErr); ok {
+		errorReason = apiError.Summary
+	}
 	nextStatus := entmodel.GovernanceNotificationStatusFailed
 	nextRetryAt := nowUnix
 	finalFailedAt := int64(0)
@@ -174,48 +238,71 @@ func (s *GovernanceNotificationDispatchService) markDeliverySendFailure(delivery
 	}).Error
 }
 
-func buildGovernanceNotificationPayload(delivery *entmodel.GovernanceNotificationDelivery, trace *entmodel.GovernanceNotificationTracePayload) dto.Notify {
+func buildGovernanceNotificationPayload(delivery *entmodel.GovernanceNotificationDelivery, trace *entmodel.GovernanceNotificationTracePayload) string {
 	if trace == nil {
 		trace = &entmodel.GovernanceNotificationTracePayload{}
 	}
-	title := fmt.Sprintf("Governance action: %s", safeNotifyValue(trace.ActionType, delivery.ActionType))
-	var builder strings.Builder
-	builder.WriteString("<div>")
-	builder.WriteString("<p><strong>Action:</strong> " + html.EscapeString(safeNotifyValue(trace.ActionType, delivery.ActionType)) + "</p>")
-	builder.WriteString("<p><strong>Department:</strong> " + html.EscapeString(formatGovernanceDepartment(trace)) + "</p>")
-	builder.WriteString("<p><strong>Budget / Allocation / Request:</strong> " + html.EscapeString(formatGovernanceObjectIds(trace)) + "</p>")
-	builder.WriteString("<p><strong>Actor:</strong> " + html.EscapeString(formatGovernanceUser(trace.ActorId, trace.ActorName)) + "</p>")
-	builder.WriteString("<p><strong>Target User:</strong> " + html.EscapeString(formatGovernanceUser(trace.TargetUserId, firstNonEmptyGovernance(trace.TargetDisplayName, trace.TargetUsername))) + "</p>")
-	builder.WriteString("<p><strong>Quota Change:</strong> " + fmt.Sprintf("%d", trace.QuotaDelta) + "</p>")
-	builder.WriteString("<p><strong>Status:</strong> " + html.EscapeString(safeNotifyValue(trace.Status, delivery.Status)) + "</p>")
-	builder.WriteString("<p><strong>Processed At:</strong> " + html.EscapeString(formatAlertNotifyTimestamp(trace.OccurredAt)) + "</p>")
-	builder.WriteString("<p><strong>Trace ID:</strong> " + html.EscapeString(safeNotifyValue(trace.TraceId, delivery.TraceId)) + "</p>")
-	builder.WriteString("<p><strong>Details:</strong> " + html.EscapeString(safeNotifyValue(trace.DetailRoute, "/enterprise-organization")) + "</p>")
-	builder.WriteString("<p><strong>Lookup API:</strong> " + html.EscapeString(safeNotifyValue(trace.DetailAPIPath, "/api/enterprise/governance/timeline")) + "</p>")
-	builder.WriteString("</div>")
-	return dto.NewNotify("enterprise_governance", title, builder.String(), nil)
-}
-
-func formatGovernanceDepartment(trace *entmodel.GovernanceNotificationTracePayload) string {
-	if trace.DepartmentId <= 0 {
-		return safeNotifyValue(trace.DepartmentName, "unknown")
+	key := i18n.MsgEnterpriseGovernanceNotificationAction
+	actionKey := i18n.MsgEnterpriseGovernanceNotificationAllocationCreated
+	switch delivery.ActionType {
+	case GovernanceActionQuotaRequestSubmitted:
+		key = i18n.MsgEnterpriseGovernanceNotificationSubmitted
+	case GovernanceActionQuotaRequestApproved:
+		key = i18n.MsgEnterpriseGovernanceNotificationApproved
+	case GovernanceActionQuotaRequestRejected:
+		key = i18n.MsgEnterpriseGovernanceNotificationRejected
+	case GovernanceActionAllocationCreated:
+		key = i18n.MsgEnterpriseGovernanceNotificationWalletCreated
+	case GovernanceActionAllocationReclaim:
+		key = i18n.MsgEnterpriseGovernanceNotificationWalletReclaimed
+		actionKey = i18n.MsgEnterpriseGovernanceNotificationAllocationReclaim
+	case GovernanceActionAllocationCancel:
+		key = i18n.MsgEnterpriseGovernanceNotificationWalletCancelled
+		actionKey = i18n.MsgEnterpriseGovernanceNotificationAllocationCancel
+	case GovernanceActionAllocationRevoke:
+		key = i18n.MsgEnterpriseGovernanceNotificationWalletRevoked
+		actionKey = i18n.MsgEnterpriseGovernanceNotificationAllocationRevoke
 	}
-	if strings.TrimSpace(trace.DepartmentName) == "" {
-		return fmt.Sprintf("#%d", trace.DepartmentId)
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		location = time.FixedZone("Asia/Shanghai", 8*60*60)
 	}
-	return fmt.Sprintf("%s (#%d)", trace.DepartmentName, trace.DepartmentId)
-}
-
-func formatGovernanceObjectIds(trace *entmodel.GovernanceNotificationTracePayload) string {
-	return fmt.Sprintf("budget #%d / allocation #%d / request #%d", trace.BudgetId, trace.AllocationId, trace.RequestId)
-}
-
-func formatGovernanceUser(userId int, name string) string {
-	if userId <= 0 {
-		return safeNotifyValue(name, "admin")
+	reason := strings.TrimSpace(trace.Summary)
+	if delivery.ActionType == GovernanceActionQuotaRequestApproved {
+		// Workspace clients stored their localized default as the approval
+		// reason. It repeats the result and is not an actual approval note.
+		defaultReasons := []string{
+			"Approved in workspace",
+			i18n.Translate(i18n.LangZhCN, i18n.MsgEnterpriseGovernanceNotificationWorkspaceApproved),
+			i18n.Translate(i18n.LangZhTW, i18n.MsgEnterpriseGovernanceNotificationWorkspaceApproved),
+			"已在工作區核准",
+			"Approuvé dans l'espace de travail",
+			"ワークスペースで承認済み",
+			"Одобрено в рабочем пространстве",
+			"Đã phê duyệt trong không gian làm việc",
+		}
+		if slices.Contains(defaultReasons, reason) {
+			reason = ""
+		}
+	} else if reason == "Rejected in workspace" {
+		reason = i18n.Translate(i18n.LangZhCN, i18n.MsgEnterpriseGovernanceNotificationWorkspaceRejected)
 	}
-	if strings.TrimSpace(name) == "" {
-		return fmt.Sprintf("#%d", userId)
+	committedQuota := trace.CommittedQuota
+	if delivery.ActionType == GovernanceActionAllocationCreated && committedQuota == 0 && trace.QuotaDelta > 0 {
+		committedQuota = trace.QuotaDelta
 	}
-	return fmt.Sprintf("%s (#%d)", name, userId)
+	reclaimedQuota := int64(0)
+	if trace.QuotaDelta < 0 {
+		reclaimedQuota = -trace.QuotaDelta
+	}
+	return i18n.Translate(i18n.LangZhCN, key, map[string]any{
+		"Action":         i18n.Translate(i18n.LangZhCN, actionKey),
+		"Department":     trace.DepartmentName,
+		"Member":         firstNonEmptyGovernance(trace.TargetDisplayName, trace.TargetUsername),
+		"CommittedQuota": formatDisplayQuota(committedQuota),
+		"ReclaimedQuota": formatDisplayQuota(reclaimedQuota),
+		"RequestedQuota": formatDisplayQuota(trace.RequestedQuota), "ApprovedQuota": formatDisplayQuota(trace.ApprovedQuota),
+		"QuotaDelta": formatDisplayQuota(trace.QuotaDelta), "Reason": reason,
+		"OccurredAt": time.Unix(trace.OccurredAt, 0).In(location).Format("2006-01-02 15:04:05"),
+	})
 }

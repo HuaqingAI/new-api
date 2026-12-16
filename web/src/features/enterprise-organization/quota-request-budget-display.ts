@@ -35,14 +35,19 @@ export function enterpriseBudgetStatusLabel(
   const labels: Record<string, string> = {
     active: 'Active',
     approved: 'Approved',
+    canceled: 'Cancelled',
     cancelled: 'Cancelled',
     closed: 'Closed',
     expired: 'Expired',
+    failed: 'Failed',
     fulfilled: 'Fulfilled',
     paused: 'Paused',
+    pending: 'Pending',
     rejected: 'Rejected',
     revoked: 'Revoked',
+    running: 'Running',
     submitted: 'Submitted',
+    succeeded: 'Succeeded',
     superseded: 'Superseded',
   }
   return t(labels[status] ?? 'Unknown status')

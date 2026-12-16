@@ -17,12 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { z } from 'zod'
 
 import { EnterpriseDingTalk } from '@/features/enterprise-dingtalk'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/enterprise-dingtalk/')({
+  validateSearch: z.object({
+    tenant_id: z.coerce
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .catch(undefined),
+  }),
   beforeLoad: () => {
     const { auth } = useAuthStore.getState()
 
@@ -32,5 +41,10 @@ export const Route = createFileRoute('/_authenticated/enterprise-dingtalk/')({
       })
     }
   },
-  component: EnterpriseDingTalk,
+  component: DingTalkIntegrationRoute,
 })
+
+function DingTalkIntegrationRoute() {
+  const search = Route.useSearch()
+  return <EnterpriseDingTalk key={search.tenant_id ?? 'default'} />
+}

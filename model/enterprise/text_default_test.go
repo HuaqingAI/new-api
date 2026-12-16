@@ -8,6 +8,7 @@ import (
 
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -97,6 +98,114 @@ func TestDingTalkMigrationBackfillsAutoSyncAndConflictSourceConfiguredDatabases(
 			testDingTalkMigrationBackfill(t, db)
 		})
 	}
+}
+
+func TestDingTalkNotificationConfigMigration(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       string
+		dialector func(string) gorm.Dialector
+	}{
+		{name: "sqlite", dialector: func(string) gorm.Dialector { return sqlite.Open(":memory:") }},
+		{name: "mysql", env: "TEST_MYSQL_DSN", dialector: func(dsn string) gorm.Dialector { return mysql.Open(dsn) }},
+		{name: "postgres", env: "TEST_POSTGRES_DSN", dialector: func(dsn string) gorm.Dialector {
+			return postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dsn := strings.TrimSpace(os.Getenv(test.env))
+			if test.env != "" && dsn == "" {
+				t.Skip(test.env + " is not configured")
+			}
+			db, err := gorm.Open(test.dialector(dsn), &gorm.Config{})
+			require.NoError(t, err)
+			versionQuery := "SELECT version()"
+			if test.name == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("%s version: %s", test.name, version)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			require.NoError(t, db.Migrator().DropTable(&entmodel.DingTalkConfig{}))
+			for range 2 {
+				require.NoError(t, entmodel.Migrate(db))
+			}
+			fresh := entmodel.DingTalkConfig{TenantId: 17}
+			require.NoError(t, db.Create(&fresh).Error)
+			var freshStored entmodel.DingTalkConfig
+			require.NoError(t, db.First(&freshStored, fresh.Id).Error)
+			assert.False(t, freshStored.NotificationEnabled)
+			assert.Empty(t, freshStored.RobotCode)
+
+			require.NoError(t, db.Migrator().DropTable(&entmodel.DingTalkConfig{}))
+			require.NoError(t, db.AutoMigrate(&releasedDingTalkConfig{}))
+			legacy := releasedDingTalkConfig{
+				TenantId: 17, CorpId: "release-corp", AppKey: "release-app", AppSecret: "release-secret",
+				CallbackUrl: "https://example.com/oauth/dingtalk", SyncScope: "1,2", LoginEnabled: true,
+				SyncEnabled: true, AutoSyncOnLogin: true, ScheduledFullSyncEnabled: true,
+				ScheduledFullSyncCron: "0 11 * * *", ScheduledFullSyncTimezone: "Asia/Shanghai",
+				ScheduledFullSyncNextRunAt: 1800000000, ScheduledFullSyncLastRunAt: 1700000000,
+				ScheduledFullSyncLastTaskId: 23, ScheduledFullSyncLastStatus: "success",
+				ScheduledFullSyncLastError: "", ScheduledFullSyncRevision: 7, ScheduledFullSyncUpdatedAt: 1700000001,
+				CreatedAt: 1600000000, UpdatedAt: 1700000002,
+			}
+			require.NoError(t, db.Create(&legacy).Error)
+			for range 2 {
+				require.NoError(t, entmodel.Migrate(db))
+			}
+			var upgraded entmodel.DingTalkConfig
+			require.NoError(t, db.First(&upgraded, legacy.Id).Error)
+			var preserved releasedDingTalkConfig
+			require.NoError(t, db.First(&preserved, legacy.Id).Error)
+			assert.Equal(t, legacy, preserved)
+			assert.False(t, upgraded.NotificationEnabled)
+			assert.Empty(t, upgraded.RobotCode)
+			assert.True(t, db.Migrator().HasIndex(&entmodel.DingTalkConfig{}, "uq_enterprise_dingtalk_configs_tenant"))
+			assert.Error(t, db.Create(&entmodel.DingTalkConfig{TenantId: legacy.TenantId}).Error)
+
+			require.NoError(t, db.Model(&upgraded).Updates(map[string]any{"notification_enabled": true, "robot_code": "release-robot"}).Error)
+			for range 2 {
+				require.NoError(t, entmodel.Migrate(db))
+			}
+			require.NoError(t, db.First(&upgraded, legacy.Id).Error)
+			assert.True(t, upgraded.NotificationEnabled)
+			assert.Equal(t, "release-robot", upgraded.RobotCode)
+		})
+	}
+}
+
+// releasedDingTalkConfig matches v0.3.7-20261211155845 before notification settings.
+type releasedDingTalkConfig struct {
+	Id                          int    `gorm:"primaryKey"`
+	TenantId                    int    `gorm:"type:int;not null;default:0;uniqueIndex:uq_enterprise_dingtalk_configs_tenant"`
+	CorpId                      string `gorm:"type:varchar(128);not null;default:''"`
+	AppKey                      string `gorm:"type:varchar(128);not null;default:''"`
+	AppSecret                   string `gorm:"type:varchar(512);not null;default:''"`
+	CallbackUrl                 string `gorm:"type:varchar(1024);not null;default:''"`
+	SyncScope                   string `gorm:"type:text;not null"`
+	LoginEnabled                bool   `gorm:"not null;default:false"`
+	SyncEnabled                 bool   `gorm:"not null;default:false"`
+	AutoSyncOnLogin             bool   `gorm:"type:boolean;not null;default:false"`
+	ScheduledFullSyncEnabled    bool   `gorm:"type:boolean;not null;default:false"`
+	ScheduledFullSyncCron       string `gorm:"type:varchar(128);not null;default:'0 0 * * *'"`
+	ScheduledFullSyncTimezone   string `gorm:"type:varchar(64);not null;default:'Asia/Shanghai'"`
+	ScheduledFullSyncNextRunAt  int64  `gorm:"type:bigint;not null;default:0"`
+	ScheduledFullSyncLastRunAt  int64  `gorm:"type:bigint;not null;default:0"`
+	ScheduledFullSyncLastTaskId int    `gorm:"type:int;not null;default:0"`
+	ScheduledFullSyncLastStatus string `gorm:"type:varchar(32);not null;default:''"`
+	ScheduledFullSyncLastError  string `gorm:"type:varchar(1024);not null;default:''"`
+	ScheduledFullSyncRevision   int64  `gorm:"type:bigint;not null;default:1"`
+	ScheduledFullSyncUpdatedAt  int64  `gorm:"type:bigint;not null;default:0"`
+	CreatedAt                   int64  `gorm:"autoCreateTime;column:created_at"`
+	UpdatedAt                   int64  `gorm:"autoUpdateTime;column:updated_at"`
+}
+
+func (releasedDingTalkConfig) TableName() string {
+	return "enterprise_dingtalk_configs"
 }
 
 func testDingTalkMigrationBackfill(t *testing.T, db *gorm.DB) {

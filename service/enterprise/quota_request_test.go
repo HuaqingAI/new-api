@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
@@ -112,10 +111,7 @@ func TestQuotaRequestApproveKeepsFulfilledWhenNotificationChannelMissing(t *test
 	dispatchSvc := entservice.NewGovernanceNotificationDispatchServiceForTest(
 		db,
 		func() time.Time { return time.Unix(time.Now().Unix()+10, 0) },
-		func(string, string, dto.Notify) error {
-			t.Fatal("webhook sender should not run without a configured governance channel")
-			return nil
-		},
+		nil,
 	)
 	_, err = dispatchSvc.DispatchDueDeliveries(context.Background(), 10)
 	require.NoError(t, err)

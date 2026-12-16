@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	controllerenterprise "github.com/QuantumNous/new-api/controller/enterprise"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
@@ -87,8 +89,12 @@ func TestDingTalkSyncFullSyncCreatesTreeUsersMembershipsAndIsIdempotent(t *testi
 	require.Equal(t, constant.DingTalkSyncTaskStatusSucceeded, second.Status)
 	require.Equal(t, 0, second.DepartmentsCreated)
 	require.Equal(t, 0, second.UsersCreated)
+	assert.Zero(t, second.UsersUpdated, "refreshing identical identities is not a user update")
 	require.Equal(t, 0, second.MembershipsCreated)
 	require.Greater(t, second.SkippedCount, 0)
+	assert.Contains(t, first.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "owner", Created: 1})
+	assert.Contains(t, second.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "owner", Unchanged: 1})
+	assert.Contains(t, second.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "user", Unchanged: 2})
 
 	var departmentCount int64
 	require.NoError(t, db.Model(&entmodel.Department{}).Where("source_type = ?", constant.DepartmentSourceTypeDingTalk).Count(&departmentCount).Error)
@@ -106,6 +112,265 @@ func TestDingTalkSyncFullSyncCreatesTreeUsersMembershipsAndIsIdempotent(t *testi
 	var ownerCount int64
 	require.NoError(t, db.Model(&entmodel.DepartmentRole{}).Where("source = ? AND effect = ?", constant.EnterpriseDepartmentRoleSourceDingTalkOwner, constant.EnterpriseDepartmentRoleEffectAllow).Count(&ownerCount).Error)
 	require.Equal(t, int64(1), ownerCount)
+	require.NoError(t, db.Model(&entmodel.DepartmentRole{}).Where("source = ?", constant.EnterpriseDepartmentRoleSourceDingTalkOwner).Update("status", constant.EnterpriseDepartmentRoleStatusInactive).Error)
+	third, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+	require.NoError(t, err)
+	assert.Contains(t, third.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "owner", Updated: 1})
+}
+
+func TestDingTalkSyncResultDetails(t *testing.T) {
+	svc, db := newDingTalkSyncTestService(t, fakeDingTalkSyncClient{})
+	router := gin.New()
+	router.GET("/sync/tasks/latest", controllerenterprise.GetLatestDingTalkSyncTask)
+	router.GET("/sync/tasks/:id", controllerenterprise.GetDingTalkSyncTask)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/sync/tasks/latest", nil))
+	var payload struct {
+		Success bool                             `json:"success"`
+		Data    *entservice.DingTalkSyncTaskItem `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+	assert.True(t, payload.Success)
+	assert.Nil(t, payload.Data, "no previous task is a successful empty result")
+
+	departments := []entmodel.Department{
+		{TenantId: 0, Name: "Engineering", SourceType: constant.DepartmentSourceTypeDingTalk, ExternalId: "10"},
+		{TenantId: 1, Name: "Other company", SourceType: constant.DepartmentSourceTypeDingTalk, ExternalId: "10"},
+	}
+	require.NoError(t, db.Create(&departments).Error)
+	users := []model.User{
+		{Username: "alice", DisplayName: "Alice", AffCode: "alice"},
+		{Username: "other", DisplayName: "Other user", AffCode: "other"},
+		{Username: "oauth-only", DisplayName: "Unrelated OAuth user", AffCode: "oauth"},
+	}
+	require.NoError(t, db.Create(&users).Error)
+	identities := []entmodel.DingTalkIdentity{
+		{TenantId: 0, IdentityKey: "user:staff", ExternalUserId: "staff", UserId: users[0].Id},
+		{TenantId: 1, IdentityKey: "user:staff", ExternalUserId: "staff", UserId: users[1].Id},
+		{TenantId: 0, IdentityKey: "open:unrelated", UserId: users[2].Id},
+	}
+	require.NoError(t, db.Create(&identities).Error)
+	require.NoError(t, db.Create(&entmodel.DingTalkSyncConflict{TenantId: 0, ExternalUserId: "pending", Name: "Pending employee", ConflictType: "email"}).Error)
+	old := entmodel.DingTalkSyncTask{TenantId: 0, Status: "succeeded"}
+	latest := entmodel.DingTalkSyncTask{TenantId: 0, Status: "failed", FailedCount: 2, TriggerSource: "scheduled"}
+	other := entmodel.DingTalkSyncTask{TenantId: 1, Status: "succeeded"}
+	require.NoError(t, db.Create(&old).Error)
+	require.NoError(t, db.Create(&latest).Error)
+	require.NoError(t, db.Create(&other).Error)
+	logs := []entmodel.DingTalkSyncLog{
+		{TaskId: latest.Id, ObjectType: "department", ObjectExternalId: "10", Action: "skipped", Status: "skipped", Message: "department_unchanged"},
+		{TaskId: latest.Id, ObjectType: "user", ObjectExternalId: "staff", Action: "skipped", Status: "skipped", Message: "user_identity_unchanged"},
+		{TaskId: latest.Id, ObjectType: "membership", ObjectExternalId: "staff", Action: "updated", Status: "success", Message: "membership_updated"},
+		{TaskId: latest.Id, ObjectType: "user", ObjectExternalId: "10", Action: "failed", Status: "failed", Message: "department_users_failed"},
+		{TaskId: latest.Id, ObjectType: "conflict", ObjectExternalId: "pending", Action: "conflict_pending", Status: "warning", Message: "user_conflict_pending"},
+		{TaskId: latest.Id, ObjectType: "owner", ObjectExternalId: "staff", Action: "created", Status: "success", Message: "owner_fact_created"},
+		{TaskId: latest.Id, ObjectType: "sync", Action: "failed", Status: "failed", Message: "sync_failed"},
+		{TaskId: other.Id, TenantId: 1, ObjectType: "department", ObjectExternalId: "10", Action: "created", Status: "success", Message: "department_created"},
+	}
+	require.NoError(t, db.Create(&logs).Error)
+
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/sync/tasks/latest", nil))
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+	require.True(t, payload.Success)
+	require.NotNil(t, payload.Data)
+	assert.Equal(t, latest.Id, payload.Data.Id)
+	assert.ElementsMatch(t, []entservice.DingTalkSyncObjectSummary{
+		{ObjectType: "department", Unchanged: 1}, {ObjectType: "user", Unchanged: 1, Failed: 1},
+		{ObjectType: "membership", Updated: 1}, {ObjectType: "owner", Created: 1},
+		{ObjectType: "conflict", Skipped: 1}, {ObjectType: "sync", Failed: 1},
+	}, payload.Data.ObjectSummary)
+	otherResult, err := svc.GetLatestTask(t.Context(), 1)
+	require.NoError(t, err)
+	require.NotNil(t, otherResult)
+	assert.Equal(t, other.Id, otherResult.Id)
+	assert.Contains(t, otherResult.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "department", Created: 1})
+	empty, err := svc.GetLatestTask(t.Context(), 2)
+	require.NoError(t, err)
+	assert.Nil(t, empty)
+	oldResult, err := svc.GetTask(t.Context(), old.Id)
+	require.NoError(t, err)
+	assert.Contains(t, oldResult.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "department"})
+
+	tenantId := 0
+	page, err := svc.ListLogs(t.Context(), entservice.DingTalkSyncLogQuery{TenantId: &tenantId, TaskId: &latest.Id, PageSize: 3})
+	require.NoError(t, err)
+	assert.Equal(t, 7, page.Total)
+	require.Len(t, page.Items, 3)
+	assert.Equal(t, "", page.Items[0].ObjectName)
+	assert.Equal(t, "Alice", page.Items[1].ObjectName)
+	assert.Equal(t, "Pending employee", page.Items[2].ObjectName)
+	page, err = svc.ListLogs(t.Context(), entservice.DingTalkSyncLogQuery{TenantId: &tenantId, TaskId: &latest.Id, Page: 2, PageSize: 3})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 3)
+	assert.Equal(t, "Engineering", page.Items[0].ObjectName, "a department user-list error names the department")
+	assert.Equal(t, "Alice", page.Items[1].ObjectName)
+	assert.Equal(t, "Alice", page.Items[2].ObjectName)
+	failed, err := svc.ListLogs(t.Context(), entservice.DingTalkSyncLogQuery{TenantId: &tenantId, TaskId: &latest.Id, Status: "failed"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, failed.Total)
+	for _, item := range failed.Items {
+		assert.Equal(t, latest.Id, item.TaskId)
+		assert.Equal(t, "failed", item.Status)
+	}
+	collidingUsers := []model.User{
+		{Username: "old-company-user", DisplayName: "Old company user", AffCode: "oldco"},
+		{Username: "new-company-user", DisplayName: "New company user", AffCode: "newco"},
+	}
+	require.NoError(t, db.Create(&collidingUsers).Error)
+	collidingIdentities := []entmodel.DingTalkIdentity{
+		{TenantId: 0, CorpId: "old-corp", IdentityKey: "union:old", ExternalUserId: "reused", UserId: collidingUsers[0].Id},
+		{TenantId: 0, CorpId: "new-corp", IdentityKey: "union:new", ExternalUserId: "reused", UserId: collidingUsers[1].Id},
+	}
+	require.NoError(t, db.Create(&collidingIdentities).Error)
+	require.NoError(t, db.Create(&entmodel.DingTalkSyncConflict{TenantId: 0, ExternalUserId: "reused", Name: "Ambiguous conflict name", ConflictType: "email"}).Error)
+	require.NoError(t, db.Create(&entmodel.DingTalkSyncLog{TaskId: old.Id, ObjectType: "user", ObjectExternalId: "reused", Action: "updated", Status: "success", Message: "user_identity_updated"}).Error)
+	ambiguous, err := svc.ListLogs(t.Context(), entservice.DingTalkSyncLogQuery{TenantId: &tenantId, TaskId: &old.Id})
+	require.NoError(t, err)
+	require.Len(t, ambiguous.Items, 1)
+	assert.Empty(t, ambiguous.Items[0].ObjectName, "an external ID reused across companies must not name an arbitrary user or fall back to an ambiguous conflict")
+}
+
+func TestDingTalkSyncIdentityRefresh(t *testing.T) {
+	client := fakeDingTalkSyncClient{
+		departmentsByParent: map[int64][]entservice.DingTalkDepartmentInfo{1: {{DeptId: 10, Name: "Engineering"}}},
+		usersByDepartment:   map[int64][]entservice.DingTalkDepartmentUserInfo{10: {{UserId: "staff", UnionId: "union", Name: "Alice", Email: "alice@example.com", Mobile: "13800000000"}}},
+	}
+	t.Run("only real identity differences count as updates", func(t *testing.T) {
+		svc, db := newDingTalkSyncTestService(t, client)
+		_, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+		require.NoError(t, err)
+		var before model.User
+		require.NoError(t, db.First(&before).Error)
+		task, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+		require.NoError(t, err)
+		assert.Zero(t, task.UsersUpdated)
+		assert.Contains(t, task.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "user", Unchanged: 1})
+		client.usersByDepartment[10][0].Mobile = "13900000000"
+		task, err = svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+		require.NoError(t, err)
+		assert.Equal(t, 1, task.UsersUpdated)
+		assert.Contains(t, task.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "user", Updated: 1})
+		var identity entmodel.DingTalkIdentity
+		require.NoError(t, db.First(&identity).Error)
+		assert.Equal(t, "13900000000", identity.Mobile)
+		assert.Equal(t, before.Id, identity.UserId)
+		var after model.User
+		require.NoError(t, db.First(&after, before.Id).Error)
+		assert.Equal(t, before, after, "identity refresh must not modify local credentials, role, status or profile")
+	})
+	for _, operation := range []string{"create", "update", "lookup"} {
+		t.Run(operation+" failure cannot report success or leave a partial binding", func(t *testing.T) {
+			failureClient := client
+			failureClient.usersByDepartment = map[int64][]entservice.DingTalkDepartmentUserInfo{10: {{UserId: "staff", UnionId: "union", Name: "Alice", Email: "alice@example.com", Mobile: "13800000000"}}}
+			svc, db := newDingTalkSyncTestService(t, failureClient)
+			if operation != "create" {
+				_, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+				require.NoError(t, err)
+				failureClient.usersByDepartment[10][0].Mobile = "13700000000"
+			}
+			callback := func(tx *gorm.DB) {
+				if tx.Statement.Schema != nil && tx.Statement.Schema.Table == (entmodel.DingTalkIdentity{}).TableName() {
+					tx.AddError(errors.New("database write denied with secret details"))
+				}
+			}
+			switch operation {
+			case "create":
+				require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:identity_failure", callback))
+			case "update":
+				require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:identity_failure", callback))
+			case "lookup":
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:identity_failure", callback))
+			}
+			task, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+			require.NoError(t, err)
+			require.NoError(t, db.Callback().Create().Remove("test:identity_failure"))
+			require.NoError(t, db.Callback().Update().Remove("test:identity_failure"))
+			require.NoError(t, db.Callback().Query().Remove("test:identity_failure"))
+			assert.Equal(t, "failed", task.Status)
+			assert.Equal(t, 1, task.FailedCount)
+			assert.Zero(t, task.UsersCreated)
+			assert.Zero(t, task.UsersUpdated)
+			assert.Contains(t, task.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "user", Failed: 1})
+			assert.NotContains(t, task.ErrorSummary, "secret")
+			logs, err := svc.ListLogs(t.Context(), entservice.DingTalkSyncLogQuery{TaskId: &task.Id, ObjectType: "user"})
+			require.NoError(t, err)
+			require.Len(t, logs.Items, 1)
+			assert.Equal(t, "failed", logs.Items[0].Status)
+			assert.NotContains(t, logs.Items[0].Message, "secret")
+			if operation == "create" {
+				var users, identities, memberships int64
+				require.NoError(t, db.Model(&model.User{}).Count(&users).Error)
+				require.NoError(t, db.Model(&entmodel.DingTalkIdentity{}).Count(&identities).Error)
+				require.NoError(t, db.Model(&entmodel.UserDepartment{}).Count(&memberships).Error)
+				assert.Zero(t, users)
+				assert.Zero(t, identities)
+				assert.Zero(t, memberships)
+			}
+		})
+	}
+	for _, reassigned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("concurrent refresh reassigned=%t", reassigned), func(t *testing.T) {
+			raceClient := client
+			raceClient.usersByDepartment = map[int64][]entservice.DingTalkDepartmentUserInfo{10: {{UserId: "staff", UnionId: "union", Name: "Alice", Email: "alice@example.com", Mobile: "13800000000"}}}
+			svc, db := newDingTalkSyncTestService(t, raceClient)
+			_, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+			require.NoError(t, err)
+			var original entmodel.DingTalkIdentity
+			require.NoError(t, db.First(&original).Error)
+			other := model.User{Username: "different-user", DisplayName: "Different user", AffCode: "diff"}
+			require.NoError(t, db.Create(&other).Error)
+			raceClient.usersByDepartment[10][0].Mobile = "13600000000"
+			fixedTime := time.Unix(1800000000, 0)
+			frozenDB := db.Session(&gorm.Session{NowFunc: func() time.Time { return fixedTime }})
+			svc = entservice.NewDingTalkSyncService(frozenDB, raceClient)
+			interleaving, interleaved := false, false
+			var affectedRows int64 = -1
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:concurrent_identity_refresh", func(tx *gorm.DB) {
+				if interleaving || interleaved || tx.Statement.Schema == nil || tx.Statement.Schema.Table != (entmodel.DingTalkIdentity{}).TableName() {
+					return
+				}
+				interleaving, interleaved = true, true
+				updates := make(map[string]any)
+				maps.Copy(updates, tx.Statement.Dest.(map[string]any))
+				if reassigned {
+					updates["user_id"] = other.Id
+				}
+				// Interleave the competing write on the same connection, with a fixed
+				// timestamp so MySQL observes an update with zero changed rows.
+				tx.AddError(tx.Session(&gorm.Session{NewDB: true, SkipDefaultTransaction: true}).Model(&entmodel.DingTalkIdentity{}).Where("id = ?", original.Id).Updates(updates).Error)
+				interleaving = false
+			}))
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:concurrent_identity_result", func(tx *gorm.DB) {
+				if !interleaving && tx.Statement.Schema != nil && tx.Statement.Schema.Table == (entmodel.DingTalkIdentity{}).TableName() {
+					affectedRows = tx.RowsAffected
+				}
+			}))
+			task, err := svc.StartFullSync(t.Context(), entservice.DingTalkSyncStartInput{RunInline: true})
+			require.NoError(t, err)
+			require.NoError(t, db.Callback().Update().Remove("test:concurrent_identity_refresh"))
+			require.NoError(t, db.Callback().Update().Remove("test:concurrent_identity_result"))
+			require.True(t, interleaved)
+			var current entmodel.DingTalkIdentity
+			require.NoError(t, db.First(&current, original.Id).Error)
+			assert.Equal(t, "13600000000", current.Mobile)
+			if reassigned {
+				assert.Zero(t, affectedRows)
+				assert.Equal(t, "failed", task.Status)
+				assert.Equal(t, 1, task.FailedCount)
+				assert.Equal(t, other.Id, current.UserId, "sync must not restore a binding that another operation reassigned")
+			} else {
+				assert.Equal(t, "succeeded", task.Status)
+				assert.Zero(t, task.FailedCount)
+				assert.Equal(t, original.UserId, current.UserId)
+				if db.Dialector.Name() == "mysql" {
+					assert.Zero(t, affectedRows, "exercise MySQL changed-row semantics with a real no-op write")
+					assert.Zero(t, task.UsersUpdated)
+					assert.Contains(t, task.ObjectSummary, entservice.DingTalkSyncObjectSummary{ObjectType: "user", Unchanged: 1})
+				}
+			}
+		})
+	}
 }
 
 func TestDingTalkSyncInactivatesStaleOwnerFactWithoutTouchingManualOverrides(t *testing.T) {
@@ -726,7 +991,38 @@ func TestDingTalkSyncLogsFailuresWithoutRollback(t *testing.T) {
 
 func newDingTalkSyncTestService(t *testing.T, client fakeDingTalkSyncClient) (*entservice.DingTalkSyncService, *gorm.DB) {
 	t.Helper()
-	_, db := newDingTalkConfigTestService(t)
+	var db *gorm.DB
+	switch os.Getenv("TEST_DINGTALK_DB_DIALECT") {
+	case "mysql", "postgres":
+		var dialector gorm.Dialector
+		if os.Getenv("TEST_DINGTALK_DB_DIALECT") == "mysql" {
+			require.NotEmpty(t, os.Getenv("TEST_MYSQL_DSN"))
+			dialector = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+		} else {
+			require.NotEmpty(t, os.Getenv("TEST_POSTGRES_DSN"))
+			dialector = postgres.Open(os.Getenv("TEST_POSTGRES_DSN"))
+		}
+		var err error
+		db, err = gorm.Open(dialector, &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		tables := []any{&model.User{}, &model.Log{}, &entmodel.Department{}, &entmodel.UserDepartment{}, &entmodel.DepartmentRole{}, &entmodel.DingTalkConfig{}, &entmodel.DingTalkIdentity{}, &entmodel.DingTalkSyncTask{}, &entmodel.DingTalkSyncLog{}, &entmodel.DingTalkSyncConflict{}}
+		require.NoError(t, db.Migrator().DropTable(tables...))
+		require.NoError(t, db.AutoMigrate(tables...))
+		t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+	default:
+		_, db = newDingTalkConfigTestService(t)
+	}
+	previousDB, previousLogDB, previousRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = previousDB, previousLogDB, previousRedis
+		common.SetDatabaseTypes(previousType, previousLogType)
+	})
+	common.SetMainDatabaseType(common.DatabaseType(db.Dialector.Name()))
 	model.DB = db
 	model.LOG_DB = db
 	common.RedisEnabled = false

@@ -141,7 +141,20 @@ func (s *DingTalkSyncService) syncDepartmentUsers(ctx context.Context, taskId in
 }
 
 func (s *DingTalkSyncService) upsertDingTalkDepartmentOwner(ctx context.Context, taskId int, tenantId int, departmentId int, userId int, externalUserId string) {
-	role, err := NewPermissionService(s.db.WithContext(ctx)).UpsertDingTalkDepartmentOwner(DepartmentAdminRoleInput{
+	var existing entmodel.DepartmentRole
+	err := s.db.WithContext(ctx).Where("tenant_id = ? AND user_id = ? AND department_id = ? AND role = ? AND source = ?", tenantId, userId, departmentId, constant.EnterpriseDepartmentRoleDeptAdmin, constant.EnterpriseDepartmentRoleSourceDingTalkOwner).First(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectOwner, externalUserId, "owner_fact_lookup_failed")
+		return
+	}
+	action, status, message := constant.DingTalkSyncLogActionCreated, constant.DingTalkSyncLogStatusSuccess, "owner_fact_created"
+	if err == nil {
+		action, message = constant.DingTalkSyncLogActionUpdated, "owner_fact_updated"
+		if existing.Effect == constant.EnterpriseDepartmentRoleEffectAllow && existing.ExternalSource == constant.EnterpriseExternalSourceDingTalk && existing.Status == constant.EnterpriseDepartmentRoleStatusActive {
+			action, status, message = constant.DingTalkSyncLogActionSkipped, constant.DingTalkSyncLogStatusSkipped, "owner_fact_unchanged"
+		}
+	}
+	_, err = NewPermissionService(s.db.WithContext(ctx)).UpsertDingTalkDepartmentOwner(DepartmentAdminRoleInput{
 		TenantId:     tenantId,
 		UserId:       userId,
 		DepartmentId: departmentId,
@@ -150,13 +163,10 @@ func (s *DingTalkSyncService) upsertDingTalkDepartmentOwner(ctx context.Context,
 		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectOwner, externalUserId, "owner_fact_upsert_failed")
 		return
 	}
-	action := constant.DingTalkSyncLogActionCreated
-	message := "owner_fact_created"
-	if role.UpdatedAt > role.CreatedAt {
-		action = constant.DingTalkSyncLogActionUpdated
-		message = "owner_fact_updated"
+	if status == constant.DingTalkSyncLogStatusSkipped {
+		s.incrementTaskCounter(ctx, taskId, "skipped_count", 1)
 	}
-	s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectOwner, ObjectExternalId: externalUserId, Action: action, Status: constant.DingTalkSyncLogStatusSuccess, Message: message})
+	s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectOwner, ObjectExternalId: externalUserId, Action: action, Status: status, Message: message})
 }
 
 func (s *DingTalkSyncService) upsertUser(ctx context.Context, taskId int, tenantId int, corpId string, dingTalkUser DingTalkDepartmentUserInfo) (*model.User, bool) {
@@ -179,9 +189,18 @@ func (s *DingTalkSyncService) upsertUser(ctx context.Context, taskId int, tenant
 			s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectUser, dingTalkUser.UserId, "bound_user_lookup_failed")
 			return nil, false
 		}
-		s.updateDingTalkIdentity(ctx, tenantId, corpId, dingTalkUser, existing.Id)
-		s.incrementTaskCounter(ctx, taskId, "users_updated", 1)
-		s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectUser, ObjectExternalId: dingTalkUser.UserId, Action: constant.DingTalkSyncLogActionUpdated, Status: constant.DingTalkSyncLogStatusSuccess, Message: "user_identity_updated"})
+		changed, err := s.updateDingTalkIdentity(ctx, tenantId, corpId, dingTalkUser, existing.Id)
+		if err != nil {
+			s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectUser, dingTalkUser.UserId, "user_identity_update_failed")
+			return nil, false
+		}
+		if changed {
+			s.incrementTaskCounter(ctx, taskId, "users_updated", 1)
+			s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectUser, ObjectExternalId: dingTalkUser.UserId, Action: constant.DingTalkSyncLogActionUpdated, Status: constant.DingTalkSyncLogStatusSuccess, Message: "user_identity_updated"})
+		} else {
+			s.incrementTaskCounter(ctx, taskId, "skipped_count", 1)
+			s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectUser, ObjectExternalId: dingTalkUser.UserId, Action: constant.DingTalkSyncLogActionSkipped, Status: constant.DingTalkSyncLogStatusSkipped, Message: "user_identity_unchanged"})
+		}
 		return &existing, true
 	}
 
@@ -215,11 +234,18 @@ func (s *DingTalkSyncService) upsertUser(ctx context.Context, taskId int, tenant
 		Role:        common.RoleCommonUser,
 		Status:      common.UserStatusEnabled,
 	}
-	if err := user.InsertWithTx(s.db.WithContext(ctx), 0); err != nil {
-		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectUser, dingTalkUser.UserId, "user_create_failed")
+	failureMessage := "user_create_failed"
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := user.InsertWithTx(tx, 0); err != nil {
+			return err
+		}
+		failureMessage = "user_identity_create_failed"
+		_, err := NewDingTalkSyncService(tx, s.client).updateDingTalkIdentity(ctx, tenantId, corpId, dingTalkUser, user.Id)
+		return err
+	}); err != nil {
+		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectUser, dingTalkUser.UserId, failureMessage)
 		return nil, false
 	}
-	s.updateDingTalkIdentity(ctx, tenantId, corpId, dingTalkUser, user.Id)
 	s.incrementTaskCounter(ctx, taskId, "users_created", 1)
 	s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: constant.DingTalkSyncObjectUser, ObjectExternalId: dingTalkUser.UserId, Action: constant.DingTalkSyncLogActionCreated, Status: constant.DingTalkSyncLogStatusSuccess, Message: "user_created"})
 	return &user, true

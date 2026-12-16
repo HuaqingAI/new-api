@@ -23,7 +23,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -31,6 +31,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { enterpriseDingTalkQueryKey } from '../api'
 import { EnterpriseDingTalk } from '../index'
 import type { DingTalkConfig } from '../types'
 
@@ -51,9 +52,12 @@ async function renderSettings() {
     created_at: 0,
     updated_at: 0,
   }
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/enterprise/dingtalk/config') {
       return { data: { success: true, data: config } }
+    }
+    if (url === '/api/enterprise/dingtalk/sync/tasks/latest') {
+      return { data: { success: true, data: null } }
     }
     if (
       url === '/api/enterprise/dingtalk/sync/logs' ||
@@ -87,7 +91,7 @@ async function renderSettings() {
   )
   const callback = await screen.findByRole('textbox', { name: 'Callback URL' })
   await waitFor(() => expect(callback).toHaveValue(config.callback_url))
-  return { callback, put }
+  return { callback, put, get, config }
 }
 
 afterEach(() => {
@@ -96,6 +100,35 @@ afterEach(() => {
 })
 
 describe('DingTalk callback URL validation', () => {
+  it('preserves unsaved callback edits when a background sync refreshes saved configuration', async () => {
+    const { callback, get, config } = await renderSettings()
+    const user = userEvent.setup()
+    const draftUrl = 'https://draft.example.com/oauth/dingtalk'
+    await user.clear(callback)
+    await user.type(callback, draftUrl)
+    get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...config,
+          scheduled_full_sync_last_status: 'succeeded',
+          app_key: 'updated-app',
+        },
+      },
+    })
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: enterpriseDingTalkQueryKey })
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'App Key' })).toHaveValue(
+        'updated-app'
+      )
+    )
+    expect(callback).toHaveValue(draftUrl)
+  })
+
   it.each([
     'http://127.0.0.1:3001/oauth/dingtalk',
     'http://gateway.example.com/oauth/dingtalk',

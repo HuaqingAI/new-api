@@ -125,38 +125,64 @@ func (s *DingTalkSyncService) disableStaleRecords(ctx context.Context, taskId in
 	}
 }
 
-func (s *DingTalkSyncService) updateDingTalkIdentity(ctx context.Context, tenantId int, corpId string, dingTalkUser DingTalkDepartmentUserInfo, userId int) {
+func (s *DingTalkSyncService) updateDingTalkIdentity(ctx context.Context, tenantId int, corpId string, dingTalkUser DingTalkDepartmentUserInfo, userId int) (bool, error) {
 	identityKey := dingtalkSyncIdentityKey(dingTalkUser)
 	if identityKey == "" {
-		return
+		return false, ErrDingTalkOAuthIdentityMissing
 	}
 	var existing entmodel.DingTalkIdentity
 	err := s.db.WithContext(ctx).Where("tenant_id = ? AND identity_key = ?", tenantId, identityKey).First(&existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return
+		return false, err
+	}
+	desired := entmodel.DingTalkIdentity{
+		TenantId:       tenantId,
+		CorpId:         strings.TrimSpace(corpId),
+		IdentityKey:    identityKey,
+		UnionId:        strings.TrimSpace(dingTalkUser.UnionId),
+		ExternalUserId: strings.TrimSpace(dingTalkUser.UserId),
+		Mobile:         strings.TrimSpace(dingTalkUser.Mobile),
+		UserId:         userId,
+		Status:         DingTalkIdentityStatusActive,
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		_ = s.db.WithContext(ctx).Create(&entmodel.DingTalkIdentity{
-			TenantId:       tenantId,
-			CorpId:         strings.TrimSpace(corpId),
-			IdentityKey:    identityKey,
-			UnionId:        strings.TrimSpace(dingTalkUser.UnionId),
-			ExternalUserId: strings.TrimSpace(dingTalkUser.UserId),
-			Mobile:         strings.TrimSpace(dingTalkUser.Mobile),
-			UserId:         userId,
-			Status:         DingTalkIdentityStatusActive,
-		}).Error
-		return
+		err := s.db.WithContext(ctx).Create(&desired).Error
+		return err == nil, err
 	}
-	_ = s.db.WithContext(ctx).Model(&existing).Updates(map[string]any{
-		"corp_id":          strings.TrimSpace(corpId),
-		"identity_key":     identityKey,
-		"union_id":         strings.TrimSpace(dingTalkUser.UnionId),
-		"external_user_id": strings.TrimSpace(dingTalkUser.UserId),
-		"mobile":           strings.TrimSpace(dingTalkUser.Mobile),
-		"user_id":          userId,
+	if existing.UserId != userId {
+		return false, ErrDingTalkOAuthBindingConflict
+	}
+	if sameDingTalkSyncIdentity(existing, desired) {
+		return false, nil
+	}
+	result := s.db.WithContext(ctx).Model(&existing).Where("tenant_id = ? AND identity_key = ? AND user_id = ?", tenantId, identityKey, userId).Updates(map[string]any{
+		"corp_id":          desired.CorpId,
+		"union_id":         desired.UnionId,
+		"external_user_id": desired.ExternalUserId,
+		"mobile":           desired.Mobile,
 		"status":           DingTalkIdentityStatusActive,
-	}).Error
+	})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		var current entmodel.DingTalkIdentity
+		err := s.db.WithContext(ctx).Where("tenant_id = ? AND identity_key = ? AND user_id = ?", tenantId, identityKey, userId).First(&current).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+		if err != nil || !sameDingTalkSyncIdentity(current, desired) {
+			return false, ErrDingTalkOAuthBindingConflict
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func sameDingTalkSyncIdentity(current entmodel.DingTalkIdentity, desired entmodel.DingTalkIdentity) bool {
+	return current.TenantId == desired.TenantId && current.IdentityKey == desired.IdentityKey && current.UserId == desired.UserId &&
+		current.CorpId == desired.CorpId && current.UnionId == desired.UnionId && current.ExternalUserId == desired.ExternalUserId &&
+		current.Mobile == desired.Mobile && current.Status == desired.Status
 }
 
 func (s *DingTalkSyncService) availableSyncUsername(dingTalkUser DingTalkDepartmentUserInfo) string {
@@ -289,11 +315,197 @@ func truncateSyncText(value string, limit int) string {
 }
 
 func mapDingTalkSyncTask(task entmodel.DingTalkSyncTask) DingTalkSyncTaskItem {
-	return DingTalkSyncTaskItem(task)
+	return DingTalkSyncTaskItem{
+		Id:                  task.Id,
+		TenantId:            task.TenantId,
+		Mode:                task.Mode,
+		Status:              task.Status,
+		Progress:            task.Progress,
+		DepartmentsCreated:  task.DepartmentsCreated,
+		DepartmentsUpdated:  task.DepartmentsUpdated,
+		DepartmentsDisabled: task.DepartmentsDisabled,
+		UsersCreated:        task.UsersCreated,
+		UsersUpdated:        task.UsersUpdated,
+		MembershipsCreated:  task.MembershipsCreated,
+		MembershipsUpdated:  task.MembershipsUpdated,
+		MembershipsDisabled: task.MembershipsDisabled,
+		SkippedCount:        task.SkippedCount,
+		FailedCount:         task.FailedCount,
+		ErrorSummary:        task.ErrorSummary,
+		CreatedBy:           task.CreatedBy,
+		StartedAt:           task.StartedAt,
+		FinishedAt:          task.FinishedAt,
+		CreatedAt:           task.CreatedAt,
+		UpdatedAt:           task.UpdatedAt,
+		TriggerSource:       task.TriggerSource,
+		ScheduledFor:        task.ScheduledFor,
+		ScheduleRevision:    task.ScheduleRevision,
+		ActiveKey:           task.ActiveKey,
+		RunnerId:            task.RunnerId,
+		ObjectSummary:       []DingTalkSyncObjectSummary{},
+	}
 }
 
 func mapDingTalkSyncLog(log entmodel.DingTalkSyncLog) DingTalkSyncLogItem {
-	return DingTalkSyncLogItem(log)
+	return DingTalkSyncLogItem{
+		Id:               log.Id,
+		TaskId:           log.TaskId,
+		TenantId:         log.TenantId,
+		ObjectType:       log.ObjectType,
+		ObjectExternalId: log.ObjectExternalId,
+		Action:           log.Action,
+		Status:           log.Status,
+		Message:          log.Message,
+		CreatedAt:        log.CreatedAt,
+	}
+}
+
+func (s *DingTalkSyncService) taskObjectSummary(ctx context.Context, taskId int) ([]DingTalkSyncObjectSummary, error) {
+	var groups []struct {
+		ObjectType string
+		Action     string
+		Status     string
+		Message    string
+		Count      int
+	}
+	if err := s.db.WithContext(ctx).Model(&entmodel.DingTalkSyncLog{}).
+		Select("object_type, action, status, message, COUNT(*) AS count").
+		Where("task_id = ?", taskId).Group("object_type, action, status, message").Order("object_type").Scan(&groups).Error; err != nil {
+		return nil, err
+	}
+	summary := []DingTalkSyncObjectSummary{
+		{ObjectType: constant.DingTalkSyncObjectDepartment},
+		{ObjectType: constant.DingTalkSyncObjectUser},
+		{ObjectType: constant.DingTalkSyncObjectMembership},
+		{ObjectType: constant.DingTalkSyncObjectOwner},
+		{ObjectType: constant.DingTalkSyncObjectConflict},
+	}
+	indices := make(map[string]int, len(summary))
+	for i := range summary {
+		indices[summary[i].ObjectType] = i
+	}
+	for _, group := range groups {
+		index, ok := indices[group.ObjectType]
+		if !ok {
+			index = len(summary)
+			indices[group.ObjectType] = index
+			summary = append(summary, DingTalkSyncObjectSummary{ObjectType: group.ObjectType})
+		}
+		item := &summary[index]
+		switch {
+		case group.Status == constant.DingTalkSyncLogStatusFailed || group.Action == constant.DingTalkSyncLogActionFailed:
+			item.Failed += group.Count
+		case group.Action == constant.DingTalkSyncLogActionCreated:
+			item.Created += group.Count
+		case group.Action == constant.DingTalkSyncLogActionUpdated:
+			item.Updated += group.Count
+		case group.Action == constant.DingTalkSyncLogActionDisabled:
+			item.Disabled += group.Count
+		case group.Action == constant.DingTalkSyncLogActionSkipped && strings.HasSuffix(group.Message, "_unchanged"):
+			item.Unchanged += group.Count
+		default:
+			item.Skipped += group.Count
+		}
+	}
+	return summary, nil
+}
+
+func (s *DingTalkSyncService) enrichLogObjectNames(ctx context.Context, items []DingTalkSyncLogItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	type objectKey struct {
+		tenantId   int
+		externalId string
+	}
+	var tenantIds []int
+	var departmentIds, externalUserIds []string
+	var userIds []int
+	for _, item := range items {
+		tenantIds = append(tenantIds, item.TenantId)
+		if item.ObjectExternalId == "" {
+			continue
+		}
+		if item.ObjectType == constant.DingTalkSyncObjectDepartment || item.Message == "department_users_failed" {
+			departmentIds = append(departmentIds, item.ObjectExternalId)
+			continue
+		}
+		if item.ObjectType == constant.DingTalkSyncObjectOwner && (item.Message == "owner_fact_inactivated" || item.Message == "owner_fact_disable_failed") {
+			if userId, err := strconv.Atoi(item.ObjectExternalId); err == nil && userId > 0 {
+				userIds = append(userIds, userId)
+			}
+			continue
+		}
+		switch item.ObjectType {
+		case constant.DingTalkSyncObjectUser, constant.DingTalkSyncObjectMembership, constant.DingTalkSyncObjectOwner, constant.DingTalkSyncObjectConflict:
+			externalUserIds = append(externalUserIds, item.ObjectExternalId)
+		}
+	}
+	departmentNames := make(map[objectKey]string)
+	if len(departmentIds) > 0 {
+		var departments []entmodel.Department
+		if err := s.db.WithContext(ctx).Select("tenant_id", "external_id", "name").Where("tenant_id IN ? AND source_type = ? AND external_id IN ?", tenantIds, constant.DepartmentSourceTypeDingTalk, departmentIds).Find(&departments).Error; err != nil {
+			return err
+		}
+		for _, department := range departments {
+			departmentNames[objectKey{department.TenantId, department.ExternalId}] = department.Name
+		}
+	}
+	identityUsers := make(map[objectKey]int)
+	ambiguousIdentities := make(map[objectKey]bool)
+	conflictNames := make(map[objectKey]string)
+	if len(externalUserIds) > 0 {
+		var identities []entmodel.DingTalkIdentity
+		if err := s.db.WithContext(ctx).Select("tenant_id", "external_user_id", "user_id").Where("tenant_id IN ? AND external_user_id IN ?", tenantIds, externalUserIds).Find(&identities).Error; err != nil {
+			return err
+		}
+		for _, identity := range identities {
+			key := objectKey{identity.TenantId, identity.ExternalUserId}
+			if userId, exists := identityUsers[key]; exists && userId != identity.UserId {
+				ambiguousIdentities[key] = true
+			}
+			identityUsers[key] = identity.UserId
+			userIds = append(userIds, identity.UserId)
+		}
+		var conflicts []entmodel.DingTalkSyncConflict
+		if err := s.db.WithContext(ctx).Select("tenant_id", "external_user_id", "name").Where("tenant_id IN ? AND external_user_id IN ?", tenantIds, externalUserIds).Order("updated_at DESC").Order("id DESC").Find(&conflicts).Error; err != nil {
+			return err
+		}
+		for _, conflict := range conflicts {
+			key := objectKey{conflict.TenantId, conflict.ExternalUserId}
+			if conflictNames[key] == "" {
+				conflictNames[key] = conflict.Name
+			}
+		}
+	}
+	userNames := make(map[int]string)
+	if len(userIds) > 0 {
+		var users []model.User
+		if err := s.db.WithContext(ctx).Select("id", "display_name", "username").Where("id IN ?", userIds).Find(&users).Error; err != nil {
+			return err
+		}
+		for _, user := range users {
+			userNames[user.Id] = firstNonEmpty(user.DisplayName, user.Username)
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.ObjectExternalId == "" {
+			continue
+		}
+		key := objectKey{item.TenantId, item.ObjectExternalId}
+		if item.ObjectType == constant.DingTalkSyncObjectDepartment || item.Message == "department_users_failed" {
+			item.ObjectName = departmentNames[key]
+		} else if item.ObjectType == constant.DingTalkSyncObjectOwner && (item.Message == "owner_fact_inactivated" || item.Message == "owner_fact_disable_failed") {
+			userId, _ := strconv.Atoi(item.ObjectExternalId)
+			item.ObjectName = userNames[userId]
+		} else if item.ObjectType == constant.DingTalkSyncObjectUser || item.ObjectType == constant.DingTalkSyncObjectMembership || item.ObjectType == constant.DingTalkSyncObjectOwner || item.ObjectType == constant.DingTalkSyncObjectConflict {
+			if !ambiguousIdentities[key] {
+				item.ObjectName = firstNonEmpty(userNames[identityUsers[key]], conflictNames[key])
+			}
+		}
+	}
+	return nil
 }
 
 func mapDingTalkSyncConflict(conflict entmodel.DingTalkSyncConflict) DingTalkSyncConflictItem {

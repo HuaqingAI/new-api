@@ -84,6 +84,7 @@ func RegisterEnterpriseRouter(apiRouter *gin.RouterGroup) {
 		enterpriseRoute.PUT("/dingtalk/config", middleware.RootAuth(), controllerenterprise.SaveDingTalkConfig)
 		enterpriseRoute.POST("/dingtalk/connectivity-test", middleware.RootAuth(), controllerenterprise.TestDingTalkConnectivity)
 		enterpriseRoute.POST("/dingtalk/sync/full", middleware.RootAuth(), controllerenterprise.StartDingTalkFullSync)
+		enterpriseRoute.GET("/dingtalk/sync/tasks/latest", middleware.RootAuth(), controllerenterprise.GetLatestDingTalkSyncTask)
 		enterpriseRoute.GET("/dingtalk/sync/tasks/:id", middleware.RootAuth(), controllerenterprise.GetDingTalkSyncTask)
 		enterpriseRoute.GET("/dingtalk/sync/logs", middleware.RootAuth(), controllerenterprise.ListDingTalkSyncLogs)
 		enterpriseRoute.GET("/dingtalk/sync/conflicts", middleware.RootAuth(), controllerenterprise.ListDingTalkSyncConflicts)

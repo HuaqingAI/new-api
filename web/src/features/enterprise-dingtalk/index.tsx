@@ -23,20 +23,16 @@ import {
   AlertCircle,
   Building2,
   CheckCircle2,
-  Play,
   RefreshCw,
   Save,
   ShieldCheck,
-  TriangleAlert,
   Wifi,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -60,40 +56,30 @@ import {
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   enterpriseDingTalkQueryKey,
-  enterpriseDingTalkSyncConflictsQueryKey,
-  enterpriseDingTalkSyncLogsQueryKey,
-  bindDingTalkSyncConflictCandidate,
   getDingTalkConfig,
-  getDingTalkSyncTask,
-  listDingTalkSyncConflicts,
-  listDingTalkSyncLogs,
   saveDingTalkConfig,
-  startDingTalkFullSync,
   testDingTalkConnectivity,
 } from './api'
+import { EnterpriseDingTalkSyncPanel } from './components/SyncPanel'
+import { syncFailureLabel, syncStatusLabel } from './lib/sync-display'
 import type {
   DingTalkConfig,
   DingTalkConnectivityCode,
   DingTalkConnectivityResult,
-  DingTalkSyncConflict,
-  DingTalkSyncLog,
-  DingTalkSyncTask,
 } from './types'
+
+export {
+  EnterpriseDingTalkSyncPanel,
+  DingTalkSyncConflictList,
+} from './components/SyncPanel'
 
 const dingTalkConfigSchema = (t: (key: string) => string) =>
   z
@@ -207,7 +193,8 @@ function configToFormValues(config: DingTalkConfig): DingTalkConfigFormValues {
 }
 
 export function EnterpriseDingTalk() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const userRole = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
   const canEdit = userRole >= ROLE.SUPER_ADMIN
@@ -226,14 +213,10 @@ export function EnterpriseDingTalk() {
   const config = query.data ?? emptyConfig
   const form = useForm<DingTalkConfigFormValues>({
     resolver: zodResolver(dingTalkConfigSchema(t)),
-    defaultValues: configToFormValues(config),
+    values: configToFormValues(config),
+    resetOptions: { keepDirtyValues: true },
   })
   const formValues = useWatch({ control: form.control })
-
-  useEffect(() => {
-    if (!query.data) return
-    form.reset(configToFormValues(query.data))
-  }, [form, query.data])
 
   const mutation = useMutation({
     mutationFn: async (values: DingTalkConfigFormValues) => {
@@ -300,102 +283,6 @@ export function EnterpriseDingTalk() {
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t('Request failed'))
-    },
-  })
-
-  const syncLogsQuery = useQuery({
-    queryKey: enterpriseDingTalkSyncLogsQueryKey,
-    enabled: canEdit,
-    queryFn: async () => {
-      const result = await listDingTalkSyncLogs({ page: 1, page_size: 8 })
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return result.data
-    },
-  })
-
-  const syncConflictsQuery = useQuery({
-    queryKey: enterpriseDingTalkSyncConflictsQueryKey,
-    enabled: canEdit,
-    queryFn: async () => {
-      const result = await listDingTalkSyncConflicts({
-        status: 'pending',
-        page: 1,
-        page_size: 5,
-      })
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return result.data
-    },
-  })
-
-  const syncMutation = useMutation({
-    mutationFn: async () => {
-      const result = await startDingTalkFullSync(true)
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      if (!result.data) throw new Error(t('Missing sync task status'))
-      return result.data
-    },
-    onSuccess: async (task) => {
-      if (task.status === 'succeeded') {
-        toast.success(t('DingTalk sync completed'))
-      } else if (task.status === 'failed') {
-        toast.warning(t('DingTalk sync completed with failures'))
-      } else {
-        toast.success(t('DingTalk sync started'))
-      }
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncLogsQueryKey,
-      })
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncConflictsQueryKey,
-      })
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : t('Request failed'))
-    },
-  })
-
-  const bindConflictMutation = useMutation({
-    mutationFn: async (conflict: DingTalkSyncConflict) => {
-      const result = await bindDingTalkSyncConflictCandidate(
-        conflict.id,
-        conflict.candidate_user_id
-      )
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return result.data
-    },
-    onSuccess: async () => {
-      toast.success(t('DingTalk sync conflict resolved'))
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncConflictsQueryKey,
-      })
-      await queryClient.invalidateQueries({
-        queryKey: enterpriseDingTalkSyncLogsQueryKey,
-      })
-    },
-    onError: (error) => {
-      toast.error(error instanceof Error ? error.message : t('Request failed'))
-    },
-  })
-
-  const taskQuery = useQuery({
-    queryKey: ['enterprise', 'dingtalk', 'sync', 'task', syncMutation.data?.id],
-    enabled: Boolean(syncMutation.data?.id),
-    queryFn: async () => {
-      const taskId = syncMutation.data?.id
-      if (!taskId) return null
-      const result = await getDingTalkSyncTask(taskId)
-      if (!result.success) {
-        throw new Error(result.message || t('Request failed'))
-      }
-      return result.data ?? null
     },
   })
 
@@ -763,12 +650,21 @@ export function EnterpriseDingTalk() {
                     {config.scheduled_full_sync_enabled ? (
                       <div className='text-muted-foreground text-sm'>
                         {(config.scheduled_full_sync_next_run_at ?? 0) > 0
-                          ? `${t('Next run')}: ${new Date((config.scheduled_full_sync_next_run_at ?? 0) * 1000).toLocaleString()}`
+                          ? `${t('Next run')}: ${new Date((config.scheduled_full_sync_next_run_at ?? 0) * 1000).toLocaleString(locale)}`
                           : t('No next run scheduled')}
                         {config.scheduled_full_sync_last_status
-                          ? ` · ${t('Last status')}: ${config.scheduled_full_sync_last_status}`
+                          ? ` · ${t('Last status')}: ${t(syncStatusLabel(config.scheduled_full_sync_last_status))}`
                           : ''}
                       </div>
+                    ) : null}
+                    {config.scheduled_full_sync_last_error ? (
+                      <p className='text-destructive text-sm'>
+                        {t(
+                          syncFailureLabel(
+                            config.scheduled_full_sync_last_error
+                          )
+                        )}
+                      </p>
                     ) : null}
                   </CardContent>
                 </Card>
@@ -793,30 +689,6 @@ export function EnterpriseDingTalk() {
                 <EnterpriseDingTalkSyncPanel
                   canEdit={canEdit}
                   config={config}
-                  task={taskQuery.data ?? syncMutation.data ?? null}
-                  logs={syncLogsQuery.data?.items ?? []}
-                  conflicts={syncConflictsQuery.data?.items ?? []}
-                  logsLoading={
-                    syncLogsQuery.isLoading || syncLogsQuery.isFetching
-                  }
-                  conflictsLoading={
-                    syncConflictsQuery.isLoading ||
-                    syncConflictsQuery.isFetching
-                  }
-                  syncing={syncMutation.isPending}
-                  resolvingConflictId={
-                    bindConflictMutation.isPending
-                      ? (bindConflictMutation.variables?.id ?? null)
-                      : null
-                  }
-                  onStartSync={() => syncMutation.mutate()}
-                  onRefreshLogs={() => {
-                    syncLogsQuery.refetch()
-                    syncConflictsQuery.refetch()
-                  }}
-                  onBindCandidate={(conflict) =>
-                    bindConflictMutation.mutate(conflict)
-                  }
                 />
               </form>
             </Form>
@@ -825,363 +697,6 @@ export function EnterpriseDingTalk() {
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )
-}
-
-export function EnterpriseDingTalkSyncPanel({
-  canEdit,
-  config,
-  task,
-  logs,
-  conflicts,
-  logsLoading,
-  conflictsLoading,
-  syncing,
-  resolvingConflictId,
-  onStartSync,
-  onRefreshLogs,
-  onBindCandidate,
-}: {
-  canEdit: boolean
-  config: DingTalkConfig
-  task: DingTalkSyncTask | null
-  logs: DingTalkSyncLog[]
-  conflicts: DingTalkSyncConflict[]
-  logsLoading: boolean
-  conflictsLoading: boolean
-  syncing: boolean
-  resolvingConflictId?: number | null
-  onStartSync: () => void
-  onRefreshLogs: () => void
-  onBindCandidate?: (conflict: DingTalkSyncConflict) => void
-}) {
-  const { t } = useTranslation()
-  const canSync = canEdit && config.sync_enabled && config.has_app_secret
-
-  return (
-    <Card>
-      <CardHeader>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <div>
-            <CardTitle>{t('Address Book Sync')}</CardTitle>
-            <CardDescription>
-              {t(
-                'Start a DingTalk full sync and review the latest task result.'
-              )}
-            </CardDescription>
-          </div>
-          <div className='flex flex-wrap gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              disabled={logsLoading}
-              onClick={onRefreshLogs}
-            >
-              <RefreshCw className='size-4' />
-              {t('Refresh')}
-            </Button>
-            <Button
-              type='button'
-              size='sm'
-              disabled={!canSync || syncing}
-              onClick={onStartSync}
-            >
-              <Play className='size-4' />
-              {syncing ? t('Syncing...') : t('Start full sync')}
-            </Button>
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className='grid gap-4'>
-        {!canSync ? (
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Enable address book sync and save valid DingTalk credentials before starting a sync.'
-            )}
-          </p>
-        ) : null}
-        {task ? <DingTalkSyncTaskSummary task={task} /> : null}
-        <DingTalkSyncConflictList
-          conflicts={conflicts}
-          loading={conflictsLoading}
-          resolvingConflictId={resolvingConflictId}
-          onBindCandidate={onBindCandidate}
-        />
-        <DingTalkSyncLogTable logs={logs} loading={logsLoading} />
-      </CardContent>
-    </Card>
-  )
-}
-
-export function DingTalkSyncConflictList({
-  conflicts,
-  loading,
-  resolvingConflictId,
-  onBindCandidate,
-}: {
-  conflicts: DingTalkSyncConflict[]
-  loading: boolean
-  resolvingConflictId?: number | null
-  onBindCandidate?: (conflict: DingTalkSyncConflict) => void
-}) {
-  const { t } = useTranslation()
-  const [bindingConflict, setBindingConflict] =
-    useState<DingTalkSyncConflict | null>(null)
-
-  if (loading) {
-    return <Skeleton className='h-28 w-full' />
-  }
-
-  if (conflicts.length === 0) {
-    return (
-      <p className='text-muted-foreground rounded-md border p-4 text-sm'>
-        {t('No pending DingTalk sync conflicts.')}
-      </p>
-    )
-  }
-
-  return (
-    <>
-      <div className='rounded-md border'>
-        <div className='flex items-center gap-2 border-b px-4 py-3'>
-          <TriangleAlert className='size-4 text-amber-600' />
-          <div className='min-w-0'>
-            <h3 className='text-sm font-medium'>
-              {t('Pending Sync Conflicts')}
-            </h3>
-            <p className='text-muted-foreground text-xs'>
-              {t('Conflicting DingTalk members are not bound automatically.')}
-            </p>
-          </div>
-        </div>
-        <div className='divide-y'>
-          {conflicts.map((conflict) => (
-            <div
-              key={conflict.id}
-              className='grid gap-2 px-4 py-3 text-sm md:grid-cols-[minmax(0,1fr)_auto]'
-            >
-              <div className='min-w-0'>
-                <div className='flex flex-wrap items-center gap-2'>
-                  <span className='font-medium'>
-                    {conflict.name || conflict.external_user_id}
-                  </span>
-                  <Badge variant='outline'>
-                    {t(syncConflictTypeLabel(conflict.conflict_type))}
-                  </Badge>
-                </div>
-                <div className='text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs'>
-                  {conflict.email ? <span>{conflict.email}</span> : null}
-                  {conflict.mobile ? <span>{conflict.mobile}</span> : null}
-                  <span>{conflict.external_user_id}</span>
-                </div>
-              </div>
-              <div className='text-muted-foreground text-xs md:text-right'>
-                <div>
-                  {conflict.candidate_user_id > 0
-                    ? t('Candidate user #{{id}}', {
-                        id: conflict.candidate_user_id,
-                      })
-                    : t('Multiple candidate users')}
-                </div>
-                {conflict.candidate_user_id > 0 && onBindCandidate ? (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    className='mt-2'
-                    disabled={resolvingConflictId === conflict.id}
-                    onClick={() => setBindingConflict(conflict)}
-                  >
-                    <CheckCircle2 className='size-4' />
-                    {resolvingConflictId === conflict.id
-                      ? t('Binding...')
-                      : t('Bind candidate')}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-      <ConfirmDialog
-        title={t('Bind DingTalk identity')}
-        desc={
-          bindingConflict
-            ? t(
-                'Bind this DingTalk identity to candidate user #{{id}} and mark the conflict resolved.',
-                { id: bindingConflict.candidate_user_id }
-              )
-            : ''
-        }
-        confirmText={
-          bindingConflict && resolvingConflictId === bindingConflict.id
-            ? t('Binding...')
-            : t('Bind candidate')
-        }
-        open={Boolean(bindingConflict)}
-        onOpenChange={(open) => {
-          if (!open) setBindingConflict(null)
-        }}
-        isLoading={
-          Boolean(bindingConflict) &&
-          resolvingConflictId === bindingConflict?.id
-        }
-        handleConfirm={() => {
-          if (!bindingConflict || !onBindCandidate) return
-          onBindCandidate(bindingConflict)
-          setBindingConflict(null)
-        }}
-      />
-    </>
-  )
-}
-
-function DingTalkSyncTaskSummary({ task }: { task: DingTalkSyncTask }) {
-  const { t } = useTranslation()
-  const counters = [
-    [
-      t('Departments'),
-      task.departments_created +
-        task.departments_updated +
-        task.departments_disabled,
-    ],
-    [t('Users'), task.users_created + task.users_updated],
-    [
-      t('Memberships'),
-      task.memberships_created +
-        task.memberships_updated +
-        task.memberships_disabled,
-    ],
-    [t('Skipped'), task.skipped_count],
-    [t('Failed'), task.failed_count],
-  ] as const
-
-  return (
-    <div className='grid gap-3 rounded-md border p-4 md:grid-cols-[minmax(0,1fr)_auto]'>
-      <div className='min-w-0'>
-        <div className='flex flex-wrap items-center gap-2'>
-          <Badge
-            variant={task.status === 'failed' ? 'destructive' : 'secondary'}
-          >
-            {t(syncStatusLabel(task.status))}
-          </Badge>
-          <span className='text-muted-foreground text-sm'>
-            {t('Task')} #{task.id}
-          </span>
-        </div>
-        {task.error_summary ? (
-          <p className='text-destructive mt-2 text-sm'>{task.error_summary}</p>
-        ) : null}
-      </div>
-      <div className='grid grid-cols-2 gap-2 text-sm sm:grid-cols-5'>
-        {counters.map(([label, value]) => (
-          <div key={label} className='bg-muted/50 rounded-md px-3 py-2'>
-            <div className='text-muted-foreground'>{label}</div>
-            <div className='font-medium'>{value}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function DingTalkSyncLogTable({
-  logs,
-  loading,
-}: {
-  logs: DingTalkSyncLog[]
-  loading: boolean
-}) {
-  const { t } = useTranslation()
-
-  if (loading) {
-    return <Skeleton className='h-36 w-full' />
-  }
-
-  if (logs.length === 0) {
-    return (
-      <p className='text-muted-foreground rounded-md border p-4 text-sm'>
-        {t('No DingTalk sync logs yet.')}
-      </p>
-    )
-  }
-
-  return (
-    <div className='overflow-hidden rounded-md border'>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{t('Status')}</TableHead>
-            <TableHead>{t('Object')}</TableHead>
-            <TableHead>{t('Action')}</TableHead>
-            <TableHead>{t('Message')}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {logs.map((log) => (
-            <TableRow key={log.id}>
-              <TableCell>
-                <Badge
-                  variant={log.status === 'failed' ? 'destructive' : 'outline'}
-                >
-                  {t(syncLogStatusLabel(log.status))}
-                </Badge>
-              </TableCell>
-              <TableCell className='whitespace-nowrap'>
-                {log.object_type}
-                {log.object_external_id ? ` #${log.object_external_id}` : ''}
-              </TableCell>
-              <TableCell>{log.action}</TableCell>
-              <TableCell className='max-w-sm truncate'>{log.message}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
-
-function syncStatusLabel(status: DingTalkSyncTask['status']) {
-  switch (status) {
-    case 'pending':
-      return 'Pending'
-    case 'running':
-      return 'Running'
-    case 'succeeded':
-      return 'Succeeded'
-    case 'failed':
-      return 'Failed'
-    default:
-      return status
-  }
-}
-
-function syncLogStatusLabel(status: string) {
-  switch (status) {
-    case 'success':
-      return 'Success'
-    case 'failed':
-      return 'Failed'
-    case 'skipped':
-      return 'Skipped'
-    case 'warning':
-      return 'Warning'
-    default:
-      return status
-  }
-}
-
-function syncConflictTypeLabel(type: string) {
-  switch (type) {
-    case 'email':
-      return 'Email conflict'
-    case 'mobile':
-      return 'Mobile conflict'
-    case 'email_mobile':
-      return 'Email and mobile conflict'
-    default:
-      return 'Conflict'
-  }
 }
 
 export function EnterpriseDingTalkConnectivityResult({

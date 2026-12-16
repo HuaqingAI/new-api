@@ -47,6 +47,13 @@ export const enterpriseDingTalkSyncLogsQueryKey = [
   'logs',
 ] as const
 
+export const enterpriseDingTalkLatestSyncTaskQueryKey = [
+  'enterprise',
+  'dingtalk',
+  'sync',
+  'latest',
+] as const
+
 export const enterpriseDingTalkSyncConflictsQueryKey = [
   'enterprise',
   'dingtalk',
@@ -86,6 +93,13 @@ export async function getDingTalkSyncTask(
   taskId: number
 ): Promise<ApiResponse<DingTalkSyncTask>> {
   const res = await api.get(`/api/enterprise/dingtalk/sync/tasks/${taskId}`)
+  return res.data
+}
+
+export async function getLatestDingTalkSyncTask(): Promise<
+  ApiResponse<DingTalkSyncTask | null>
+> {
+  const res = await api.get('/api/enterprise/dingtalk/sync/tasks/latest')
   return res.data
 }
 

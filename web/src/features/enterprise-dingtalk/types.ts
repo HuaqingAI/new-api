@@ -100,6 +100,18 @@ export type DingTalkSyncTask = {
   finished_at: number
   created_at: number
   updated_at: number
+  trigger_source?: string
+  object_summary?: DingTalkSyncObjectSummary[]
+}
+
+export type DingTalkSyncObjectSummary = {
+  object_type: string
+  created: number
+  updated: number
+  disabled: number
+  unchanged: number
+  skipped: number
+  failed: number
 }
 
 export type DingTalkSyncLog = {
@@ -108,6 +120,7 @@ export type DingTalkSyncLog = {
   tenant_id: number
   object_type: string
   object_external_id: string
+  object_name?: string
   action: string
   status: string
   message: string

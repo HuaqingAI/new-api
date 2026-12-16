@@ -179,6 +179,15 @@ func GetDingTalkSyncTask(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
+func GetLatestDingTalkSyncTask(c *gin.Context) {
+	result, err := entservice.NewDingTalkSyncService(model.DB, nil).GetLatestTask(c.Request.Context(), parseTenantIdQuery(c))
+	if err != nil {
+		writeDingTalkConfigError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
 func ListDingTalkSyncLogs(c *gin.Context) {
 	query := entservice.DingTalkSyncLogQuery{
 		TenantId:   intQueryPtr(parseTenantIdQuery(c)),

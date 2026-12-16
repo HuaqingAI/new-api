@@ -33,32 +33,43 @@ type DingTalkSyncStartInput struct {
 }
 
 type DingTalkSyncTaskItem struct {
-	Id                  int     `json:"id"`
-	TenantId            int     `json:"tenant_id"`
-	Mode                string  `json:"mode"`
-	Status              string  `json:"status"`
-	Progress            int     `json:"progress"`
-	DepartmentsCreated  int     `json:"departments_created"`
-	DepartmentsUpdated  int     `json:"departments_updated"`
-	DepartmentsDisabled int     `json:"departments_disabled"`
-	UsersCreated        int     `json:"users_created"`
-	UsersUpdated        int     `json:"users_updated"`
-	MembershipsCreated  int     `json:"memberships_created"`
-	MembershipsUpdated  int     `json:"memberships_updated"`
-	MembershipsDisabled int     `json:"memberships_disabled"`
-	SkippedCount        int     `json:"skipped_count"`
-	FailedCount         int     `json:"failed_count"`
-	ErrorSummary        string  `json:"error_summary"`
-	CreatedBy           int     `json:"created_by"`
-	StartedAt           int64   `json:"started_at"`
-	FinishedAt          int64   `json:"finished_at"`
-	CreatedAt           int64   `json:"created_at"`
-	UpdatedAt           int64   `json:"updated_at"`
-	TriggerSource       string  `json:"trigger_source"`
-	ScheduledFor        *int64  `json:"scheduled_for,omitempty"`
-	ScheduleRevision    int64   `json:"schedule_revision"`
-	ActiveKey           *string `json:"active_key,omitempty"`
-	RunnerId            string  `json:"runner_id"`
+	Id                  int                         `json:"id"`
+	TenantId            int                         `json:"tenant_id"`
+	Mode                string                      `json:"mode"`
+	Status              string                      `json:"status"`
+	Progress            int                         `json:"progress"`
+	DepartmentsCreated  int                         `json:"departments_created"`
+	DepartmentsUpdated  int                         `json:"departments_updated"`
+	DepartmentsDisabled int                         `json:"departments_disabled"`
+	UsersCreated        int                         `json:"users_created"`
+	UsersUpdated        int                         `json:"users_updated"`
+	MembershipsCreated  int                         `json:"memberships_created"`
+	MembershipsUpdated  int                         `json:"memberships_updated"`
+	MembershipsDisabled int                         `json:"memberships_disabled"`
+	SkippedCount        int                         `json:"skipped_count"`
+	FailedCount         int                         `json:"failed_count"`
+	ErrorSummary        string                      `json:"error_summary"`
+	CreatedBy           int                         `json:"created_by"`
+	StartedAt           int64                       `json:"started_at"`
+	FinishedAt          int64                       `json:"finished_at"`
+	CreatedAt           int64                       `json:"created_at"`
+	UpdatedAt           int64                       `json:"updated_at"`
+	TriggerSource       string                      `json:"trigger_source"`
+	ScheduledFor        *int64                      `json:"scheduled_for,omitempty"`
+	ScheduleRevision    int64                       `json:"schedule_revision"`
+	ActiveKey           *string                     `json:"active_key,omitempty"`
+	RunnerId            string                      `json:"runner_id"`
+	ObjectSummary       []DingTalkSyncObjectSummary `json:"object_summary"`
+}
+
+type DingTalkSyncObjectSummary struct {
+	ObjectType string `json:"object_type"`
+	Created    int    `json:"created"`
+	Updated    int    `json:"updated"`
+	Disabled   int    `json:"disabled"`
+	Unchanged  int    `json:"unchanged"`
+	Skipped    int    `json:"skipped"`
+	Failed     int    `json:"failed"`
 }
 
 type DingTalkSyncLogItem struct {
@@ -67,6 +78,7 @@ type DingTalkSyncLogItem struct {
 	TenantId         int    `json:"tenant_id"`
 	ObjectType       string `json:"object_type"`
 	ObjectExternalId string `json:"object_external_id"`
+	ObjectName       string `json:"object_name"`
 	Action           string `json:"action"`
 	Status           string `json:"status"`
 	Message          string `json:"message"`
@@ -169,7 +181,7 @@ func (s *DingTalkSyncService) StartFullSync(ctx context.Context, input DingTalkS
 	if err := s.db.WithContext(ctx).Create(&task).Error; err != nil {
 		var active entmodel.DingTalkSyncTask
 		if readErr := s.db.WithContext(ctx).Where("tenant_id = ? AND mode = ? AND status IN ?", input.TenantId, constant.DingTalkSyncTaskModeFull, []string{constant.DingTalkSyncTaskStatusPending, constant.DingTalkSyncTaskStatusRunning}).Order("id desc").First(&active).Error; readErr == nil {
-			return mapDingTalkSyncTask(active), nil
+			return s.GetTask(ctx, active.Id)
 		}
 		return DingTalkSyncTaskItem{}, err
 	}
@@ -186,7 +198,7 @@ func (s *DingTalkSyncService) StartFullSync(ctx context.Context, input DingTalkS
 			common.SysLog(fmt.Sprintf("dingtalk sync task %d failed: %s", task.Id, err.Error()))
 		}
 	}()
-	return mapDingTalkSyncTask(task), nil
+	return s.GetTask(ctx, task.Id)
 }
 
 func (s *DingTalkSyncService) RunTask(ctx context.Context, taskId int, config entmodel.DingTalkConfig) error {
@@ -251,7 +263,29 @@ func (s *DingTalkSyncService) GetTask(ctx context.Context, taskId int) (DingTalk
 		}
 		return DingTalkSyncTaskItem{}, err
 	}
-	return mapDingTalkSyncTask(task), nil
+	result := mapDingTalkSyncTask(task)
+	summary, err := s.taskObjectSummary(ctx, task.Id)
+	if err != nil {
+		return DingTalkSyncTaskItem{}, err
+	}
+	result.ObjectSummary = summary
+	return result, nil
+}
+
+func (s *DingTalkSyncService) GetLatestTask(ctx context.Context, tenantId int) (*DingTalkSyncTaskItem, error) {
+	var task entmodel.DingTalkSyncTask
+	err := s.db.WithContext(ctx).Where("tenant_id = ?", max(tenantId, 0)).Order("id DESC").First(&task).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.GetTask(ctx, task.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 func (s *DingTalkSyncService) ListLogs(ctx context.Context, query DingTalkSyncLogQuery) (DingTalkSyncLogsResult, error) {
@@ -286,6 +320,9 @@ func (s *DingTalkSyncService) ListLogs(ctx context.Context, query DingTalkSyncLo
 	items := make([]DingTalkSyncLogItem, 0, len(logs))
 	for _, log := range logs {
 		items = append(items, mapDingTalkSyncLog(log))
+	}
+	if err := s.enrichLogObjectNames(ctx, items); err != nil {
+		return DingTalkSyncLogsResult{Items: []DingTalkSyncLogItem{}}, err
 	}
 	return DingTalkSyncLogsResult{Items: items, Total: int(total), Page: page, PageSize: pageSize}, nil
 }

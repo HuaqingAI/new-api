@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "Review department-level traffic, tokens, quota, and model mix for a selected time range.",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "Review each department, the unassigned bucket, and jump straight to matching risk events.",
     "Review effective owners and source facts for {{department}}.": "Review effective owners and source facts for {{department}}.",
+    "Review effective owners for {{department}}.": "Review effective owners for {{department}}.",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.",
     "Review governance actions and notification delivery separately within your existing access scope.": "Review governance actions and notification delivery separately within your existing access scope.",
     "Review governance actions and notification delivery within your existing access scope.": "Review governance actions and notification delivery within your existing access scope.",

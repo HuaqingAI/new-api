@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "Review department-level traffic, tokens, quota, and model mix for a selected time range.",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "Review each department, the unassigned bucket, and jump straight to matching risk events.",
     "Review effective owners and source facts for {{department}}.": "Review effective owners and source facts for {{department}}.",
+    "Review effective owners for {{department}}.": "檢視 {{department}} 的有效負責人。",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "套用前逐項檢查新增及覆寫內容，定價、渠道及分組權限不會變更。",
     "Review governance actions and notification delivery separately within your existing access scope.": "分別查看權限範圍內的治理操作與通知投遞記錄。",
     "Review governance actions and notification delivery within your existing access scope.": "在現有權限範圍內查看治理操作及通知投遞結果。",

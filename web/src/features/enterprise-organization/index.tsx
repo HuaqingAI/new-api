@@ -230,7 +230,6 @@ import type {
   DepartmentMemberItem,
   DepartmentOwnersResponse,
   EffectiveDepartmentOwnerItem,
-  DepartmentOwnerFactItem,
   DepartmentTreeNode,
   MembershipStatus,
   QuotaAllocationItem,
@@ -2422,17 +2421,23 @@ export function DepartmentOwnersPanel({
     },
   })
   const revokeGrantMutation = useMutation({
-    mutationFn: (userId: number) =>
-      revokeDepartmentOwnerGrant(departmentId, userId, {
-        tenant_id: tenantId,
-        user_id: userId,
-      }),
+    mutationFn: (owner: EffectiveDepartmentOwnerItem) =>
+      revokeDepartmentOwnerGrant(
+        owner.inherited_from_department_id,
+        owner.user_id,
+        {
+          tenant_id: tenantId,
+          user_id: owner.user_id,
+        }
+      ),
     onSuccess: async (result) => {
       if (!result.success) {
         toast.error(result.message || t('Request failed'))
         return
       }
-      await invalidateOwners()
+      await queryClient.invalidateQueries({
+        queryKey: [...enterpriseOrganizationQueryKey, 'department-owners'],
+      })
       toast.success(t('Manual grant revoked'))
     },
   })
@@ -2447,6 +2452,7 @@ export function DepartmentOwnersPanel({
         toast.error(result.message || t('Request failed'))
         return
       }
+      setOwnerUserIdText('')
       await invalidateOwners()
       toast.success(t('Local deny override revoked'))
     },
@@ -2454,6 +2460,15 @@ export function DepartmentOwnersPanel({
 
   const ownerUserId = parsePositiveInt(ownerUserIdText)
   const data = ownersQuery.data
+  const isOwnerLocallyDenied =
+    data?.facts.some(
+      (fact) =>
+        fact.user_id === ownerUserId &&
+        fact.department_id === departmentId &&
+        fact.source === 'manual_deny_override' &&
+        fact.effect === 'deny' &&
+        fact.status === 1
+    ) ?? false
 
   return (
     <Card>
@@ -2462,10 +2477,9 @@ export function DepartmentOwnersPanel({
           <div>
             <CardTitle>{t('Department Owners')}</CardTitle>
             <CardDescription>
-              {t(
-                'Review effective owners and source facts for {{department}}.',
-                { department: departmentName }
-              )}
+              {t('Review effective owners for {{department}}.', {
+                department: departmentName,
+              })}
             </CardDescription>
           </div>
           <OwnerResolutionBadge data={data} />
@@ -2489,18 +2503,28 @@ export function DepartmentOwnersPanel({
           </Button>
           <Button
             variant='outline'
-            onClick={() => ownerUserId && denyMutation.mutate(ownerUserId)}
-            disabled={!ownerUserId || denyMutation.isPending}
+            onClick={() => {
+              if (!ownerUserId) return
+              if (isOwnerLocallyDenied) {
+                revokeDenyMutation.mutate(ownerUserId)
+                return
+              }
+              denyMutation.mutate(ownerUserId)
+            }}
+            disabled={
+              !ownerUserId ||
+              denyMutation.isPending ||
+              revokeDenyMutation.isPending
+            }
           >
             <ShieldX data-icon='inline-start' />
-            {t('Local Deny')}
+            {isOwnerLocallyDenied ? t('Revoke Local Deny') : t('Local Deny')}
           </Button>
         </div>
-        <DepartmentOwnersEffectiveList owners={data?.effective_owners ?? []} />
-        <DepartmentOwnerFactsTable
-          facts={data?.facts ?? []}
-          onRevokeGrant={(userId) => revokeGrantMutation.mutate(userId)}
-          onRevokeDeny={(userId) => revokeDenyMutation.mutate(userId)}
+        <DepartmentOwnersEffectiveList
+          owners={data?.effective_owners ?? []}
+          onRevokeGrant={(owner) => revokeGrantMutation.mutate(owner)}
+          isRevoking={revokeGrantMutation.isPending}
         />
       </CardContent>
     </Card>
@@ -2534,14 +2558,14 @@ function OwnerResolutionBadge({
   )
 }
 
-function DepartmentOwnersEffectiveList({
-  owners,
-}: {
+function DepartmentOwnersEffectiveList(props: {
   owners: EffectiveDepartmentOwnerItem[]
+  onRevokeGrant: (owner: EffectiveDepartmentOwnerItem) => void
+  isRevoking: boolean
 }) {
   const { t } = useTranslation()
 
-  if (owners.length === 0) {
+  if (props.owners.length === 0) {
     return (
       <Empty className='min-h-[180px]'>
         <EmptyHeader>
@@ -2559,7 +2583,7 @@ function DepartmentOwnersEffectiveList({
 
   return (
     <div className='grid gap-2 md:grid-cols-2'>
-      {owners.map((owner) => (
+      {props.owners.map((owner) => (
         <div
           key={`${owner.user_id}-${owner.role_fact_id}`}
           className='rounded-lg border p-3'
@@ -2569,7 +2593,7 @@ function DepartmentOwnersEffectiveList({
             username={owner.username}
             userId={owner.user_id}
           />
-          <div className='mt-2 flex flex-wrap gap-2'>
+          <div className='mt-2 flex flex-wrap items-center gap-2'>
             <Badge variant='secondary'>
               {ownerSourceLabel(owner.source, t)}
             </Badge>
@@ -2578,90 +2602,20 @@ function DepartmentOwnersEffectiveList({
                 id: owner.inherited_from_department_id,
               })}
             </Badge>
+            {owner.source === 'manual_grant' ? (
+              <Button
+                variant='outline'
+                size='xs'
+                disabled={props.isRevoking}
+                onClick={() => props.onRevokeGrant(owner)}
+              >
+                {t('Revoke Grant')}
+              </Button>
+            ) : null}
           </div>
         </div>
       ))}
     </div>
-  )
-}
-
-function DepartmentOwnerFactsTable({
-  facts,
-  onRevokeGrant,
-  onRevokeDeny,
-}: {
-  facts: DepartmentOwnerFactItem[]
-  onRevokeGrant: (userId: number) => void
-  onRevokeDeny: (userId: number) => void
-}) {
-  const { t } = useTranslation()
-
-  if (facts.length === 0) {
-    return (
-      <div className='text-muted-foreground rounded-lg border p-3 text-sm'>
-        {t('No owner source facts recorded')}
-      </div>
-    )
-  }
-
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('User')}</TableHead>
-          <TableHead>{t('Source Fact')}</TableHead>
-          <TableHead>{t('Effect')}</TableHead>
-          <TableHead>{t('Status')}</TableHead>
-          <TableHead className='text-right'>{t('Actions')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {facts.map((fact) => (
-          <TableRow key={fact.id}>
-            <TableCell>
-              <EnterpriseUserDisplay
-                displayName={fact.display_name}
-                username={fact.username}
-                userId={fact.user_id}
-              />
-            </TableCell>
-            <TableCell>{ownerSourceLabel(fact.source, t)}</TableCell>
-            <TableCell>{ownerEffectLabel(fact.effect, t)}</TableCell>
-            <TableCell>
-              <StatusBadge
-                label={
-                  fact.status === 1
-                    ? t('Active')
-                    : t('Fact inactive or revoked')
-                }
-                variant={fact.status === 1 ? 'success' : 'neutral'}
-                copyable={false}
-              />
-            </TableCell>
-            <TableCell className='text-right'>
-              {fact.source === 'manual_grant' && fact.status === 1 ? (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => onRevokeGrant(fact.user_id)}
-                >
-                  {t('Revoke Grant')}
-                </Button>
-              ) : null}
-              {fact.source === 'manual_deny_override' && fact.status === 1 ? (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => onRevokeDeny(fact.user_id)}
-                >
-                  {t('Revoke Local Deny')}
-                </Button>
-              ) : null}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
   )
 }
 
@@ -2670,12 +2624,6 @@ function ownerSourceLabel(source: string, t: (key: string) => string) {
   if (source === 'manual_grant') return t('Manual grant')
   if (source === 'dingtalk_synced_owner') return t('DingTalk synced owner')
   return source
-}
-
-function ownerEffectLabel(effect: string, t: (key: string) => string) {
-  if (effect === 'deny') return t('Deny')
-  if (effect === 'allow') return t('Allow')
-  return effect
 }
 
 function DepartmentMembersTable({

@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "Consultez le trafic, les jetons, le quota et la répartition des modèles par département pour une période donnée.",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "Examinez chaque departement, le groupe non attribue, et ouvrez directement les evenements correspondants.",
     "Review effective owners and source facts for {{department}}.": "Consultez les responsables effectifs et les faits source de {{department}}.",
+    "Review effective owners for {{department}}.": "Consultez les responsables effectifs de {{department}}.",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "Vérifiez chaque ajout et écrasement avant l’application. Les prix, canaux et droits des groupes restent inchangés.",
     "Review governance actions and notification delivery separately within your existing access scope.": "Consultez séparément les actions de gouvernance et les envois de notifications autorisés.",
     "Review governance actions and notification delivery within your existing access scope.": "Consultez les actions de gouvernance et la distribution des notifications dans votre périmètre d’accès actuel.",

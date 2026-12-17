@@ -197,6 +197,7 @@ aionui.notification.unavailable: "消息通知暂时不可用"
 channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知"
 enterprise.governance.notification.submitted: |-
   新的额度申请待审批
+  申请人：{{.Member}}
   部门：{{.Department}}
   申请额度：{{.RequestedQuota}}
   申请理由：{{.Reason}}

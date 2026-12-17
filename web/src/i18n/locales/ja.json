@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "選択した期間の部署別トラフィック、トークン、クォータ、モデル構成を確認します。",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "各部門と未所属バケットを確認し、そのまま該当するリスクイベントへ移動できます。",
     "Review effective owners and source facts for {{department}}.": "{{department}} の有効な責任者とソース事実を確認します。",
+    "Review effective owners for {{department}}.": "{{department}} の有効な責任者を確認します。",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "追加・上書きする内容を適用前に確認してください。料金、チャネル、グループ権限は変更されません。",
     "Review governance actions and notification delivery separately within your existing access scope.": "権限の範囲内で、管理操作と通知配信の記録をそれぞれ確認できます。",
     "Review governance actions and notification delivery within your existing access scope.": "現在のアクセス権限の範囲内で、ガバナンス操作と通知の配信状況を確認します。",

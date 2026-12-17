@@ -384,6 +384,27 @@ func TestGovernanceRobotManualResend(t *testing.T) {
 	}
 }
 
+func TestGovernanceQuotaSubmissionIdentifiesRequester(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, test := range []struct {
+		name, displayName, username, requester string
+	}{
+		{name: "display name takes priority", displayName: "李雅君", username: "li_yajun", requester: "李雅君"},
+		{name: "missing display name uses username", username: "li_yajun", requester: "li_yajun"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			delivery := entmodel.GovernanceNotificationDelivery{ActionType: GovernanceActionQuotaRequestSubmitted}
+			trace := entmodel.GovernanceNotificationTracePayload{
+				DepartmentName:    "信息系统中心 / AI Native组",
+				TargetDisplayName: test.displayName,
+				TargetUsername:    test.username,
+			}
+			message := buildGovernanceNotificationPayload(&delivery, &trace)
+			assert.Contains(t, strings.Split(message, "\n"), "申请人："+test.requester)
+		})
+	}
+}
+
 func TestGovernanceQuotaApprovalNotifiesRequesterOnceAndKeepsOwner(t *testing.T) {
 	db := newGovernanceRobotTestDB(t)
 	tx, existing := newGovernanceRobotDelivery(t, db)

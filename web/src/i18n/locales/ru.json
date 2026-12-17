@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "Просматривайте трафик, токены, квоту и распределение моделей по отделам за выбранный период.",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "Проверьте каждый отдел, блок без привязки и сразу откройте соответствующие события риска.",
     "Review effective owners and source facts for {{department}}.": "Просмотрите эффективных владельцев и факты источников для {{department}}.",
+    "Review effective owners for {{department}}.": "Просмотр действующих руководителей отдела {{department}}.",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "Перед применением проверьте каждое добавление и перезапись. Цены, каналы и права групп не изменятся.",
     "Review governance actions and notification delivery separately within your existing access scope.": "Просматривайте действия управления и доставку уведомлений отдельно в пределах своих прав.",
     "Review governance actions and notification delivery within your existing access scope.": "Просматривайте действия управления и доставку уведомлений в пределах ваших текущих прав доступа.",

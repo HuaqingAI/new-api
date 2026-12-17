@@ -196,6 +196,7 @@ aionui.notification.unavailable: "Notifications are temporarily unavailable"
 channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notification"
 enterprise.governance.notification.submitted: |-
   A quota request awaits approval
+  Applicant: {{.Member}}
   Department: {{.Department}}
   Requested quota: {{.RequestedQuota}}
   Reason: {{.Reason}}

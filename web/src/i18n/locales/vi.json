@@ -6854,6 +6854,7 @@
     "Review department-level traffic, tokens, quota, and model mix for a selected time range.": "Xem lưu lượng, token, hạn mức và phân bố mô hình theo phòng ban trong khoảng thời gian đã chọn.",
     "Review each department, the unassigned bucket, and jump straight to matching risk events.": "Xem tung phong ban, nhom chua gan, va mo ngay cac su kien rui ro tuong ung.",
     "Review effective owners and source facts for {{department}}.": "Xem người phụ trách hiệu lực và sự kiện nguồn cho {{department}}.",
+    "Review effective owners for {{department}}.": "Xem người phụ trách có hiệu lực của {{department}}.",
     "Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.": "Kiểm tra từng mục thêm và ghi đè trước khi áp dụng. Giá, kênh và quyền nhóm không thay đổi.",
     "Review governance actions and notification delivery separately within your existing access scope.": "Xem riêng thao tác quản trị và việc gửi thông báo trong phạm vi quyền của bạn.",
     "Review governance actions and notification delivery within your existing access scope.": "Xem các thao tác quản trị và kết quả gửi thông báo trong phạm vi quyền truy cập hiện tại.",

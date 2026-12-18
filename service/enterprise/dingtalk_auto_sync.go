@@ -546,6 +546,6 @@ func isDingTalkUniqueConstraintError(err error) bool {
 	if err == nil {
 		return false
 	}
-	message := strings.ToLower(err.Error())
+	message := strings.ToLower(model.DatabaseErrorCause(err).Error())
 	return strings.Contains(message, "unique") || strings.Contains(message, "duplicate")
 }

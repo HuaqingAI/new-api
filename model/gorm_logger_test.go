@@ -2,7 +2,10 @@ package model
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -88,9 +91,14 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 
 	execQuery := func() string {
 		var buf bytes.Buffer
-		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: newGormLogger(&buf)})
+		db, err := openDatabase(sqliteDialector{sqlite.Dialector{DSN: ":memory:"}}, true)
 		require.NoError(t, err)
-		db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value")
+		pool, err := db.DB()
+		require.NoError(t, err)
+		defer pool.Close()
+		db = db.Session(&gorm.Session{Logger: newGormLogger(&buf)})
+		err = db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value").Error
+		require.EqualError(t, err, "Database error, please contact the administrator")
 		return buf.String()
 	}
 
@@ -105,4 +113,67 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 	debugOut := execQuery()
 	assert.Contains(t, debugOut, "secret-value")
 	assert.Contains(t, debugOut, "no such table")
+}
+
+func TestDatabaseErrorProtectionDatabaseMatrix(t *testing.T) {
+	assert.Nil(t, DatabaseErrorCause(nil))
+	assert.Equal(t, gorm.ErrRecordNotFound, DatabaseErrorCause(gorm.ErrRecordNotFound))
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("TEST_MYSQL_DSN")
+			if dialect == "postgres" {
+				dsn = os.Getenv("TEST_POSTGRES_DSN")
+			}
+			if dialect == "sqlite" {
+				dsn = "local"
+				previousPath := common.SQLitePath
+				common.SQLitePath = filepath.Join(t.TempDir(), "errors.db")
+				t.Cleanup(func() { common.SQLitePath = previousPath })
+			}
+			if dsn == "" {
+				t.Skip("test database DSN is not configured")
+			}
+			t.Setenv("DATABASE_ERROR_TEST_DSN", dsn)
+			for _, isLog := range []bool{false, true} {
+				t.Run(fmt.Sprintf("log_database_%t", isLog), func(t *testing.T) {
+					db, _, err := chooseDB("DATABASE_ERROR_TEST_DSN", isLog)
+					require.NoError(t, err)
+					pool, err := db.DB()
+					require.NoError(t, err)
+					t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+					const table = "database_error_protection_test"
+					row := struct {
+						ID    int
+						Value string `gorm:"size:64;unique"`
+					}{ID: 1, Value: "sensitive-query-value"}
+					require.NoError(t, db.Table(table).AutoMigrate(&row))
+					t.Cleanup(func() { assert.NoError(t, db.Migrator().DropTable(table)) })
+					require.NoError(t, db.Table(table).Create(&row).Error)
+					row.ID = 2
+					err = db.Table(table).Create(&row).Error
+					require.EqualError(t, err, "Database error, please contact the administrator")
+					assert.NotContains(t, err.Error(), row.Value)
+					assert.NotContains(t, sanitizeDBError(err).Error(), row.Value)
+					assert.Regexp(t, `(?i)duplicate|unique`, DatabaseErrorCause(err).Error())
+					wrapped := fmt.Errorf("create failed: %w", err)
+					assert.Regexp(t, `(?i)duplicate|unique`, DatabaseErrorCause(wrapped).Error())
+					assert.EqualError(t, common.PublicError(err), "Database error, please contact the administrator")
+					assert.EqualError(t, common.PublicError(wrapped), "create failed: Database error, please contact the administrator")
+					var missing struct{ ID int }
+					assert.ErrorIs(t, db.Table(table).First(&missing, 99).Error, gorm.ErrRecordNotFound)
+					var values []string
+					err = db.Table("missing_sensitive_table").Select("value").Scan(&values).Error
+					require.EqualError(t, err, "Database error, please contact the administrator")
+					assert.Contains(t, DatabaseErrorCause(err).Error(), "missing_sensitive_table")
+					wrapped = fmt.Errorf("query failed: %w", err)
+					assert.Contains(t, DatabaseErrorCause(wrapped).Error(), "missing_sensitive_table")
+					assert.EqualError(t, common.PublicError(wrapped), "query failed: Database error, please contact the administrator")
+					_, err = db.Table("missing_sensitive_table").Select("value").Rows()
+					require.EqualError(t, err, "Database error, please contact the administrator")
+					rollback := errors.New("business rollback")
+					assert.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return rollback }), rollback)
+				})
+			}
+		})
+	}
 }

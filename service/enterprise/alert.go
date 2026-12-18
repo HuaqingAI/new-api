@@ -136,12 +136,12 @@ type DepartmentRiskFormula struct {
 }
 
 type DepartmentRiskSummaryResult struct {
-	Items          []DepartmentRiskSummaryItem
-	TopDepartments []DepartmentRiskSummaryItem
-	Trend          []DepartmentRiskTrendPoint
-	Unassigned     DepartmentRiskSummaryItem
-	Formula        DepartmentRiskFormula
-	DisclaimerKey  string
+	Items               []DepartmentRiskSummaryItem
+	TopDepartments      []DepartmentRiskSummaryItem
+	Trend               []DepartmentRiskTrendPoint
+	Unassigned          DepartmentRiskSummaryItem
+	Formula             DepartmentRiskFormula
+	DisclaimerKey       string
 	ScopeDepartmentId   *int
 	ScopeDepartmentName string
 	IncludeDescendants  bool
@@ -449,12 +449,12 @@ func (s *AlertService) ListAlertEvents(query AlertEventQuery) (AlertEventListRes
 func (s *AlertService) GetDepartmentRiskSummary(query DepartmentRiskSummaryQuery) (DepartmentRiskSummaryResult, error) {
 	if s == nil || s.db == nil {
 		return DepartmentRiskSummaryResult{
-			Items:          []DepartmentRiskSummaryItem{},
-			TopDepartments: []DepartmentRiskSummaryItem{},
-			Trend:          []DepartmentRiskTrendPoint{},
-			Unassigned:     buildDepartmentRiskSummaryItem(nil, "", query.From, query.To, 0, 0, query.TenantId),
-			Formula:        defaultDepartmentRiskFormula(),
-			DisclaimerKey:  "enterprise.usage.multi_dept_disclaimer",
+			Items:              []DepartmentRiskSummaryItem{},
+			TopDepartments:     []DepartmentRiskSummaryItem{},
+			Trend:              []DepartmentRiskTrendPoint{},
+			Unassigned:         buildDepartmentRiskSummaryItem(nil, "", query.From, query.To, 0, 0, query.TenantId),
+			Formula:            defaultDepartmentRiskFormula(),
+			DisclaimerKey:      "enterprise.usage.multi_dept_disclaimer",
 			IncludeDescendants: query.IncludeDescendants,
 			ScopeDepartmentId:  query.DepartmentId,
 			ScopeDepartmentIds: []int{},
@@ -2175,6 +2175,6 @@ func isAlertDeliveryDuplicateError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
+	msg := strings.ToLower(model.DatabaseErrorCause(err).Error())
 	return strings.Contains(msg, "duplicate") || strings.Contains(msg, "unique")
 }

@@ -355,7 +355,7 @@ export function ChannelsTable() {
     scope: reorderScope,
     enabled: reorderActive,
   })
-  const drag = useChannelPriorityDrag({
+  const { root: dragRoot, ...drag } = useChannelPriorityDrag({
     items: channels,
     desc: sortDesc,
     enabled: reorderActive && !priorityOrder.saving && !isFetching,
@@ -518,7 +518,7 @@ export function ChannelsTable() {
         channels={channels}
       />
       <div
-        ref={drag.root}
+        ref={dragRoot}
         role='region'
         aria-label={t('Channels')}
         {...drag.rootEvents}
@@ -582,6 +582,7 @@ export function ChannelsTable() {
                 title: t('Group'),
                 options: groupFilterOptions,
                 singleSelect: true,
+                translateOptionLabels: false,
               },
             ],
             preActions: (

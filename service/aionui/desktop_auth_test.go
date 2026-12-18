@@ -3,6 +3,7 @@ package aionui
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -353,6 +355,59 @@ func TestValidateDesktopRedirectURIAllowsLoopbackCallback(t *testing.T) {
 	require.ErrorIs(t, ValidateDesktopRedirectURI("http://127.0.0.1:49152/other"), ErrInvalidRedirectURI)
 	require.ErrorIs(t, ValidateDesktopRedirectURI("http://example.com:49152/hth/callback"), ErrInvalidRedirectURI)
 	require.ErrorIs(t, ValidateDesktopRedirectURI("https://127.0.0.1:49152/hth/callback"), ErrInvalidRedirectURI)
+}
+
+func TestDesktopDepartmentLookupHandlesRedactedDatabaseErrors(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousPath, previousMaster := common.SQLitePath, common.IsMasterNode
+	previousLogType := common.LogDatabaseType()
+	common.SQLitePath = filepath.Join(t.TempDir(), "departments.db")
+	common.IsMasterNode = false
+	t.Setenv("LOG_SQL_DSN", "local")
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SQLitePath, common.IsMasterNode = previousPath, previousMaster
+		common.SetLogDatabaseType(previousLogType)
+	})
+	require.NoError(t, model.InitLogDB())
+	db := model.LOG_DB
+	model.DB = db
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	translator, ok := db.Dialector.(gorm.ErrorTranslator)
+	require.True(t, ok)
+	names, err := desktopUserDepartmentNames(100)
+	require.NoError(t, err, "a missing optional department table must stay optional")
+	assert.Empty(t, names)
+	for _, tc := range []struct {
+		name     string
+		cause    error
+		optional bool
+	}{
+		{name: "sqlite missing table", cause: errors.New("no such table: enterprise_user_departments"), optional: true},
+		{name: "mysql missing table", cause: errors.New("Table 'private_db.enterprise_user_departments' doesn't exist"), optional: true},
+		{name: "postgres missing table", cause: errors.New(`relation "enterprise_user_departments" does not exist (SQLSTATE 42P01)`), optional: true},
+		{name: "permission failure remains an error", cause: errors.New("permission denied for table enterprise_user_departments")},
+		{name: "network failure remains an error", cause: errors.New("dial tcp private-db.example:5432: connection refused")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := fmt.Errorf("department lookup: %w", translator.Translate(tc.cause))
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:desktop_department_lookup_error", func(tx *gorm.DB) {
+				tx.Error = failure
+			}))
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove("test:desktop_department_lookup_error")) })
+			names, err := desktopUserDepartmentNames(100)
+			if tc.optional {
+				require.NoError(t, err)
+				assert.Empty(t, names)
+				return
+			}
+			require.ErrorIs(t, err, failure)
+			assert.EqualError(t, err, "department lookup: Database error, please contact the administrator")
+			assert.NotContains(t, err.Error(), tc.cause.Error())
+		})
+	}
 }
 
 func newDesktopAuthTestDB(t *testing.T) *gorm.DB {

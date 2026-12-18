@@ -84,6 +84,7 @@
 - **TypeScript**：避免 `any`，优先具体类型或 `unknown`；为参数与返回值显式标注类型；仅类型用途的导入使用 `import type { X } from '...'`。
 - **类型检查**：每次改动 TypeScript 或 TSX 代码后都要执行类型检查（如 `bun check -b`）；若出现类型错误，须修复至无错误为止，不得遗留。
 - **Lint 检查**：每次完成代码改动前，必须对所涉及文件执行 lint 检查，并修复这些文件中的所有 lint error；不得遗留 error。warning 可按变更范围与风险评估处理。
+- 项目尚未启用 React Compiler；Oxlint 的 `react/incompatible-library`、`react/preserve-manual-memoization` 与 `react/set-state-in-effect` 保留为 warning，用于提示编译器兼容性和额外渲染。Hook、ref 和渲染纯度等正确性检查仍按既有 error 级别执行。
 - **解构**：对象非必要不要进行解构，特别是组件的 props；直接使用 `props.xxx` 更清晰，避免不必要的解构增加代码复杂度。
 
 ### 3.3 组件

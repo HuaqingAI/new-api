@@ -34,6 +34,7 @@
   "Published versions": "Published versions",
   "Recommended prompts": "Recommended prompts",
   "Responses WebSocket": "Responses WebSocket",
+  "RobotCode": "RobotCode",
   "Select at least one category": "Select at least one category",
   "Select at least one category for this agent.": "Select at least one category for this agent.",
   "Selected MCP definitions will be written into project opencode.jsonc.": "Selected MCP definitions will be written into project opencode.jsonc.",

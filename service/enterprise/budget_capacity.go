@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -31,7 +32,7 @@ func shouldRetryBudgetMutationTx(err error) bool {
 	if err == nil || !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		return false
 	}
-	message := strings.ToLower(err.Error())
+	message := strings.ToLower(model.DatabaseErrorCause(err).Error())
 	return strings.Contains(message, "database table is locked") ||
 		strings.Contains(message, "database is locked") ||
 		strings.Contains(message, "database is deadlocked")

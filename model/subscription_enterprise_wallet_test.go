@@ -18,48 +18,55 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+func useSubscriptionDatabase(t *testing.T, dialect string) *gorm.DB {
+	t.Helper()
+	var driver gorm.Dialector
+	switch dialect {
+	case "sqlite":
+		driver = sqliteDialector{sqlite.Dialector{DSN: ":memory:"}}
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		if dsn == "" {
+			t.Skip("TEST_MYSQL_DSN is not configured")
+		}
+		driver = mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}}
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("TEST_POSTGRES_DSN is not configured")
+		}
+		driver = postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{DSN: dsn, PreferSimpleProtocol: true}}}
+	}
+	db, err := openDatabase(driver, false)
+	require.NoError(t, err)
+	db.Config.NamingStrategy = schema.NamingStrategy{TablePrefix: "subscription_reorder_test_"}
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	previousDB, previousType := DB, common.MainDatabaseType()
+	DB = db
+	common.SetMainDatabaseType(common.DatabaseType(dialect))
+	t.Cleanup(func() {
+		assert.NoError(t, db.Migrator().DropTable(&UserSubscription{}))
+		DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		assert.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&UserSubscription{}))
+	var version string
+	query := "SELECT version()"
+	if dialect == "sqlite" {
+		query = "SELECT sqlite_version()"
+	}
+	require.NoError(t, db.Raw(query).Scan(&version).Error)
+	t.Logf("database version: %s", version)
+	return db
+}
+
 func TestReorderUserSubscriptionDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
-			var driver gorm.Dialector
-			switch dialect {
-			case "sqlite":
-				driver = sqlite.Open(":memory:")
-			case "mysql":
-				dsn := os.Getenv("TEST_MYSQL_DSN")
-				if dsn == "" {
-					t.Skip("TEST_MYSQL_DSN is not configured")
-				}
-				driver = mysql.Open(dsn)
-			case "postgres":
-				dsn := os.Getenv("TEST_POSTGRES_DSN")
-				if dsn == "" {
-					t.Skip("TEST_POSTGRES_DSN is not configured")
-				}
-				driver = postgres.Open(dsn)
-			}
-			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "subscription_reorder_test_"}})
-			require.NoError(t, err)
-			sqlDB, err := db.DB()
-			require.NoError(t, err)
-			sqlDB.SetMaxOpenConns(1)
-			previousDB, previousType := DB, common.MainDatabaseType()
-			DB = db
-			common.SetMainDatabaseType(common.DatabaseType(dialect))
-			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&UserSubscription{}))
-				DB = previousDB
-				common.SetMainDatabaseType(previousType)
-				assert.NoError(t, sqlDB.Close())
-			})
-			require.NoError(t, db.AutoMigrate(&UserSubscription{}))
-			var version string
-			query := "SELECT version()"
-			if dialect == "sqlite" {
-				query = "SELECT sqlite_version()"
-			}
-			require.NoError(t, db.Raw(query).Scan(&version).Error)
-			t.Logf("database version: %s", version)
+			db := useSubscriptionDatabase(t, dialect)
 
 			for _, tc := range []struct {
 				name    string
@@ -122,6 +129,93 @@ func TestReorderUserSubscriptionDatabaseMatrix(t *testing.T) {
 					var foreign UserSubscription
 					require.NoError(t, db.First(&foreign, 5).Error)
 					assert.Equal(t, 777, foreign.SortOrder)
+				})
+			}
+		})
+	}
+}
+
+func TestSettleUserSubscriptionDeltaDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSubscriptionDatabase(t, dialect)
+			for _, tc := range []struct {
+				name    string
+				total   int64
+				used    int64
+				delta   int64
+				applied int64
+				want    int64
+			}{
+				{name: "normal charge", total: 100, used: 20, delta: 30, applied: 30, want: 50},
+				{name: "overrun exhausts allowance", total: 100, used: 40, delta: 75, applied: 60, want: 100},
+				{name: "exhausted allowance avoids overflow", total: 100, used: 100, delta: math.MaxInt64, want: 100},
+				{name: "refund floors at zero", total: 100, used: 40, delta: -500, applied: -40},
+				{name: "unlimited allowance saturates", used: math.MaxInt64 - 10, delta: 100, applied: 10, want: math.MaxInt64},
+				{name: "zero delta preserves usage", total: 100, used: 40, want: 40},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					sub := UserSubscription{UserId: 1, AmountTotal: tc.total, AmountUsed: tc.used, SourceType: SubscriptionSourceTypeEnterprise, SourceAllocationId: 8}
+					require.NoError(t, db.Create(&sub).Error)
+					t.Cleanup(func() { assert.NoError(t, db.Delete(&sub).Error) })
+					applied, err := SettleUserSubscriptionDelta(sub.Id, tc.delta)
+					require.NoError(t, err)
+					assert.Equal(t, tc.applied, applied)
+					var saved UserSubscription
+					require.NoError(t, db.First(&saved, sub.Id).Error)
+					assert.Equal(t, tc.want, saved.AmountUsed)
+					assert.Equal(t, tc.total, saved.AmountTotal)
+					assert.Equal(t, SubscriptionSourceTypeEnterprise, saved.SourceType)
+					assert.Equal(t, 8, saved.SourceAllocationId)
+				})
+			}
+		})
+	}
+}
+
+func TestWalletQuotaReminderUsesSettledBalanceDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSubscriptionDatabase(t, dialect)
+			require.NoError(t, db.AutoMigrate(&User{}))
+			t.Cleanup(func() { assert.NoError(t, db.Migrator().DropTable(&User{})) })
+			previousRedis, previousThreshold := common.RedisEnabled, common.QuotaRemindThreshold
+			common.RedisEnabled, common.QuotaRemindThreshold = false, 1000
+			t.Cleanup(func() { common.RedisEnabled, common.QuotaRemindThreshold = previousRedis, previousThreshold })
+			for _, batch := range []bool{false, true} {
+				name := "synchronous"
+				if batch {
+					name = "batched"
+				}
+				t.Run(name, func(t *testing.T) {
+					resetBatchUpdateTestState(t)
+					common.BatchUpdateEnabled = batch
+					user := User{Id: 1, Username: "reminder-user", Quota: 1500, AffCode: "reminder-test"}
+					require.NoError(t, db.Create(&user).Error)
+					t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&user).Error) })
+					require.NoError(t, ClearWalletQuotaReminder(user.Id))
+					t.Cleanup(func() { assert.NoError(t, ClearWalletQuotaReminder(user.Id)) })
+					require.NoError(t, DecreaseUserQuota(user.Id, 600, false))
+					balance, err := GetSettledUserQuota(user.Id)
+					require.NoError(t, err)
+					assert.Equal(t, 900, balance)
+					claimed, err := ClaimWalletQuotaReminder(user.Id, balance < 1000)
+					require.NoError(t, err)
+					assert.True(t, claimed)
+					_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "add", 50)
+					require.NoError(t, err)
+					claimed, err = ClaimWalletQuotaReminder(user.Id, true)
+					require.NoError(t, err)
+					assert.False(t, claimed, "a credit below the threshold must not rearm the reminder")
+					_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "add", 50)
+					require.NoError(t, err)
+					require.NoError(t, DecreaseUserQuota(user.Id, 1, false))
+					balance, err = GetSettledUserQuota(user.Id)
+					require.NoError(t, err)
+					assert.Equal(t, 999, balance)
+					claimed, err = ClaimWalletQuotaReminder(user.Id, balance < 1000)
+					require.NoError(t, err)
+					assert.True(t, claimed, "a credit to the threshold must rearm the next drop")
 				})
 			}
 		})

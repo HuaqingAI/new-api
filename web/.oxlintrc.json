@@ -85,6 +85,7 @@
     "react/checked-requires-onchange-or-readonly": "warn",
     "react/exhaustive-deps": "error",
     "react/iframe-missing-sandbox": "error",
+    "react/incompatible-library": "warn",
     "react/jsx-boolean-value": "warn",
     "react/jsx-curly-brace-presence": "warn",
     "react/jsx-fragments": "warn",
@@ -140,8 +141,10 @@
       }
     ],
     "react/react-in-jsx-scope": "off",
+    "react/preserve-manual-memoization": "warn",
     "react/rules-of-hooks": "warn",
     "react/self-closing-comp": "warn",
+    "react/set-state-in-effect": "warn",
     "typescript/consistent-type-imports": [
       "error",
       {

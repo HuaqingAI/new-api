@@ -262,7 +262,7 @@ func MutateRemoteTunnel(ctx context.Context, db *gorm.DB, input RemoteTunnelMuta
 		if lastError == nil {
 			return result, nil
 		}
-		text := strings.ToLower(lastError.Error())
+		text := strings.ToLower(DatabaseErrorCause(lastError).Error())
 		if !(strings.Contains(text, "database is locked") || strings.Contains(text, "sqlite_busy") ||
 			strings.Contains(text, "deadlock") || strings.Contains(text, "serialization") ||
 			strings.Contains(text, "could not serialize")) {

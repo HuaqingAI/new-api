@@ -1,14 +1,132 @@
 package model
 
 import (
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
+
+func TestReorderUserSubscriptionDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "subscription_reorder_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			previousDB, previousType := DB, common.MainDatabaseType()
+			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				assert.NoError(t, db.Migrator().DropTable(&UserSubscription{}))
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&UserSubscription{}))
+			var version string
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			for _, tc := range []struct {
+				name    string
+				orders  []int
+				moving  int
+				options ReorderUserSubscriptionOptions
+				admin   bool
+				want    []int
+				wantErr bool
+			}{
+				{name: "legacy dense ranks preserve requested position", orders: []int{0, 1, 2, 1000}, moving: 1, options: ReorderUserSubscriptionOptions{TargetSortOrder: 1}, want: []int{4, 1, 3, 2}},
+				{name: "sparse ranks move up across sources", orders: []int{-1000, 0, 1000, 2000}, moving: 2, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "up"}, want: []int{4, 2, 3, 1}},
+				{name: "sparse ranks move down across sources", orders: []int{-1000, 0, 1000, 2000}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "down"}, want: []int{3, 4, 2, 1}},
+				{name: "equal ranks move up", orders: []int{0, 100, 100, 200}, moving: 3, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 2, Direction: "up"}, want: []int{4, 3, 2, 1}},
+				{name: "admin equal ranks move down", orders: []int{0, 100, 100, 200}, moving: 2, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "down"}, admin: true, want: []int{4, 3, 2, 1}},
+				{name: "all ranks tie preserves surrounding rows", orders: []int{100, 100, 100, 100}, moving: 2, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "down"}, want: []int{4, 1, 3, 2}},
+				{name: "dense ranks move up", orders: []int{0, 1, 2, 1000}, moving: 1, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "up"}, want: []int{4, 1, 3, 2}},
+				{name: "dense ranks move down", orders: []int{0, 1, 2, 1000}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "down"}, want: []int{3, 4, 2, 1}},
+				{name: "minimum database rank re-spaces safely", orders: []int{math.MinInt32, 0, 100, 200}, moving: 1, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 4, Direction: "up"}, want: []int{1, 4, 3, 2}},
+				{name: "maximum database rank re-spaces safely", orders: []int{0, 100, 200, math.MaxInt32}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 1, Direction: "down"}, want: []int{3, 2, 1, 4}},
+				{name: "foreign target rejects without changes", orders: []int{0, 100, 200, 300}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 5, Direction: "down"}, want: []int{4, 3, 2, 1}, wantErr: true},
+				{name: "admin foreign target rejects without changes", orders: []int{0, 100, 200, 300}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 5, Direction: "down"}, admin: true, want: []int{4, 3, 2, 1}, wantErr: true},
+				{name: "foreign moving row rejects without changes", orders: []int{0, 100, 200, 300}, moving: 5, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 4, Direction: "up"}, want: []int{4, 3, 2, 1}, wantErr: true},
+				{name: "self target rejects without changes", orders: []int{0, 100, 200, 300}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 4, Direction: "up"}, want: []int{4, 3, 2, 1}, wantErr: true},
+				{name: "invalid direction rejects without changes", orders: []int{0, 100, 200, 300}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "invalid"}, want: []int{4, 3, 2, 1}, wantErr: true},
+				{name: "unchanged relative position rejects", orders: []int{0, 100, 200, 300}, moving: 4, options: ReorderUserSubscriptionOptions{TargetSubscriptionId: 3, Direction: "up"}, want: []int{4, 3, 2, 1}, wantErr: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					subs := make([]UserSubscription, 0, 5)
+					for i, order := range tc.orders {
+						source := SubscriptionSourceTypeAdmin
+						if i == 0 {
+							source = SubscriptionSourceTypeEnterprise
+						}
+						subs = append(subs, UserSubscription{Id: 4 - i, UserId: 1, SortOrder: order, SourceType: source, Status: "active", AmountTotal: 1000, AmountUsed: 10, EndTime: 100})
+					}
+					subs = append(subs, UserSubscription{Id: 5, UserId: 2, SortOrder: 777, Status: "active"})
+					require.NoError(t, db.Create(&subs).Error)
+					t.Cleanup(func() { assert.NoError(t, db.Where("id > ?", 0).Delete(&UserSubscription{}).Error) })
+					var err error
+					if tc.admin {
+						err = AdminReorderUserSubscription(tc.moving, tc.options)
+					} else {
+						err = ReorderUserSubscription(1, tc.moving, tc.options)
+					}
+					if tc.wantErr {
+						require.Error(t, err)
+					} else {
+						require.NoError(t, err)
+					}
+					items, err := GetAllUserSubscriptions(1)
+					require.NoError(t, err)
+					ids := make([]int, 0, len(items))
+					for _, item := range items {
+						ids = append(ids, item.Subscription.Id)
+						assert.Equal(t, int64(1000), item.Subscription.AmountTotal)
+						assert.Equal(t, int64(10), item.Subscription.AmountUsed)
+					}
+					assert.Equal(t, tc.want, ids)
+					var foreign UserSubscription
+					require.NoError(t, db.First(&foreign, 5).Error)
+					assert.Equal(t, 777, foreign.SortOrder)
+				})
+			}
+		})
+	}
+}
 
 func ensureEnterpriseAllocationTables(t *testing.T) {
 	t.Helper()
@@ -159,7 +277,7 @@ func TestReorderUserSubscriptionMovesAdjacentWhenSortOrdersTie(t *testing.T) {
 	require.Equal(t, 71, before[0].Subscription.Id)
 	require.Equal(t, 72, before[1].Subscription.Id)
 
-	require.NoError(t, ReorderUserSubscription(507, 71, 200))
+	require.NoError(t, ReorderUserSubscription(507, 71, ReorderUserSubscriptionOptions{TargetSortOrder: 200}))
 
 	after, err := GetAllUserSubscriptions(507)
 	require.NoError(t, err)
@@ -168,7 +286,7 @@ func TestReorderUserSubscriptionMovesAdjacentWhenSortOrdersTie(t *testing.T) {
 	require.Equal(t, 100, after[0].Subscription.SortOrder)
 	require.Equal(t, 101, after[1].Subscription.SortOrder)
 
-	result, err := PreConsumeUserSubscription("subscription-reorder-request-1", 507, "gpt-4o-mini", 0, 300)
+	result, err := PreConsumeUserSubscription("subscription-reorder-request-1", 507, "gpt-4o-mini", 0, 50)
 	require.NoError(t, err)
 	require.Equal(t, 72, result.UserSubscriptionId)
 }
@@ -210,7 +328,7 @@ func TestAdminReorderUserSubscriptionMovesWithinOwnerList(t *testing.T) {
 		AmountTotal: 100,
 	}).Error)
 
-	require.NoError(t, AdminReorderUserSubscription(82, 100))
+	require.NoError(t, AdminReorderUserSubscription(82, ReorderUserSubscriptionOptions{TargetSortOrder: 100}))
 
 	items, err := GetAllUserSubscriptions(508)
 	require.NoError(t, err)
@@ -274,7 +392,7 @@ func TestReorderUserSubscriptionMovesAcrossSamePriorityGroupByTargetSortOrder(t 
 		require.NoError(t, DB.Create(&sub).Error)
 	}
 
-	require.NoError(t, ReorderUserSubscription(510, 101, 300))
+	require.NoError(t, ReorderUserSubscription(510, 101, ReorderUserSubscriptionOptions{TargetSortOrder: 300}))
 
 	items, err := GetAllUserSubscriptions(510)
 	require.NoError(t, err)
@@ -340,7 +458,7 @@ func TestReorderUserSubscriptionMovesAdjacentWithoutChangingOtherSortOrders(t *t
 		require.NoError(t, DB.Create(&sub).Error)
 	}
 
-	require.NoError(t, ReorderUserSubscription(511, 113, 200))
+	require.NoError(t, ReorderUserSubscription(511, 113, ReorderUserSubscriptionOptions{TargetSortOrder: 200}))
 
 	items, err := GetAllUserSubscriptions(511)
 	require.NoError(t, err)
@@ -402,7 +520,7 @@ func TestReorderUserSubscriptionPreservesEnterpriseWalletSortOrder(t *testing.T)
 		AmountTotal: 100,
 	}).Error)
 
-	require.NoError(t, ReorderUserSubscription(509, 92, 200))
+	require.NoError(t, ReorderUserSubscription(509, 92, ReorderUserSubscriptionOptions{TargetSortOrder: 200}))
 
 	items, err := GetAllUserSubscriptions(509)
 	require.NoError(t, err)

@@ -121,10 +121,12 @@ export interface CreateUserSubscriptionRequest {
   plan_id: number
 }
 
-export interface ReorderUserSubscriptionRequest {
+export type ReorderUserSubscriptionRequest = {
   user_subscription_id: number
-  target_sort_order: number
-}
+} & (
+  | { target_subscription_id: number; direction: 'up' | 'down' }
+  | { target_sort_order: number }
+)
 
 export interface ResetUserSubscriptionsRequest {
   plan_id: number

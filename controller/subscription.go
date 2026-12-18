@@ -429,8 +429,30 @@ func recordSubscriptionResetUserLogs(c *gin.Context, result *model.SubscriptionR
 }
 
 type ReorderUserSubscriptionRequest struct {
-	UserSubscriptionId int `json:"user_subscription_id"`
-	TargetSortOrder    int `json:"target_sort_order"`
+	UserSubscriptionId   int    `json:"user_subscription_id"`
+	TargetSortOrder      *int   `json:"target_sort_order"`
+	TargetSubscriptionId int    `json:"target_subscription_id"`
+	Direction            string `json:"direction"`
+}
+
+func (req ReorderUserSubscriptionRequest) reorderOptions() (model.ReorderUserSubscriptionOptions, string) {
+	options := model.ReorderUserSubscriptionOptions{}
+	if req.TargetSortOrder != nil {
+		if req.TargetSubscriptionId != 0 || req.Direction != "" {
+			return options, i18n.MsgInvalidParams
+		}
+		if *req.TargetSortOrder < -100000 || *req.TargetSortOrder > 100000 {
+			return options, i18n.MsgSubscriptionInvalidSortOrder
+		}
+		options.TargetSortOrder = *req.TargetSortOrder
+		return options, ""
+	}
+	if req.TargetSubscriptionId <= 0 || req.TargetSubscriptionId == req.UserSubscriptionId || (req.Direction != "up" && req.Direction != "down") {
+		return options, i18n.MsgInvalidParams
+	}
+	options.TargetSubscriptionId = req.TargetSubscriptionId
+	options.Direction = req.Direction
+	return options, ""
 }
 
 // AdminCreateUserSubscription creates a new user subscription from a plan (no payment).
@@ -569,11 +591,12 @@ func ReorderUserSubscription(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgSubscriptionInvalidId)
 		return
 	}
-	if req.TargetSortOrder < -100000 || req.TargetSortOrder > 100000 {
-		common.ApiErrorI18n(c, i18n.MsgSubscriptionInvalidSortOrder)
+	options, messageKey := req.reorderOptions()
+	if messageKey != "" {
+		common.ApiErrorI18n(c, messageKey)
 		return
 	}
-	if err := model.ReorderUserSubscription(userId, req.UserSubscriptionId, req.TargetSortOrder); err != nil {
+	if err := model.ReorderUserSubscription(userId, req.UserSubscriptionId, options); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -595,11 +618,12 @@ func AdminReorderUserSubscription(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgSubscriptionInvalidId)
 		return
 	}
-	if req.TargetSortOrder < -100000 || req.TargetSortOrder > 100000 {
-		common.ApiErrorI18n(c, i18n.MsgSubscriptionInvalidSortOrder)
+	options, messageKey := req.reorderOptions()
+	if messageKey != "" {
+		common.ApiErrorI18n(c, messageKey)
 		return
 	}
-	if err := model.AdminReorderUserSubscription(req.UserSubscriptionId, req.TargetSortOrder); err != nil {
+	if err := model.AdminReorderUserSubscription(req.UserSubscriptionId, options); err != nil {
 		common.ApiError(c, err)
 		return
 	}

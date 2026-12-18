@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -397,61 +398,94 @@ func sortUserSubscriptions(subs []UserSubscription) {
 	})
 }
 
-func movedUserSubscriptionSortOrder(subs []UserSubscription, userSubscriptionId int, targetSortOrder int) (int, bool) {
-	if len(subs) <= 1 {
-		return 0, false
-	}
-	currentIndex := -1
-	for i := range subs {
-		if subs[i].Id == userSubscriptionId {
-			currentIndex = i
-			break
-		}
-	}
+type ReorderUserSubscriptionOptions struct {
+	TargetSortOrder      int
+	TargetSubscriptionId int
+	Direction            string
+}
+
+func planUserSubscriptionReorder(subs []UserSubscription, userSubscriptionId int, options ReorderUserSubscriptionOptions) ([]UserSubscription, error) {
+	currentIndex := slices.IndexFunc(subs, func(sub UserSubscription) bool { return sub.Id == userSubscriptionId })
 	if currentIndex < 0 {
-		return 0, false
+		return nil, gorm.ErrRecordNotFound
 	}
 	current := subs[currentIndex]
-	if targetSortOrder == current.SortOrder {
-		return 0, false
-	}
-
 	without := slices.Delete(slices.Clone(subs), currentIndex, currentIndex+1)
 	insertIndex := 0
-	if targetSortOrder > current.SortOrder {
-		for insertIndex < len(without) && without[insertIndex].SortOrder <= targetSortOrder {
+	relative := options.TargetSubscriptionId != 0 || options.Direction != ""
+	if relative {
+		if options.TargetSubscriptionId <= 0 || options.TargetSubscriptionId == userSubscriptionId || (options.Direction != "up" && options.Direction != "down") {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		insertIndex = slices.IndexFunc(without, func(sub UserSubscription) bool { return sub.Id == options.TargetSubscriptionId })
+		if insertIndex < 0 {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		if options.Direction == "down" {
 			insertIndex++
 		}
 	} else {
-		for insertIndex < len(without) && without[insertIndex].SortOrder < targetSortOrder {
-			insertIndex++
+		if options.TargetSortOrder == current.SortOrder {
+			return nil, nil
+		}
+		if options.TargetSortOrder > current.SortOrder {
+			for insertIndex < len(without) && without[insertIndex].SortOrder <= options.TargetSortOrder {
+				insertIndex++
+			}
+		} else {
+			for insertIndex < len(without) && without[insertIndex].SortOrder < options.TargetSortOrder {
+				insertIndex++
+			}
 		}
 	}
 	if insertIndex == currentIndex {
-		return 0, false
+		if relative {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		return nil, nil
 	}
 
-	var newSortOrder int
+	// A distinct integer rank preserves the exact position regardless of the
+	// primary, expiry and ID tie breakers used when reading subscriptions.
+	var newSortOrder int64
+	canAssign := false
 	switch {
 	case insertIndex == 0:
-		newSortOrder = without[0].SortOrder - 1
+		newSortOrder = int64(without[0].SortOrder) - 1
+		canAssign = newSortOrder >= math.MinInt32
 	case insertIndex == len(without):
-		newSortOrder = without[len(without)-1].SortOrder + 1
+		newSortOrder = int64(without[len(without)-1].SortOrder) + 1
+		canAssign = newSortOrder <= math.MaxInt32
 	default:
-		lower := without[insertIndex-1].SortOrder
-		upper := without[insertIndex].SortOrder
+		lower := int64(without[insertIndex-1].SortOrder)
+		upper := int64(without[insertIndex].SortOrder)
 		if upper-lower > 1 {
 			newSortOrder = lower + (upper-lower)/2
-		} else if targetSortOrder > current.SortOrder {
-			newSortOrder = lower + 1
-		} else {
-			newSortOrder = upper - 1
+			canAssign = true
 		}
 	}
-	if newSortOrder == current.SortOrder {
-		return 0, false
+	if canAssign {
+		return []UserSubscription{{Id: current.Id, SortOrder: int(newSortOrder)}}, nil
 	}
-	return newSortOrder, true
+
+	// Existing ranks can be equal or consecutive after repeated moves. Re-space
+	// the requested order only when there is no integer left at the destination.
+	ordered := slices.Insert(without, insertIndex, current)
+	step := 100
+	if len(ordered) > math.MaxInt32/step {
+		step = 1
+	}
+	if len(ordered) > math.MaxInt32 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	changes := make([]UserSubscription, 0, len(ordered))
+	for i, sub := range ordered {
+		sortOrder := (i + 1) * step
+		if sub.SortOrder != sortOrder {
+			changes = append(changes, UserSubscription{Id: sub.Id, SortOrder: sortOrder})
+		}
+	}
+	return changes, nil
 }
 
 func updateUserSubscriptionSortOrderTx(tx *gorm.DB, userSubscriptionId int, sortOrder int) error {
@@ -601,55 +635,49 @@ func CreateEnterpriseAllocationSubscriptionTx(tx *gorm.DB, userId int, allocatio
 	return sub, nil
 }
 
-func ReorderUserSubscription(userId int, userSubscriptionId int, targetSortOrder int) error {
+func ReorderUserSubscription(userId int, userSubscriptionId int, options ReorderUserSubscriptionOptions) error {
 	if userId <= 0 || userSubscriptionId <= 0 {
 		return errors.New("invalid subscription reorder input")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ? AND user_id = ?", userSubscriptionId, userId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		var subs []UserSubscription
-		if err := lockForUpdate(tx).
-			Where("user_id = ?", userId).
-			Find(&subs).Error; err != nil {
-			return err
-		}
-		sortUserSubscriptions(subs)
-		sortOrder, changed := movedUserSubscriptionSortOrder(subs, sub.Id, targetSortOrder)
-		if !changed {
-			return nil
-		}
-		return updateUserSubscriptionSortOrderTx(tx, sub.Id, sortOrder)
-	})
+	return reorderUserSubscription(userId, userSubscriptionId, options)
 }
 
-func AdminReorderUserSubscription(userSubscriptionId int, targetSortOrder int) error {
+func AdminReorderUserSubscription(userSubscriptionId int, options ReorderUserSubscriptionOptions) error {
 	if userSubscriptionId <= 0 {
 		return errors.New("invalid subscription reorder input")
 	}
+	return reorderUserSubscription(0, userSubscriptionId, options)
+}
+
+func reorderUserSubscription(userId int, userSubscriptionId int, options ReorderUserSubscriptionOptions) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
+		if userId == 0 {
+			var sub UserSubscription
+			if err := tx.Select("user_id").Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+				return err
+			}
+			userId = sub.UserId
 		}
 		var subs []UserSubscription
+		// Every move locks the owner's rows in the same order, including moves
+		// that must re-space multiple ranks.
 		if err := lockForUpdate(tx).
-			Where("user_id = ?", sub.UserId).
+			Where("user_id = ?", userId).
+			Order("id ASC").
 			Find(&subs).Error; err != nil {
 			return err
 		}
 		sortUserSubscriptions(subs)
-		sortOrder, changed := movedUserSubscriptionSortOrder(subs, sub.Id, targetSortOrder)
-		if !changed {
-			return nil
+		changes, err := planUserSubscriptionReorder(subs, userSubscriptionId, options)
+		if err != nil {
+			return err
 		}
-		return updateUserSubscriptionSortOrderTx(tx, sub.Id, sortOrder)
+		for _, change := range changes {
+			if err := updateUserSubscriptionSortOrderTx(tx, change.Id, change.SortOrder); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

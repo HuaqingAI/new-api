@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /* oxlint-disable react/only-export-components */
 import { Crown, RefreshCw } from 'lucide-react'
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -293,6 +293,9 @@ export function SubscriptionPlansCard() {
     useState('subscription_first')
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const moveInFlight = useRef(false)
+  const refreshInFlight = useRef(false)
   const [subscriptionFilter, setSubscriptionFilter] =
     useState<SubscriptionDisplayFilter>('available')
 
@@ -333,42 +336,51 @@ export function SubscriptionPlansCard() {
   }, [fetchPlans, fetchSelfSubscription])
 
   const handleRefresh = async () => {
+    if (moveInFlight.current || refreshInFlight.current) return
+    refreshInFlight.current = true
     setRefreshing(true)
     try {
       await fetchSelfSubscription()
     } finally {
+      refreshInFlight.current = false
       setRefreshing(false)
     }
   }
 
-  const handleSelfMove = async (
-    subId: number,
-    currentSortOrder: number,
-    direction: 'up' | 'down'
-  ) => {
-    const delta = direction === 'up' ? -100 : 100
+  const handleSelfMove = async (subId: number, direction: 'up' | 'down') => {
+    if (moveInFlight.current || refreshInFlight.current || loading) return
+    const currentIndex = displayedSubscriptions.findIndex(
+      (item) => item.record.subscription.id === subId
+    )
+    const targetIndex = currentIndex + (direction === 'up' ? -1 : 1)
+    const target = displayedSubscriptions[targetIndex]?.record.subscription
+    if (currentIndex < 0 || !target) return
+    moveInFlight.current = true
+    setMoving(true)
     try {
-      const res = await reorderSelfSubscription({
-        user_subscription_id: subId,
-        target_sort_order: currentSortOrder + delta,
-      })
-      if (res.success) {
-        toast.success(t('Subscription priority updated'))
-        if (res.data) {
-          setAllSubscriptions(res.data)
-          setActiveSubscriptions(
-            res.data.filter((item) =>
-              isActiveSubscriptionForBilling(item.subscription)
-            )
+      const res = requireServerSuccess(
+        await reorderSelfSubscription({
+          user_subscription_id: subId,
+          target_subscription_id: target.id,
+          direction,
+        })
+      )
+      if (res.data) {
+        setAllSubscriptions(res.data)
+        setActiveSubscriptions(
+          res.data.filter((item) =>
+            isActiveSubscriptionForBilling(item.subscription)
           )
-        } else {
-          await fetchSelfSubscription()
-        }
+        )
       } else {
-        toast.error(res.message || t('Request failed'))
+        await fetchSelfSubscription()
       }
-    } catch {
-      toast.error(t('Request failed'))
+      toast.success(t('Subscription priority updated'))
+    } catch (error) {
+      handleServerError(error, t('Request failed'))
+    } finally {
+      moveInFlight.current = false
+      setMoving(false)
     }
   }
 
@@ -601,8 +613,9 @@ export function SubscriptionPlansCard() {
               variant='ghost'
               size='icon'
               className='h-8 w-8'
+              aria-label={t('Refresh')}
               onClick={handleRefresh}
-              disabled={refreshing}
+              disabled={refreshing || moving}
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
@@ -634,7 +647,7 @@ export function SubscriptionPlansCard() {
                   {t('No subscription records')}
                 </p>
               )}
-              {displayedSubscriptions.map((item) => {
+              {displayedSubscriptions.map((item, index) => {
                 const sub = item.record
                 const subscription = sub.subscription
                 const totalAmount = Number(subscription.amount_total || 0)
@@ -705,26 +718,20 @@ export function SubscriptionPlansCard() {
                       <Button
                         variant='outline'
                         size='sm'
-                        onClick={() =>
-                          handleSelfMove(
-                            subscription.id,
-                            subscription.sort_order ?? 0,
-                            'up'
-                          )
-                        }
+                        disabled={moving || refreshing || index === 0}
+                        onClick={() => handleSelfMove(subscription.id, 'up')}
                       >
                         {t('Move Up')}
                       </Button>
                       <Button
                         variant='outline'
                         size='sm'
-                        onClick={() =>
-                          handleSelfMove(
-                            subscription.id,
-                            subscription.sort_order ?? 0,
-                            'down'
-                          )
+                        disabled={
+                          moving ||
+                          refreshing ||
+                          index === displayedSubscriptions.length - 1
                         }
+                        onClick={() => handleSelfMove(subscription.id, 'down')}
                       >
                         {t('Move Down')}
                       </Button>

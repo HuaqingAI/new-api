@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ArrowDown, ArrowUp, Ban, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -50,7 +50,10 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerMessage } from '@/lib/server-error-message'
+import {
+  getServerMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   getAdminPlans,
@@ -161,6 +164,8 @@ export function UserSubscriptionsDialog(props: Props) {
   const { t } = useTranslation()
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const moveInFlight = useRef(false)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
   const [selectedPlanId, setSelectedPlanId] = useState<string>('')
@@ -269,29 +274,35 @@ export function UserSubscriptionsDialog(props: Props) {
     }
   }
 
-  const handleMove = async (
-    subId: number,
-    currentSortOrder: number,
-    direction: 'up' | 'down'
-  ) => {
-    const delta = direction === 'up' ? -100 : 100
+  const handleMove = async (subId: number, direction: 'up' | 'down') => {
+    if (moveInFlight.current || loading) return
+    const currentIndex = subs.findIndex(
+      (record) => record.subscription.id === subId
+    )
+    const targetIndex = currentIndex + (direction === 'up' ? -1 : 1)
+    const target = subs[targetIndex]?.subscription
+    if (currentIndex < 0 || !target) return
+    moveInFlight.current = true
+    setMoving(true)
     try {
-      const res = await reorderUserSubscriptionByAdmin({
-        user_subscription_id: subId,
-        target_sort_order: currentSortOrder + delta,
-      })
-      if (res.success) {
-        toast.success(t('Subscription priority updated'))
-        if (res.data) {
-          setSubs(res.data)
-        } else {
-          await loadData()
-        }
+      const res = requireServerSuccess(
+        await reorderUserSubscriptionByAdmin({
+          user_subscription_id: subId,
+          target_subscription_id: target.id,
+          direction,
+        })
+      )
+      if (res.data) {
+        setSubs(res.data)
       } else {
-        toast.error(res.message || t('Request failed'))
+        await loadData()
       }
-    } catch {
-      toast.error(t('Request failed'))
+      toast.success(t('Subscription priority updated'))
+    } catch (error) {
+      handleServerError(error, t('Request failed'))
+    } finally {
+      moveInFlight.current = false
+      setMoving(false)
     }
   }
 
@@ -436,7 +447,7 @@ export function UserSubscriptionsDialog(props: Props) {
                   header: t('Actions'),
                   className: 'text-right',
                   cellClassName: 'text-right',
-                  cell: (record) => {
+                  cell: (record, index) => {
                     const sub = record.subscription
                     const now = Date.now() / 1000
                     const isExpired =
@@ -448,9 +459,8 @@ export function UserSubscriptionsDialog(props: Props) {
                     return (
                       <DataTableRowActionMenu ariaLabel={t('Actions')}>
                         <DropdownMenuItem
-                          onClick={() =>
-                            handleMove(sub.id, sub.sort_order ?? 0, 'up')
-                          }
+                          disabled={moving || loading || index === 0}
+                          onClick={() => handleMove(sub.id, 'up')}
                         >
                           {t('Move Up')}
                           <DropdownMenuShortcut>
@@ -458,9 +468,10 @@ export function UserSubscriptionsDialog(props: Props) {
                           </DropdownMenuShortcut>
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onClick={() =>
-                            handleMove(sub.id, sub.sort_order ?? 0, 'down')
+                          disabled={
+                            moving || loading || index === subs.length - 1
                           }
+                          onClick={() => handleMove(sub.id, 'down')}
                         >
                           {t('Move Down')}
                           <DropdownMenuShortcut>

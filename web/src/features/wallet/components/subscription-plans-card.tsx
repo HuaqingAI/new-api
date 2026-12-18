@@ -641,7 +641,7 @@ export function SubscriptionPlansCard() {
         {hasAny && (
           <>
             <Separator className='my-3' />
-            <div className='max-h-64 space-y-3 overflow-y-auto pr-1'>
+            <div className='max-h-48 space-y-3 overflow-y-auto pr-1'>
               {displayedSubscriptions.length === 0 && (
                 <p className='text-muted-foreground py-6 text-center text-xs'>
                   {t('No subscription records')}
@@ -672,93 +672,101 @@ export function SubscriptionPlansCard() {
                     key={subscription.id}
                     className='bg-background rounded-md border p-3 text-xs'
                   >
-                    <div className='flex items-center justify-between'>
-                      <div className='flex items-center gap-2'>
-                        <span className='font-medium'>
-                          {getSubscriptionCardTitle(subscription, t, planTitle)}
-                        </span>
-                        <StatusBadge
-                          label={statusDisplay.label}
-                          variant={statusDisplay.variant}
-                          copyable={false}
-                        />
+                    <div className='flex items-start justify-between gap-3'>
+                      <div className='min-w-0 flex-1'>
+                        <div className='flex flex-wrap items-center gap-2'>
+                          <span className='min-w-0 font-medium break-words'>
+                            {getSubscriptionCardTitle(
+                              subscription,
+                              t,
+                              planTitle
+                            )}
+                          </span>
+                          <StatusBadge
+                            label={statusDisplay.label}
+                            variant={statusDisplay.variant}
+                            copyable={false}
+                          />
+                        </div>
+                        <div className='text-muted-foreground mt-1.5'>
+                          {expiryDisplay.label} {expiryDisplay.value}
+                        </div>
+                        {statusDisplay.isActive && nextResetTime > 0 && (
+                          <div className='text-muted-foreground mt-1'>
+                            {t('Next reset')}:{' '}
+                            {new Date(nextResetTime * 1000).toLocaleString()}
+                          </div>
+                        )}
+                        <div className='text-muted-foreground mt-1'>
+                          {t('Source')}:{' '}
+                          {getSubscriptionSourceLabel(
+                            subscription?.source_type || subscription?.source,
+                            t
+                          )}{' '}
+                          · {t('Subscription Priority')}:{' '}
+                          {t('No. {{rank}}', { rank: item.priorityRank })}
+                        </div>
+                        <div className='text-muted-foreground mt-1'>
+                          {t('Total Quota')}:{' '}
+                          {totalAmount > 0 ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={<span className='cursor-help' />}
+                              >
+                                {formatQuota(usedAmount)}/
+                                {formatQuota(totalAmount)} · {t('Remaining')}{' '}
+                                {formatQuota(remainAmount)}
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
+                                {t('Remaining')} {remainAmount}
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : (
+                            t('Unlimited')
+                          )}
+                          {totalAmount > 0 && (
+                            <span className='ml-2'>
+                              {t('Used')} {usagePercent}%
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      {statusDisplay.isActive && remainDays !== null && (
-                        <span className='text-muted-foreground'>
-                          {t('{{count}} days remaining', {
-                            count: remainDays,
-                          })}
-                        </span>
-                      )}
-                    </div>
-                    <div className='text-muted-foreground mt-1.5'>
-                      {expiryDisplay.label} {expiryDisplay.value}
-                    </div>
-                    {statusDisplay.isActive && nextResetTime > 0 && (
-                      <div className='text-muted-foreground mt-1'>
-                        {t('Next reset')}:{' '}
-                        {new Date(nextResetTime * 1000).toLocaleString()}
-                      </div>
-                    )}
-                    <div className='text-muted-foreground mt-1'>
-                      {t('Source')}:{' '}
-                      {getSubscriptionSourceLabel(
-                        subscription?.source_type || subscription?.source,
-                        t
-                      )}{' '}
-                      · {t('Subscription Priority')}:{' '}
-                      {t('No. {{rank}}', { rank: item.priorityRank })}
-                    </div>
-                    {getManagedSubscriptionNote(subscription, t) && (
-                      <div className='text-muted-foreground mt-1'>
-                        {getManagedSubscriptionNote(subscription, t)}
-                      </div>
-                    )}
-                    <div className='mt-2 flex flex-wrap gap-2'>
-                      <Button
-                        variant='outline'
-                        size='sm'
-                        disabled={moving || refreshing || index === 0}
-                        onClick={() => handleSelfMove(subscription.id, 'up')}
-                      >
-                        {t('Move Up')}
-                      </Button>
-                      <Button
-                        variant='outline'
-                        size='sm'
-                        disabled={
-                          moving ||
-                          refreshing ||
-                          index === displayedSubscriptions.length - 1
-                        }
-                        onClick={() => handleSelfMove(subscription.id, 'down')}
-                      >
-                        {t('Move Down')}
-                      </Button>
-                    </div>
-                    <div className='text-muted-foreground mt-1'>
-                      {t('Total Quota')}:{' '}
-                      {totalAmount > 0 ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={<span className='cursor-help' />}
+                      <div className='flex shrink-0 flex-col items-end gap-2'>
+                        {statusDisplay.isActive && remainDays !== null && (
+                          <span className='text-muted-foreground'>
+                            {t('{{count}} days remaining', {
+                              count: remainDays,
+                            })}
+                          </span>
+                        )}
+                        <div className='flex flex-col gap-2'>
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            disabled={moving || refreshing || index === 0}
+                            onClick={() =>
+                              handleSelfMove(subscription.id, 'up')
+                            }
                           >
-                            {formatQuota(usedAmount)}/{formatQuota(totalAmount)}{' '}
-                            · {t('Remaining')} {formatQuota(remainAmount)}
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
-                            {t('Remaining')} {remainAmount}
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : (
-                        t('Unlimited')
-                      )}
-                      {totalAmount > 0 && (
-                        <span className='ml-2'>
-                          {t('Used')} {usagePercent}%
-                        </span>
-                      )}
+                            {t('Move Up')}
+                          </Button>
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            disabled={
+                              moving ||
+                              refreshing ||
+                              index === displayedSubscriptions.length - 1
+                            }
+                            onClick={() =>
+                              handleSelfMove(subscription.id, 'down')
+                            }
+                          >
+                            {t('Move Down')}
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                     {totalAmount > 0 && statusDisplay.isActive && (
                       <Progress value={usagePercent} className='mt-2 h-1.5' />

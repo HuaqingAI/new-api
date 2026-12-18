@@ -16,20 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, test } from 'bun:test'
-import assert from 'node:assert/strict'
-
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
+import { describe, expect, test } from 'vitest'
 
 import i18n from '@/i18n/config'
 
 import { Wallet } from '..'
 
 describe('Wallet funding layout', () => {
-  test('stacks add funds and subscription plans vertically', () => {
-    const html = renderToStaticMarkup(
+  test('shows subscriptions before add funds in equal-height desktop columns and stacks on narrow screens', () => {
+    const container = document.createElement('div')
+    container.innerHTML = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <I18nextProvider i18n={i18n}>
           <Wallet />
@@ -37,8 +36,24 @@ describe('Wallet funding layout', () => {
       </QueryClientProvider>
     )
 
-    assert.match(html, /id="wallet-add-funds"/)
-    assert.match(html, /class="flex flex-col gap-4"/)
-    assert.doesNotMatch(html, /xl:grid-cols-\[/)
+    const addFunds = container.querySelector('#wallet-add-funds')
+    const fundingLayout = addFunds?.parentElement
+
+    expect(addFunds).not.toBeNull()
+    expect(fundingLayout).toHaveClass(
+      'grid',
+      'grid-cols-1',
+      'xl:grid-cols-2',
+      'items-stretch',
+      '[&>*]:min-w-0'
+    )
+    expect(fundingLayout?.children).toHaveLength(2)
+    expect(fundingLayout?.firstElementChild).toHaveAttribute(
+      'data-slot',
+      'card'
+    )
+    expect(fundingLayout?.lastElementChild).toBe(addFunds)
+    expect(addFunds).toHaveClass('grid', 'scroll-mt-4', 'xl:only:col-span-2')
+    expect(addFunds?.firstElementChild).toHaveAttribute('data-slot', 'card')
   })
 })

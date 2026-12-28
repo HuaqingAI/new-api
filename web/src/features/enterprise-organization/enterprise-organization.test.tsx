@@ -1848,14 +1848,19 @@ describe('Enterprise organization department tree workflow', () => {
       department_id: 1,
       department_budget_id: 0,
       budget_mode: 'department_budget',
-      requested_quota: 0,
+      requested_amount_usd: '0',
       request_reason: '',
+      hose_mode: 'create',
+      hose_flow_id: '',
     })
     assert.equal(invalid.success, false)
     if (invalid.success) return
     const issues = JSON.stringify(invalid.error.flatten().fieldErrors)
     assert.match(issues, /Choose a target budget pool/)
-    assert.match(issues, /Requested quota must be greater than 0/)
+    assert.match(
+      issues,
+      /Enter a positive USD amount with at most two decimal places/
+    )
   })
 
   test('quota request decision schema supports smaller approval and requires reject reason', () => {

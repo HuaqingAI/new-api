@@ -135,6 +135,30 @@ func TestRedisUserRateLimiterUsesSharedFixedWindow(t *testing.T) {
 	assert.Equal(t, 23*time.Second, redisServer.TTL(key))
 }
 
+func TestUserSearchRateLimitScopesAndUsersAreIndependent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	_, _ = useRateLimitMiniRedis(t)
+	previousEnabled, previousLimit, previousDuration := common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration
+	common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration = true, 1, 30
+	t.Cleanup(func() {
+		common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration = previousEnabled, previousLimit, previousDuration
+	})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		if c.Query("user") == "two" {
+			c.Set("id", 2)
+		} else {
+			c.Set("id", 1)
+		}
+	})
+	router.GET("/context", UserSearchRateLimit("hose-quota-context"), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/flows", UserSearchRateLimit("hose-quota-flows"), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/context", "192.0.2.71:12345").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/context", "192.0.2.72:12345").Code, "changing IP does not bypass a user's limit")
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/flows", "192.0.2.71:12345").Code)
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/context?user=two", "192.0.2.71:12345").Code)
+}
+
 func TestRedisEmailVerificationRateLimiterPreservesResponseAndTTL(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	redisServer, _ := useRateLimitMiniRedis(t)

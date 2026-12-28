@@ -38,6 +38,9 @@ import type {
   GovernanceNotificationResponse,
   GovernanceNotificationResendResponse,
   GovernanceTimelineResponse,
+  HoseFlowItem,
+  HoseFlowListResponse,
+  HoseQuotaRequestContext,
   DepartmentMemberItem,
   DepartmentMembersResponse,
   DepartmentOwnerMutationPayload,
@@ -572,7 +575,46 @@ export async function getQuotaRequests(params: {
 export async function submitQuotaRequest(
   payload: SubmitQuotaRequestPayload
 ): Promise<ApiResponse<QuotaRequestResponse>> {
-  const res = await api.post('/api/enterprise/quota-requests', payload)
+  const res = await api.post('/api/enterprise/quota-requests', payload, {
+    timeout: 90000,
+    singleUseAuthorization: true,
+  })
+  return res.data
+}
+
+export async function getHoseQuotaRequestContext(params: {
+  tenant_id: number
+  department_id: number
+  department_budget_id: number
+}): Promise<ApiResponse<HoseQuotaRequestContext>> {
+  const res = await api.get('/api/enterprise/quota-requests/hose/context', {
+    params,
+  })
+  return res.data
+}
+
+export async function getHoseQuotaRequestFlows(params: {
+  tenant_id: number
+  cursor?: string
+  page_size?: number
+  state?: string
+}): Promise<ApiResponse<HoseFlowListResponse>> {
+  const res = await api.get('/api/enterprise/quota-requests/hose/flows', {
+    params,
+  })
+  return res.data
+}
+
+export async function getHoseQuotaRequestFlow(
+  flowId: string,
+  tenantId: number
+): Promise<ApiResponse<{ item: HoseFlowItem }>> {
+  const res = await api.get(
+    `/api/enterprise/quota-requests/hose/flows/${encodeURIComponent(flowId)}`,
+    {
+      params: { tenant_id: tenantId },
+    }
+  )
   return res.data
 }
 

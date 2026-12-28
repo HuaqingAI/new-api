@@ -63,11 +63,11 @@ func newQuotaAllocationTestService(t *testing.T) (*entservice.QuotaAllocationSer
 		require.NoError(t, db.Raw(databaseQuery).Scan(&databaseName).Error)
 		require.True(t, strings.HasSuffix(databaseName, "_test"), "quota fixture requires an isolated database whose name ends in _test")
 		tables := []any{
-			&entmodel.GovernanceNotificationDelivery{}, &entmodel.QuotaRequest{}, &entmodel.QuotaAllocation{},
+			&entmodel.GovernanceNotificationDelivery{}, &entmodel.QuotaRequestHoseLink{}, &entmodel.QuotaRequest{}, &entmodel.QuotaAllocation{},
 			&entmodel.BudgetDelegation{}, &entmodel.UserDepartment{}, &entmodel.DepartmentRole{},
 			&entmodel.DepartmentBudget{}, &entmodel.Department{}, &entmodel.DingTalkIdentity{},
 			&entmodel.DingTalkConfig{}, &entmodel.AdminAction{},
-			&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.User{},
+			&model.UserSession{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.User{},
 		}
 		require.NoError(t, db.Migrator().DropTable(tables...))
 		t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })

@@ -161,7 +161,6 @@ import {
   cancelQuotaAllocation,
   revokeDepartmentOwnerDeny,
   revokeDepartmentOwnerGrant,
-  submitQuotaRequest,
   supersedeQuotaAllocation,
   supersedeBudgetDelegation,
   userDepartmentsQueryKey,
@@ -169,6 +168,7 @@ import {
 import { DepartmentTree } from './components/DepartmentTree'
 import { DepartmentTreeBulkActions } from './components/DepartmentTreeBulkActions'
 import { EnterpriseUserDisplay } from './components/EnterpriseUserDisplay'
+import { HoseQuotaRequestFields } from './components/HoseQuotaRequestFields'
 import { OrganizationDirectory } from './components/OrganizationDirectory'
 import {
   OrganizationGovernance,
@@ -179,12 +179,14 @@ import {
   QuotaRequestTable,
 } from './components/OrganizationRecordTables'
 import { useDepartmentTree } from './hooks/use-department-tree'
+import { useHoseQuotaRequest } from './hooks/use-hose-quota-request'
 import {
   createRenameUsernameSchema,
   createBudgetSchema,
   createAllocationSchema,
   createDelegationSchema,
   createQuotaRequestSchema,
+  handleEnterpriseApiError,
   createBudgetResizeSchema,
   renderEnterpriseApiMessage,
   __testRenderUsernameMutationMessage,
@@ -3065,10 +3067,16 @@ export function DepartmentBudgetPanel({
       department_id: departmentId,
       department_budget_id: 0,
       budget_mode: 'department_budget',
-      requested_quota: 0,
       request_reason: '',
+      requested_amount_usd: '',
+      hose_mode: '',
+      hose_flow_id: '',
     },
   })
+  const hoseWorkflow = useHoseQuotaRequest(
+    quotaRequestForm,
+    currentUser?.id ?? null
+  )
   const formTenantId = form.watch('tenant_id')
   const resizeForm = useForm<ResizeFormValues>({
     resolver: zodResolver(
@@ -3494,15 +3502,8 @@ export function DepartmentBudgetPanel({
     },
   })
   const quotaRequestMutation = useMutation({
-    mutationFn: async (values: QuotaRequestFormValues) =>
-      submitQuotaRequest({
-        tenant_id: Number(values.tenant_id),
-        department_id: Number(values.department_id),
-        department_budget_id: Number(values.department_budget_id),
-        budget_mode: values.budget_mode,
-        requested_quota: Number(values.requested_quota),
-        request_reason: values.request_reason.trim() || undefined,
-      }),
+    mutationFn: (values: QuotaRequestFormValues) => hoseWorkflow.submit(values),
+    retry: false,
     onSuccess: async (result) => {
       if (!result.success) {
         toast.error(renderApiMessage(result))
@@ -3519,8 +3520,10 @@ export function DepartmentBudgetPanel({
         departmentId,
         normalizedTenantId
       )
+      hoseWorkflow.reset()
       toast.success(t('Quota request submitted'))
     },
+    onError: (error) => handleEnterpriseApiError(error, t),
   })
   const quotaRequestDecisionMutation = useMutation({
     mutationFn: async (params: {
@@ -4529,39 +4532,10 @@ export function DepartmentBudgetPanel({
                     </FormItem>
                   )}
                 />
-                <FormField
-                  control={quotaRequestForm.control}
-                  name='requested_quota'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Requested Quota')}</FormLabel>
-                      <FormControl>
-                        <QuotaAmountInput
-                          value={field.value}
-                          onChange={field.onChange}
-                          ariaLabel={t('Requested Quota')}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={quotaRequestForm.control}
-                  name='request_reason'
-                  render={({ field }) => (
-                    <FormItem className='md:col-span-2'>
-                      <FormLabel>{t('Request Reason')}</FormLabel>
-                      <FormControl>
-                        <Textarea
-                          {...field}
-                          value={field.value ?? ''}
-                          placeholder={t('Optional request note')}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
+                <HoseQuotaRequestFields
+                  form={quotaRequestForm}
+                  workflow={hoseWorkflow}
+                  submitting={quotaRequestMutation.isPending}
                 />
                 <div className='flex justify-end md:col-span-2'>
                   <Button
@@ -4569,6 +4543,7 @@ export function DepartmentBudgetPanel({
                     disabled={
                       !currentUser ||
                       !quotaRequestCapabilityQuery.data?.can_submit ||
+                      !hoseWorkflow.canSubmit ||
                       quotaRequestMutation.isPending
                     }
                   >

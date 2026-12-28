@@ -32,6 +32,7 @@ type SubmitQuotaRequestInput struct {
 	RequestedQuota     int64
 	RequestReason      string
 	IdempotencyKey     string
+	RequestPayloadHash string
 }
 
 type DecideQuotaRequestInput struct {
@@ -59,38 +60,40 @@ type QuotaRequestListQuery struct {
 }
 
 type QuotaRequestItem struct {
-	Id                   int    `json:"id"`
-	TenantId             int    `json:"tenant_id"`
-	DepartmentId         int    `json:"department_id"`
-	DepartmentName       string `json:"department_name"`
-	DepartmentBudgetId   int    `json:"department_budget_id"`
-	BudgetScopeType      string `json:"budget_scope_type"`
-	BudgetName           string `json:"budget_name"`
-	BudgetType           string `json:"budget_type"`
-	BudgetDepartmentId   int    `json:"budget_department_id"`
-	BudgetDepartmentName string `json:"budget_department_name"`
-	BudgetMode           string `json:"budget_mode"`
-	RequesterUserId      int    `json:"requester_user_id"`
-	RequesterUsername    string `json:"requester_username"`
-	RequesterDisplayName string `json:"requester_display_name"`
-	RequestedQuota       int64  `json:"requested_quota"`
-	ApprovedQuota        int64  `json:"approved_quota"`
-	Status               string `json:"status"`
-	ApproverUserId       int    `json:"approver_user_id"`
-	ApproverUsername     string `json:"approver_username"`
-	ApprovalReason       string `json:"approval_reason"`
-	RequestReason        string `json:"request_reason"`
-	AllocationId         int    `json:"allocation_id"`
-	OwnerCountSnapshot   int    `json:"owner_count_snapshot"`
-	Fallback             string `json:"fallback"`
-	SubmittedAt          int64  `json:"submitted_at"`
-	ApprovedAt           int64  `json:"approved_at"`
-	RejectedAt           int64  `json:"rejected_at"`
-	FulfilledAt          int64  `json:"fulfilled_at"`
-	ProcessedAt          int64  `json:"processed_at"`
-	ExpiresAt            int64  `json:"expires_at"`
-	CreatedAt            int64  `json:"created_at"`
-	UpdatedAt            int64  `json:"updated_at"`
+	Id                   int                      `json:"id"`
+	TenantId             int                      `json:"tenant_id"`
+	DepartmentId         int                      `json:"department_id"`
+	DepartmentName       string                   `json:"department_name"`
+	DepartmentBudgetId   int                      `json:"department_budget_id"`
+	BudgetScopeType      string                   `json:"budget_scope_type"`
+	BudgetName           string                   `json:"budget_name"`
+	BudgetType           string                   `json:"budget_type"`
+	BudgetDepartmentId   int                      `json:"budget_department_id"`
+	BudgetDepartmentName string                   `json:"budget_department_name"`
+	BudgetMode           string                   `json:"budget_mode"`
+	RequesterUserId      int                      `json:"requester_user_id"`
+	RequesterUsername    string                   `json:"requester_username"`
+	RequesterDisplayName string                   `json:"requester_display_name"`
+	RequestedQuota       int64                    `json:"requested_quota"`
+	ApprovedQuota        int64                    `json:"approved_quota"`
+	Status               string                   `json:"status"`
+	ApproverUserId       int                      `json:"approver_user_id"`
+	ApproverUsername     string                   `json:"approver_username"`
+	ApprovalReason       string                   `json:"approval_reason"`
+	RequestReason        string                   `json:"request_reason"`
+	AllocationId         int                      `json:"allocation_id"`
+	OwnerCountSnapshot   int                      `json:"owner_count_snapshot"`
+	Fallback             string                   `json:"fallback"`
+	SubmittedAt          int64                    `json:"submitted_at"`
+	ApprovedAt           int64                    `json:"approved_at"`
+	RejectedAt           int64                    `json:"rejected_at"`
+	FulfilledAt          int64                    `json:"fulfilled_at"`
+	ProcessedAt          int64                    `json:"processed_at"`
+	ExpiresAt            int64                    `json:"expires_at"`
+	CreatedAt            int64                    `json:"created_at"`
+	UpdatedAt            int64                    `json:"updated_at"`
+	RequestPayloadHash   string                   `json:"-"`
+	HoseLink             *QuotaRequestHoseSummary `json:"hose_link,omitempty"`
 }
 
 type QuotaRequestDecisionResult struct {
@@ -114,6 +117,10 @@ func NewQuotaRequestService(db *gorm.DB) *QuotaRequestService {
 }
 
 func (s *QuotaRequestService) Submit(input SubmitQuotaRequestInput) (QuotaRequestItem, error) {
+	return s.submit(input, true)
+}
+
+func (s *QuotaRequestService) submit(input SubmitQuotaRequestInput, notify bool) (QuotaRequestItem, error) {
 	if input.DepartmentId <= 0 || input.DepartmentBudgetId <= 0 || input.RequesterUserId <= 0 || input.RequestedQuota <= 0 {
 		return QuotaRequestItem{}, ErrQuotaRequestInvalidInput
 	}
@@ -134,6 +141,9 @@ func (s *QuotaRequestService) Submit(input SubmitQuotaRequestInput) (QuotaReques
 			var existing entmodel.QuotaRequest
 			err := tx.Where("tenant_id = ? AND requester_user_id = ? AND idempotency_key = ?", input.TenantId, input.RequesterUserId, input.IdempotencyKey).First(&existing).Error
 			if err == nil {
+				if input.RequestPayloadHash != "" && existing.RequestPayloadHash != input.RequestPayloadHash {
+					return QuotaRequestHoseError("IDEMPOTENCY_CONFLICT")
+				}
 				item, mapErr := s.getByIDTx(tx, existing.Id)
 				if mapErr != nil {
 					return mapErr
@@ -183,6 +193,7 @@ func (s *QuotaRequestService) Submit(input SubmitQuotaRequestInput) (QuotaReques
 			RequestReason:       strings.TrimSpace(input.RequestReason),
 			Status:              entmodel.QuotaRequestStatusSubmitted,
 			IdempotencyKey:      strings.TrimSpace(input.IdempotencyKey),
+			RequestPayloadHash:  input.RequestPayloadHash,
 			OwnerCountSnapshot:  ownerCount,
 			Fallback:            fallback,
 		}
@@ -196,7 +207,7 @@ func (s *QuotaRequestService) Submit(input SubmitQuotaRequestInput) (QuotaReques
 		result = item
 		return nil
 	})
-	if err == nil {
+	if err == nil && notify {
 		NewGovernanceNotificationService(s.db).EnqueueQuotaRequestSubmitted(result, input.RequesterUserId)
 	}
 	return result, err
@@ -306,6 +317,9 @@ func (s *QuotaRequestService) ListPage(query QuotaRequestListQuery) (QuotaReques
 	result.Items = make([]QuotaRequestItem, 0, len(rows))
 	for _, row := range rows {
 		result.Items = append(result.Items, mapQuotaRequestItem(row))
+	}
+	if err := LoadQuotaRequestHoseLinks(s.db, result.Items); err != nil {
+		return QuotaRequestListResult{}, err
 	}
 	return result, nil
 }
@@ -654,7 +668,11 @@ func (s *QuotaRequestService) getByIDTx(tx *gorm.DB, requestId int) (QuotaReques
 	if len(rows) == 0 {
 		return QuotaRequestItem{}, ErrQuotaRequestNotFound
 	}
-	return mapQuotaRequestItem(rows[0]), nil
+	items := []QuotaRequestItem{mapQuotaRequestItem(rows[0])}
+	if err := LoadQuotaRequestHoseLinks(tx, items); err != nil {
+		return QuotaRequestItem{}, err
+	}
+	return items[0], nil
 }
 
 func (s *QuotaRequestService) listRows(db *gorm.DB) ([]quotaRequestListRow, error) {
@@ -729,6 +747,7 @@ func mapQuotaRequestItem(row quotaRequestListRow) QuotaRequestItem {
 		ExpiresAt:            row.ExpiresAt,
 		CreatedAt:            row.CreatedAt,
 		UpdatedAt:            row.UpdatedAt,
+		RequestPayloadHash:   row.RequestPayloadHash,
 	}
 }
 

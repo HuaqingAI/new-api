@@ -29,7 +29,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { useForm, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { z } from 'zod'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -61,55 +60,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
 import {
   getQuotaRequestCapability,
   getUserDepartments,
   quotaRequestQueryScopeKey,
-  submitQuotaRequest,
   userDepartmentsQueryKey,
   governanceNotificationQueryKey,
   governanceTimelineQueryKey,
 } from '@/features/enterprise-organization/api'
-import { handleEnterpriseApiError } from '@/features/enterprise-organization/lib/form-schemas'
-import { QuotaAmountInput } from '@/features/enterprise-organization/quota-amount-controls'
-import { getQuotaRequestBudgetTriggerLabel } from '@/features/enterprise-organization/quota-request-budget-display'
+import { HoseQuotaRequestFields } from '@/features/enterprise-organization/components/HoseQuotaRequestFields'
+import { useHoseQuotaRequest } from '@/features/enterprise-organization/hooks/use-hose-quota-request'
 import {
-  QuotaRequestBudgetOption,
-  QuotaRequestBudgetSummary,
-} from '@/features/enterprise-organization/quota-request-budget-display-components'
+  createQuotaRequestSchema,
+  handleEnterpriseApiError,
+  type QuotaRequestFormValues,
+} from '@/features/enterprise-organization/lib/form-schemas'
+import { getQuotaRequestBudgetTriggerLabel } from '@/features/enterprise-organization/quota-request-budget-display'
+import { QuotaRequestBudgetOption } from '@/features/enterprise-organization/quota-request-budget-display-components'
 import type { UserDepartmentItem } from '@/features/enterprise-organization/types'
-import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { UserWalletData } from '../types'
 
 const activeMembershipStatus = 1
-
-function createWalletQuotaRequestSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    department_id: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Choose a target department'),
-      }),
-    department_budget_id: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Choose a target budget pool'),
-      }),
-    budget_mode: z.enum(['department_budget', 'public_budget']),
-    requested_quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Requested quota must be greater than 0'),
-      }),
-    request_reason: z.string().trim().max(500).default(''),
-  })
-}
 
 export function getEmployeeQuotaRequestDepartmentOptions(
   items: UserDepartmentItem[]
@@ -143,8 +115,7 @@ export function EmployeeQuotaRequestCard({
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const schema = createWalletQuotaRequestSchema(t)
-  type QuotaRequestFormValues = z.infer<typeof schema>
+  const schema = createQuotaRequestSchema(t)
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<
     number | null
   >(null)
@@ -157,10 +128,13 @@ export function EmployeeQuotaRequestCard({
       department_id: 0,
       department_budget_id: 0,
       budget_mode: 'department_budget',
-      requested_quota: 0,
       request_reason: '',
+      requested_amount_usd: '',
+      hose_mode: '',
+      hose_flow_id: '',
     },
   })
+  const hoseWorkflow = useHoseQuotaRequest(form, user?.id ?? null)
   const tenantId = form.watch('tenant_id')
   const selectedBudgetId = form.watch('department_budget_id')
   const normalizedTenantId = tenantId || 0
@@ -258,7 +232,7 @@ export function EmployeeQuotaRequestCard({
     )
     if (selectedBudgetId && !resolvedBudgetId) {
       form.setValue('department_budget_id', 0)
-      form.clearErrors('requested_quota')
+      form.clearErrors('requested_amount_usd')
     }
   }, [availableBudgetIds, form, selectedBudgetId])
 
@@ -277,17 +251,8 @@ export function EmployeeQuotaRequestCard({
   }, [budgets, form, selectedBudgetId])
 
   const submitMutation = useMutation({
-    mutationFn: async (values: QuotaRequestFormValues) =>
-      requireServerSuccess(
-        await submitQuotaRequest({
-          tenant_id: Number(values.tenant_id) || undefined,
-          department_id: Number(values.department_id),
-          department_budget_id: Number(values.department_budget_id),
-          budget_mode: values.budget_mode,
-          requested_quota: Number(values.requested_quota),
-          request_reason: values.request_reason.trim() || undefined,
-        })
-      ),
+    mutationFn: (values: QuotaRequestFormValues) => hoseWorkflow.submit(values),
+    retry: false,
     onSuccess: async () => {
       if (selectedDepartmentId) {
         await queryClient.invalidateQueries({
@@ -302,8 +267,7 @@ export function EmployeeQuotaRequestCard({
           normalizedTenantId
         )
       }
-      form.setValue('requested_quota', 0)
-      form.setValue('request_reason', '')
+      hoseWorkflow.reset()
       toast.success(t('Quota request submitted'))
     },
     onError: (error) => handleEnterpriseApiError(error, t),
@@ -319,7 +283,7 @@ export function EmployeeQuotaRequestCard({
     form.setValue('department_id', departmentId)
     form.setValue('tenant_id', department?.tenant_id ?? 0)
     form.setValue('department_budget_id', 0)
-    form.clearErrors('requested_quota')
+    form.clearErrors('requested_amount_usd')
   }
 
   return (
@@ -358,23 +322,6 @@ export function EmployeeQuotaRequestCard({
                 })
                 return
               }
-              if (
-                !Number.isFinite(selectedBudget.remaining) ||
-                values.requested_quota > selectedBudget.remaining
-              ) {
-                form.setError('requested_quota', {
-                  type: 'validate',
-                  message:
-                    selectedBudget.type === 'subscription'
-                      ? t(
-                          'Quota exceeds the available allocation for this subscription cycle'
-                        )
-                      : t(
-                          'Quota exceeds the remaining balance of the budget pool'
-                        ),
-                })
-                return
-              }
               submitMutation.mutate(values)
             })}
           >
@@ -385,6 +332,7 @@ export function EmployeeQuotaRequestCard({
                 <FormItem>
                   <FormLabel>{t('Target Department')}</FormLabel>
                   <Select
+                    disabled={submitMutation.isPending}
                     value={field.value ? String(field.value) : null}
                     onValueChange={handleDepartmentChange}
                   >
@@ -425,10 +373,11 @@ export function EmployeeQuotaRequestCard({
                 <FormItem>
                   <FormLabel>{t('Target Budget Pool')}</FormLabel>
                   <Select
+                    disabled={submitMutation.isPending}
                     value={field.value ? String(field.value) : null}
                     onValueChange={(value) => {
                       field.onChange(Number(value))
-                      form.clearErrors('requested_quota')
+                      form.clearErrors('requested_amount_usd')
                     }}
                   >
                     <FormControl>
@@ -462,58 +411,10 @@ export function EmployeeQuotaRequestCard({
                 </FormItem>
               )}
             />
-            <FormField
-              control={form.control}
-              name='requested_quota'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Requested Quota')}</FormLabel>
-                  <FormControl>
-                    <QuotaAmountInput
-                      value={field.value}
-                      onChange={field.onChange}
-                      ariaLabel={t('Requested Quota')}
-                      fixedMode='amount'
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <div className='rounded-lg border p-3'>
-              <div className='text-muted-foreground text-xs'>
-                {t('Selected request scope')}
-              </div>
-              {selectedBudget ? (
-                <QuotaRequestBudgetSummary item={selectedBudget} />
-              ) : (
-                <>
-                  <div className='mt-1 text-sm font-medium'>
-                    {currentDepartment?.department_name ??
-                      t('No department selected')}
-                  </div>
-                  <div className='text-muted-foreground mt-1 text-xs'>
-                    {t('No budget pool selected')}
-                  </div>
-                </>
-              )}
-            </div>
-            <FormField
-              control={form.control}
-              name='request_reason'
-              render={({ field }) => (
-                <FormItem className='md:col-span-2'>
-                  <FormLabel>{t('Request Reason')}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      {...field}
-                      value={field.value ?? ''}
-                      placeholder={t('Optional request note')}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
+            <HoseQuotaRequestFields
+              form={form}
+              workflow={hoseWorkflow}
+              submitting={submitMutation.isPending}
             />
             {!departmentsQuery.isLoading && departments.length === 0 ? (
               <div className='md:col-span-2'>
@@ -539,6 +440,7 @@ export function EmployeeQuotaRequestCard({
                   !user ||
                   !selectedDepartmentId ||
                   !capabilityQuery.data?.can_submit ||
+                  !hoseWorkflow.canSubmit ||
                   submitMutation.isPending
                 }
               >

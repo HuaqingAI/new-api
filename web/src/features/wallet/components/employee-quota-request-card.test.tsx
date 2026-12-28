@@ -1,3 +1,21 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
 import { describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
 
@@ -200,11 +218,9 @@ describe('Employee quota request wallet entry', () => {
         '提交前请选择部门和预算池。',
         '目标部门',
         '目标预算池',
-        '已选申请范围',
-        '未选择预算池',
-        '申请额度',
-        '金额视图',
-        '按额度单位存储',
+        '申请金额（USD）',
+        '是否已在合思申请过华青助手额度？',
+        '申请原因',
         '提交额度申请',
       ]) {
         assert.match(html, new RegExp(escapeRegExp(expected)))
@@ -237,11 +253,9 @@ describe('Employee quota request wallet entry', () => {
       'Choose a department and budget pool before submitting.',
       'Target Department',
       'Target Budget Pool',
-      'Selected request scope',
-      'No budget pool selected',
-      'Requested Quota',
-      'Amount view',
-      'Stored as quota units',
+      'Requested amount (USD)',
+      'Have you already applied for HTH quota in Hose?',
+      'Request Reason',
       'Submit quota request',
     ]) {
       assert.match(html, new RegExp(escapeRegExp(expected)))
@@ -267,7 +281,7 @@ describe('Employee quota request wallet entry', () => {
 
     assert.match(html, /inputMode="decimal"/)
     assert.doesNotMatch(html, />Quota view</)
-    assert.match(html, />Amount view</)
+    assert.match(html, /Please keep each quota request at or below USD 500/)
   })
 
   test('reuses enterprise quota request endpoints and query scope from the wallet entry', async () => {

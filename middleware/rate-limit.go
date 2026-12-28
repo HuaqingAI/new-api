@@ -298,3 +298,12 @@ func SearchRateLimit() func(c *gin.Context) {
 	}
 	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR")
 }
+
+// UserSearchRateLimit keeps unrelated authenticated search features from
+// exhausting each other's existing configurable search allowance.
+func UserSearchRateLimit(scope string) func(c *gin.Context) {
+	if !common.SearchRateLimitEnable {
+		return defNext
+	}
+	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR:"+scope)
+}

@@ -633,11 +633,21 @@ it('defaults requests to the inherited pool and submits a manually selected publ
     name: 'Target Budget Pool',
   })
   await waitFor(() => expect(poolSelector).toHaveTextContent('Budget #2'))
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => String(url).endsWith('/hose/context'))
+  ).toBe(false)
   await user.click(poolSelector)
   await user.click(
     await screen.findByRole('option', { name: /Shared enterprise pool/ })
   )
   expect(poolSelector).toHaveTextContent('Shared enterprise pool')
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => String(url).endsWith('/hose/context'))
+  ).toBe(false)
   workflowData.capabilityBudgets = [
     ...pools,
     { ...publicPool, remaining: 400_000 },
@@ -648,8 +658,30 @@ it('defaults requests to the inherited pool and submits a manually selected publ
     })
   })
   expect(poolSelector).toHaveTextContent('Shared enterprise pool')
-  await user.clear(screen.getByRole('textbox', { name: 'Requested Quota' }))
-  await user.type(screen.getByRole('textbox', { name: 'Requested Quota' }), '1')
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => String(url).endsWith('/hose/context'))
+  ).toBe(false)
+  await waitFor(() =>
+    expect(
+      screen.getByRole('radio', { name: 'No, create a Hose application' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'No, create a Hose application' })
+  )
+  await user.clear(
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' })
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' }),
+    '1'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: /Request Reason/ }),
+    'Development usage'
+  )
   await user.click(screen.getByRole('button', { name: 'Submit quota request' }))
 
   await waitFor(() =>
@@ -659,12 +691,20 @@ it('defaults requests to the inherited pool and submits a manually selected publ
         department_id: 16,
         department_budget_id: 40,
         budget_mode: 'public_budget',
-      })
+        requested_amount_usd: '1',
+        hose: { mode: 'create' },
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
     )
   )
   await waitFor(() =>
     expect(poolSelector).toHaveTextContent('Shared enterprise pool')
   )
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => String(url).endsWith('/hose/context'))
+  ).toBe(false)
 })
 
 it('replaces the request pool when changing departments', async () => {
@@ -678,8 +718,25 @@ it('replaces the request pool when changing departments', async () => {
 
   view.rerender(<BudgetWorkflowFixture mode='requests' departmentId={17} />)
   await waitFor(() => expect(poolSelector).toHaveTextContent('Budget #31'))
-  await user.clear(screen.getByRole('textbox', { name: 'Requested Quota' }))
-  await user.type(screen.getByRole('textbox', { name: 'Requested Quota' }), '1')
+  await waitFor(() =>
+    expect(
+      screen.getByRole('radio', { name: 'No, create a Hose application' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'No, create a Hose application' })
+  )
+  await user.clear(
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' })
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' }),
+    '1'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: /Request Reason/ }),
+    'Development usage'
+  )
   await user.click(screen.getByRole('button', { name: 'Submit quota request' }))
 
   await waitFor(() =>
@@ -689,7 +746,9 @@ it('replaces the request pool when changing departments', async () => {
         department_id: 17,
         department_budget_id: 31,
         budget_mode: 'department_budget',
-      })
+        hose: { mode: 'create' },
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
     )
   )
 })
@@ -735,9 +794,21 @@ it('shows a newly submitted request in the open department history without a man
   }
   post.mockImplementation(async () => {
     workflowData.requests = [request]
-    return { data: { success: true, data: { item: request } } } as Awaited<
-      ReturnType<typeof api.post>
-    >
+    return {
+      data: {
+        success: true,
+        data: {
+          item: request,
+          hose_link: {
+            flow_id: 'flow-1',
+            code: 'S001',
+            state: 'approving',
+            mode: 'create',
+            requested_amount_usd: '1.00',
+          },
+        },
+      },
+    } as Awaited<ReturnType<typeof api.post>>
   })
   render(<BudgetWorkflowFixture mode='requests' />)
   await waitFor(() =>
@@ -747,10 +818,23 @@ it('shows a newly submitted request in the open department history without a man
   )
   await user.click(screen.getByRole('tab', { name: 'Request history' }))
   await screen.findByText('No quota requests yet')
-  await user.clear(screen.getByRole('textbox', { name: 'Requested Quota' }))
-  await user.type(screen.getByRole('textbox', { name: 'Requested Quota' }), '1')
+  await waitFor(() =>
+    expect(
+      screen.getByRole('radio', { name: 'No, create a Hose application' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  )
+  await user.click(
+    screen.getByRole('radio', { name: 'No, create a Hose application' })
+  )
+  await user.clear(
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' })
+  )
   await user.type(
-    screen.getByRole('textbox', { name: 'Request Reason' }),
+    screen.getByRole('textbox', { name: 'Requested amount (USD)' }),
+    '1'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: /Request Reason/ }),
     request.request_reason
   )
   await user.click(screen.getByRole('button', { name: 'Submit quota request' }))
@@ -761,7 +845,9 @@ it('shows a newly submitted request in the open department history without a man
       expect.objectContaining({
         department_budget_id: 2,
         request_reason: request.request_reason,
-      })
+        hose: { mode: 'create' },
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
     )
   )
   expect(

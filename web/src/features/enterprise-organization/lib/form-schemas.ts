@@ -127,25 +127,57 @@ export function createDelegationSchema(t: (key: string) => string) {
 }
 
 export function createQuotaRequestSchema(t: (key: string) => string) {
-  return z.object({
-    tenant_id: z.coerce.number().int().nonnegative(),
-    department_id: z.coerce.number().int().positive(),
-    department_budget_id: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Choose a target budget pool'),
-      }),
-    budget_mode: z.enum(['department_budget', 'public_budget']),
-    requested_quota: z.coerce
-      .number()
-      .int()
-      .positive({
-        message: t('Requested quota must be greater than 0'),
-      }),
-    request_reason: z.string().trim().max(500).default(''),
-  })
+  return z
+    .object({
+      tenant_id: z.coerce.number().int().nonnegative(),
+      department_id: z.coerce.number().int().positive(),
+      department_budget_id: z.coerce
+        .number()
+        .int()
+        .positive({
+          message: t('Choose a target budget pool'),
+        }),
+      budget_mode: z.enum(['department_budget', 'public_budget']),
+      requested_amount_usd: z
+        .string()
+        .trim()
+        .regex(
+          /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/,
+          t('Enter a positive USD amount with at most two decimal places')
+        )
+        .refine(
+          (value) => Number(value) > 0 && Number.isFinite(Number(value)),
+          t('Enter a positive USD amount with at most two decimal places')
+        ),
+      request_reason: z
+        .string()
+        .trim()
+        .min(1, t('Request reason is required'))
+        .max(300, t('Request reason must not exceed 300 characters')),
+      hose_mode: z.enum(['', 'create', 'existing']),
+      hose_flow_id: z.string().default(''),
+    })
+    .superRefine((values, context) => {
+      if (!values.hose_mode) {
+        context.addIssue({
+          code: 'custom',
+          path: ['hose_mode'],
+          message: t('Choose whether you have already applied in Hose'),
+        })
+      }
+      if (values.hose_mode === 'existing' && !values.hose_flow_id) {
+        context.addIssue({
+          code: 'custom',
+          path: ['hose_flow_id'],
+          message: t('Choose a Hose application'),
+        })
+      }
+    })
 }
+
+export type QuotaRequestFormValues = z.infer<
+  ReturnType<typeof createQuotaRequestSchema>
+>
 
 export function createBudgetResizeSchema(t: (key: string) => string) {
   return z.object({

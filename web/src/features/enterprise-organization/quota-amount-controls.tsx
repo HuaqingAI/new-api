@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /* oxlint-disable react/only-export-components */
-import { useEffect, useMemo, useState } from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -120,7 +126,90 @@ export function QuotaAmountDisplay({
   )
 }
 
+type QuotaAmountInputProps = {
+  value: number | string | null | undefined
+  onChange: (value: string) => void
+  disabled?: boolean
+  ariaLabel?: string
+  className?: string
+  fixedMode?: QuotaAmountInputMode
+  /** USD values are exact input strings and bypass configurable display currencies. */
+  valueUnit?: 'quota' | 'usd'
+  /** Overrides the helper text below a USD-valued input. */
+  helperText?: string
+} & Pick<
+  ComponentProps<typeof Input>,
+  | 'ref'
+  | 'id'
+  | 'onBlur'
+  | 'aria-invalid'
+  | 'aria-describedby'
+  | 'aria-labelledby'
+>
+
 export function QuotaAmountInput({
+  value,
+  onChange,
+  disabled,
+  ariaLabel,
+  className,
+  fixedMode,
+  valueUnit,
+  helperText,
+  ...inputProps
+}: QuotaAmountInputProps) {
+  if (valueUnit === 'usd') {
+    return (
+      <USDQuotaAmountInput
+        value={value}
+        onChange={onChange}
+        disabled={disabled}
+        ariaLabel={ariaLabel}
+        className={className}
+        helperText={helperText}
+        {...inputProps}
+      />
+    )
+  }
+  return (
+    <QuotaUnitAmountInput
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      ariaLabel={ariaLabel}
+      className={className}
+      fixedMode={fixedMode}
+    />
+  )
+}
+
+const USDQuotaAmountInput = forwardRef<
+  HTMLInputElement,
+  Omit<QuotaAmountInputProps, 'ref'>
+>(function USDQuotaAmountInput(props, ref) {
+  return (
+    <div className={cn('space-y-2', props.className)}>
+      <Input
+        ref={ref}
+        id={props.id}
+        onBlur={props.onBlur}
+        aria-invalid={props['aria-invalid']}
+        aria-describedby={props['aria-describedby']}
+        aria-labelledby={props['aria-labelledby']}
+        inputMode='decimal'
+        value={props.value ?? ''}
+        onChange={(event) => props.onChange(event.target.value)}
+        disabled={props.disabled}
+        aria-label={props.ariaLabel}
+      />
+      <div className='text-muted-foreground text-xs'>
+        {props.helperText ?? 'USD'}
+      </div>
+    </div>
+  )
+})
+
+function QuotaUnitAmountInput({
   value,
   onChange,
   disabled,

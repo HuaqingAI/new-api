@@ -1,21 +1,64 @@
 package enterprise
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	entservice "github.com/QuantumNous/new-api/service/enterprise"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
+var newHoseQuotaAPI = func() (entservice.HoseAPI, error) { return entservice.NewHoseClientFromEnv() }
+
 func SubmitQuotaRequest(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		writeHoseQuotaError(c, entservice.QuotaRequestHoseError("HOSE_DINGTALK_LOGIN_REQUIRED"))
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024))
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	var fields map[string]common.RawMessage
+	if common.Unmarshal(data, &fields) != nil || fields == nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	for key := range fields {
+		switch key {
+		case "tenant_id", "department_id", "department_budget_id", "budget_mode", "requested_quota", "requested_amount_usd", "request_reason", "idempotency_key", "hose":
+		default:
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+	}
+	if raw, ok := fields["hose"]; ok {
+		var hoseFields map[string]common.RawMessage
+		if common.Unmarshal(raw, &hoseFields) != nil {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+		for key := range hoseFields {
+			if key != "mode" && key != "flow_id" {
+				common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+				return
+			}
+		}
+	}
 	var req dtoenterprise.SubmitQuotaRequestRequest
-	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
+	if err := common.Unmarshal(data, &req); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
@@ -24,45 +67,21 @@ func SubmitQuotaRequest(c *gin.Context) {
 		return
 	}
 
-	var item entservice.QuotaRequestItem
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		item, err = entservice.NewQuotaRequestService(tx).Submit(entservice.SubmitQuotaRequestInput{
-			TenantId:           tenantId,
-			DepartmentId:       req.DepartmentId,
-			DepartmentBudgetId: req.DepartmentBudgetId,
-			BudgetMode:         req.BudgetMode,
-			RequesterUserId:    c.GetInt("id"),
-			RequestedQuota:     int64Value(req.RequestedQuota),
-			RequestReason:      req.RequestReason,
-			IdempotencyKey:     req.IdempotencyKey,
-		})
-		if err != nil {
-			return err
-		}
-		return writeAdminAction(tx, c, entservice.AdminActionInput{
-			TenantId:    item.TenantId,
-			ActorId:     c.GetInt("id"),
-			ActionType:  entservice.AdminActionQuotaRequestSubmit,
-			ObjectType:  entservice.AdminObjectQuotaRequest,
-			ObjectId:    strconv.Itoa(item.Id),
-			DiffSummary: "Submitted employee quota request",
-			Payload: map[string]any{
-				"department_id":        item.DepartmentId,
-				"department_budget_id": item.DepartmentBudgetId,
-				"budget_mode":          item.BudgetMode,
-				"requested_quota":      item.RequestedQuota,
-				"requester_user_id":    item.RequesterUserId,
-				"status":               item.Status,
-			},
-		})
-	})
+	if req.Hose == nil {
+		writeHoseQuotaError(c, entservice.QuotaRequestHoseError("QUOTA_REQUEST_HOSE_MODE_REQUIRED"))
+		return
+	}
+	api, _ := newHoseQuotaAPI()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+	result, err := entservice.NewHoseQuotaRequestService(model.DB, api).Submit(ctx, entservice.HoseQuotaRequestInput{Identity: identity, TenantID: tenantId, DepartmentID: req.DepartmentId, DepartmentBudgetID: req.DepartmentBudgetId, BudgetMode: req.BudgetMode, RequestedAmountUSD: req.RequestedAmountUSD, RequestedQuota: req.RequestedQuota, RequestReason: req.RequestReason, IdempotencyKey: req.IdempotencyKey, Mode: req.Hose.Mode, FlowID: req.Hose.FlowID})
 	if err != nil {
-		writeQuotaRequestError(c, err)
+		writeHoseQuotaError(c, err)
 		return
 	}
 	common.ApiSuccess(c, dtoenterprise.QuotaRequestResponse{
-		Item: mapQuotaRequestItemDTO(item),
+		Item:     mapQuotaRequestItemDTO(result.Item),
+		HoseLink: mapQuotaRequestHoseSummary(&result.Link),
 	})
 }
 
@@ -298,6 +317,7 @@ func mapQuotaRequestItemDTO(item entservice.QuotaRequestItem) *dtoenterprise.Quo
 		ExpiresAt:            item.ExpiresAt,
 		CreatedAt:            item.CreatedAt,
 		UpdatedAt:            item.UpdatedAt,
+		HoseLink:             mapQuotaRequestHoseSummary(item.HoseLink),
 	}
 }
 

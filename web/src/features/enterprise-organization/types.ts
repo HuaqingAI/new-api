@@ -293,11 +293,59 @@ export type QuotaRequestItem = {
   expires_at: number
   created_at: number
   updated_at: number
+  hose_link?: HoseQuotaRequestLink | null
+}
+
+export type HoseQuotaRequestLink = {
+  flow_id: string
+  code: string
+  state: string
+  mode: 'create' | 'existing'
+  requested_amount_usd: string
+  observed_at?: number
+  verified_at?: number
+}
+
+export type HoseQuotaRequestContext = {
+  enabled: boolean
+  can_submit: boolean
+  identity_status: string
+  applicant_display_name: string
+  wallet_scope: 'user_wallet_total'
+  used_amount_usd: string
+  remaining_amount_usd: string
+  quota_per_unit: string
+  snapshot_at: number
+  reason_max_length: number
+  blocking_code?: string
+  message?: string
+}
+
+export type HoseFlowItem = {
+  flow_id: string
+  code: string
+  title: string
+  state: string
+  requested_amount_usd: string
+  currency: string
+  request_reason: string
+  created_at: number
+  submitted_at: number
+  selectable: boolean
+  unavailable_code: string | null
+  linked_request_id?: number
+}
+
+export type HoseFlowListResponse = {
+  items: HoseFlowItem[]
+  has_more: boolean
+  next_cursor: string | null
 }
 
 export type QuotaRequestResponse = {
   item: QuotaRequestItem | null
   allocation?: QuotaAllocationItem | null
+  hose_link?: HoseQuotaRequestLink | null
 }
 
 export type QuotaRequestDecisionDraft = {
@@ -551,8 +599,13 @@ export type SubmitQuotaRequestPayload = {
   department_budget_id: number
   budget_mode: string
   requested_quota?: number
+  requested_amount_usd?: string
   request_reason?: string
   idempotency_key?: string
+  hose?: {
+    mode: 'create' | 'existing'
+    flow_id?: string
+  }
 }
 
 export type DecideQuotaRequestPayload = {

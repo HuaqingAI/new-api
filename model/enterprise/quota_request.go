@@ -33,6 +33,7 @@ type QuotaRequest struct {
 	ApprovalReason      string `json:"approval_reason" gorm:"type:text"`
 	AllocationId        int    `json:"allocation_id" gorm:"not null;default:0;index:idx_ent_quota_req_allocation"`
 	IdempotencyKey      string `json:"idempotency_key" gorm:"type:varchar(96);not null;default:'';uniqueIndex:uq_ent_quota_req_idempotency,priority:3"`
+	RequestPayloadHash  string `json:"-" gorm:"type:varchar(64)"`
 	OwnerCountSnapshot  int    `json:"owner_count_snapshot" gorm:"not null;default:0"`
 	Fallback            string `json:"fallback" gorm:"type:varchar(32);not null;default:'';index:idx_ent_quota_req_fallback"`
 	SubmittedAt         int64  `json:"submitted_at" gorm:"type:bigint;not null;default:0"`

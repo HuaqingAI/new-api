@@ -13,6 +13,7 @@ import (
 	dtoenterprise "github.com/QuantumNous/new-api/dto/enterprise"
 	"github.com/QuantumNous/new-api/model"
 	entmodel "github.com/QuantumNous/new-api/model/enterprise"
+	entservice "github.com/QuantumNous/new-api/service/enterprise"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -208,8 +209,10 @@ func TestQuotaRequestAPIWorkflow(t *testing.T) {
 		RequestReason:      "need more quota for delivery",
 	})
 	submitResponse := decodeEnterpriseAPIResponse(t, submit)
-	require.True(t, submitResponse.Success, submitResponse.Message)
-	require.Contains(t, string(submitResponse.Data), `"status":"submitted"`)
+	require.False(t, submitResponse.Success)
+	assert.Equal(t, "Sign in with DingTalk to submit a quota request", submitResponse.Message)
+	_, err := entservice.NewQuotaRequestService(db).Submit(entservice.SubmitQuotaRequestInput{TenantId: 0, DepartmentId: 1, DepartmentBudgetId: 1, BudgetMode: "department_budget", RequesterUserId: 999, RequestedQuota: 220, RequestReason: "need more quota for delivery"})
+	require.NoError(t, err)
 
 	list := performEnterpriseRequest(t, router, http.MethodGet, "/api/enterprise/quota-requests?department_id=1", nil)
 	listResponse := decodeEnterpriseAPIResponse(t, list)
@@ -264,7 +267,9 @@ func TestQuotaRequestAPIRejectWorkflow(t *testing.T) {
 		RequestedQuota:     int64Ptr(120),
 	})
 	submitResponse := decodeEnterpriseAPIResponse(t, submit)
-	require.True(t, submitResponse.Success, submitResponse.Message)
+	require.False(t, submitResponse.Success)
+	_, err := entservice.NewQuotaRequestService(db).Submit(entservice.SubmitQuotaRequestInput{TenantId: 0, DepartmentId: 1, DepartmentBudgetId: 1, BudgetMode: "department_budget", RequesterUserId: 999, RequestedQuota: 120, RequestReason: "test quota request"})
+	require.NoError(t, err)
 
 	reject := performEnterpriseRequest(t, router, http.MethodPost, "/api/enterprise/quota-requests/1/decision", dtoenterprise.DecideQuotaRequestRequest{
 		Action:         "reject",

@@ -70,6 +70,7 @@ import type {
 } from '../types'
 import { EnterpriseUserDisplay } from './EnterpriseUserDisplay'
 import { GovernanceTargetDisplay } from './GovernanceTargetDisplay'
+import { HoseQuotaRequestLinkDisplay } from './HoseQuotaRequestLinkDisplay'
 
 export function GovernanceActivityCard({
   timelineItems,
@@ -313,6 +314,7 @@ export function QuotaRequestTable({
           <TableHead>{t('Approved Quota')}</TableHead>
           <TableHead>{t('Fulfillment')}</TableHead>
           <TableHead>{t('Status')}</TableHead>
+          <TableHead>{t('Hose application')}</TableHead>
           {showDetails ? (
             <>
               <TableHead>{t('Request Reason')}</TableHead>
@@ -396,6 +398,9 @@ export function QuotaRequestTable({
                 <Badge variant='secondary'>
                   {enterpriseBudgetStatusLabel(item.status, t)}
                 </Badge>
+              </TableCell>
+              <TableCell>
+                <HoseQuotaRequestLinkDisplay link={item.hose_link} />
               </TableCell>
               {showDetails ? (
                 <>

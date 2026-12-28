@@ -61,6 +61,14 @@ export async function getApiKey(id: number): Promise<ApiResponse<ApiKey>> {
   return res.data
 }
 
+// Groups available when creating or editing an API key.
+export async function getTokenGroups(): Promise<
+  ApiResponse<Record<string, { desc: string; ratio: number | string }>>
+> {
+  const res = await api.get('/api/token/groups')
+  return res.data
+}
+
 // Get the current user's global Auto order and the per-token selection limit.
 export async function getTokenAutoGroups(): Promise<
   ApiResponse<TokenAutoGroupsConfig>

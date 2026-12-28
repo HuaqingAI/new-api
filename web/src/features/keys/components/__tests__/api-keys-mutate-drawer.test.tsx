@@ -56,6 +56,7 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
         return { data: { data: { default_use_auto_group: true } } }
       case '/api/user/models':
         return { data: { success: true, data: [] } }
+      case '/api/token/groups':
       case '/api/user/self/groups':
         return {
           data: {
@@ -99,18 +100,6 @@ async function renderCreateDrawer(): Promise<void> {
   queryClient.setQueryData(
     ['user-models'],
     { success: true, data: [] },
-    { updatedAt: freshAt }
-  )
-  queryClient.setQueryData(
-    ['user-groups'],
-    {
-      success: true,
-      data: {
-        auto: { desc: 'Automatic routing', ratio: 'auto' },
-        default: { desc: 'Standard access', ratio: 1 },
-        vip: { desc: 'Priority access', ratio: 2 },
-      },
-    },
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
@@ -278,6 +267,147 @@ describe('API keys mutate drawer Auto group integration', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
+  })
+})
+
+describe('API key group selection scopes', () => {
+  test.each([{ group: 'restricted', auto_groups: [] }])(
+    'requires an authorized group before saving even a name-only edit: %j',
+    async (configuration) => {
+      installApiFixtures([])
+      const token: ApiKey = {
+        id: 9,
+        name: 'existing',
+        key: '',
+        status: 1,
+        remain_quota: 0,
+        used_quota: 0,
+        unlimited_quota: true,
+        expired_time: -1,
+        created_time: 1,
+        accessed_time: 0,
+        ...configuration,
+        cross_group_retry: configuration.group === 'auto',
+        model_limits_enabled: false,
+        model_limits: '',
+        allow_ips: '',
+        allow_user_quota_query: true,
+      }
+      const getFixture = apiClient.get
+      apiClient.get = async (url) => {
+        if (url === '/api/token/9') {
+          return { data: { success: true, data: token } }
+        }
+        if (url === '/api/token/auto-groups') {
+          return {
+            data: {
+              success: true,
+              data: { groups: ['default'], max_count: 1 },
+            },
+          }
+        }
+        return getFixture(url)
+      }
+      const put = vi
+        .spyOn(api, 'put')
+        .mockResolvedValue({ data: { success: true } })
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      renderedDrawer = { queryClient }
+      render(
+        <QueryClientProvider client={queryClient}>
+          <I18nextProvider i18n={i18n}>
+            <ApiKeysProvider>
+              <ApiKeysMutateDrawer
+                open
+                currentRow={token}
+                onOpenChange={() => undefined}
+              />
+            </ApiKeysProvider>
+          </I18nextProvider>
+        </QueryClientProvider>
+      )
+      await waitFor(() =>
+        expect(findButton('Save changes', true)).toBeEnabled()
+      )
+      expect(getControlByLabel('Group')).toHaveTextContent(
+        configuration.group || 'User group'
+      )
+      changeInput(getControlByLabel('Name'), 'renamed')
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() =>
+        expect(
+          screen.getByText(/restricted is unavailable or unauthorized/)
+        ).toBeInTheDocument()
+      )
+      expect(put).not.toHaveBeenCalled()
+      selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(put).toHaveBeenCalled())
+      expect(put.mock.calls[0][1]).toMatchObject({
+        id: 9,
+        name: 'renamed',
+        group: 'default',
+        auto_groups: [],
+      })
+    }
+  )
+
+  test('only offers the groups returned by the token selection endpoint for new keys', async () => {
+    installApiFixtures([])
+    const getFixture = apiClient.get
+    apiClient.get = async (url) => {
+      if (url === '/api/token/groups') {
+        return {
+          data: {
+            success: true,
+            data: { default: { desc: 'Standard access', ratio: 1 } },
+          },
+        }
+      }
+      return getFixture(url)
+    }
+    await renderCreateDrawer()
+    await waitFor(() =>
+      expect(getControlByLabel('Group')).toHaveTextContent('default')
+    )
+    fireEvent.click(getControlByLabel('Group'))
+    expect(
+      screen.queryByRole('option', { name: /vip/ })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: /auto/ })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /default/ })).toBeInTheDocument()
+  })
+
+  test('allows an authorized Auto key to keep underlying groups outside the selection scope', async () => {
+    const payloads: Array<Record<string, unknown>> = []
+    installApiFixtures(payloads)
+    const getFixture = apiClient.get
+    apiClient.get = async (url) => {
+      if (url === '/api/token/groups') {
+        return {
+          data: {
+            success: true,
+            data: { auto: { desc: 'Automatic routing', ratio: 'auto' } },
+          },
+        }
+      }
+      return getFixture(url)
+    }
+    await renderCreateDrawer()
+    expect(getControlByLabel('Group')).toHaveTextContent('auto')
+    const add = getControlByLabel(
+      'Auto group order'
+    ).querySelector<HTMLButtonElement>('button[role="combobox"]')
+    if (!add) throw new Error('Expected Auto group order combobox')
+    selectComboboxOption(add, 'Priority access')
+    changeInput(getControlByLabel('Name'), 'auto-authorized')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(payloads).toHaveLength(1))
+    expect(payloads[0]).toMatchObject({ group: 'auto', auto_groups: ['vip'] })
   })
 })
 

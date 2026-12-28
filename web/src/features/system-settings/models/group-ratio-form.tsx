@@ -69,6 +69,7 @@ type GroupFormValues = {
   GroupRatio: string
   TopupGroupRatio: string
   UserUsableGroups: string
+  UserUsableGroupScopes: string
   GroupGroupRatio: string
   AutoGroups: string
   MaxTokenAutoGroups: number
@@ -170,6 +171,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             groupRatio={values.GroupRatio ?? ''}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
+            userUsableGroupScopes={values.UserUsableGroupScopes ?? '{}'}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
             autoGroups={values.AutoGroups ?? ''}
             maxTokenAutoGroupsField={
@@ -302,6 +304,32 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                   <FormDescription>
                     {t(
                       'JSON map of group → description exposed when users create API keys.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='UserUsableGroupScopes'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Selectable group scopes')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Groups without a scope restriction are available to all users. Selected departments include their sub-departments.'
                     )}
                   </FormDescription>
                   <FormMessage />
@@ -701,14 +729,14 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                   )}
                 </p>
                 <GuideCodeBlock>
-                  {`${t('Group name')}   ${t('Ratio')}   ${t('User selectable')}   ${t('Description')}
-standard     1.0     ${t('Yes')}               ${t('Standard price')}
-premium      0.5     ${t('Yes')}               ${t('Premium plan, half price')}
-vip          0.5     ${t('No')}                ${t('Assigned by administrator only')}`}
+                  {`${t('Group name')}   ${t('Ratio')}   ${t('Selectable scope')}   ${t('Description')}
+standard     1.0     ${t('All users')}               ${t('Standard price')}
+premium      0.5     ${t('Selected users and departments')}               ${t('Premium plan, half price')}
+vip          0.5     ${t('Not selectable')}                ${t('Assigned by administrator only')}`}
                 </GuideCodeBlock>
                 <p className='text-muted-foreground text-sm leading-6'>
                   {t(
-                    'Users only see groups marked as user selectable. Non-selectable groups can still be assigned by administrators.'
+                    'Selectable scopes control who can choose a group for their API keys. Selected departments include all sub-departments.'
                   )}
                 </p>
               </AccordionContent>

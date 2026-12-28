@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -34,6 +35,7 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 
 type tokenRequest struct {
 	model.Token
+	Group      *string              `json:"group"`
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
@@ -89,24 +91,39 @@ func getTokenRequestUserGroup(c *gin.Context) (string, error) {
 	return model.GetUserGroup(c.GetInt("id"), false)
 }
 
-func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
-	if len(groups) == 0 {
-		if err := token.SetAutoGroups(nil); err != nil {
-			common.ApiError(c, err)
-			return false
-		}
-		return true
-	}
-
-	maxCount := setting.GetMaxTokenAutoGroups()
-	if len(groups) > maxCount {
-		common.ApiErrorT(c, "A token can select at most {{max}} Auto groups", map[string]any{"max": maxCount})
-		return false
-	}
-
+func configureTokenGroupSelection(c *gin.Context, token *model.Token, input tokenAutoGroupsInput) bool {
 	userGroup, err := getTokenRequestUserGroup(c)
 	if err != nil {
 		common.ApiError(c, err)
+		return false
+	}
+	selectable, err := service.GetTokenSelectableGroups(c.GetInt("id"), userGroup)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	group := token.Group
+	if group == "" {
+		group = userGroup
+	}
+	_, allowed := selectable[group]
+	if !allowed || group != "auto" && !ratio_setting.ContainsGroupRatio(group) {
+		common.ApiErrorT(c, "Group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
+		return false
+	}
+	if token.Group != "auto" {
+		token.CrossGroupRetry = false
+		_ = token.SetAutoGroups(nil)
+		return true
+	}
+	groups := input.Groups
+	if len(groups) == 0 {
+		_ = token.SetAutoGroups(nil)
+		return true
+	}
+	maxCount := setting.GetMaxTokenAutoGroups()
+	if len(groups) > maxCount {
+		common.ApiErrorT(c, "A token can select at most {{max}} Auto groups", map[string]any{"max": maxCount})
 		return false
 	}
 	seen := make(map[string]struct{}, len(groups))
@@ -185,6 +202,30 @@ func GetTokenAutoGroups(c *gin.Context) {
 		"groups":    service.GetUserAutoGroup(userGroup),
 		"max_count": setting.GetMaxTokenAutoGroups(),
 	})
+}
+
+func GetTokenGroups(c *gin.Context) {
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	groups, err := service.GetTokenSelectableGroups(c.GetInt("id"), userGroup)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	result := make(map[string]map[string]any)
+	for group, description := range groups {
+		if group == "auto" {
+			result[group] = map[string]any{"ratio": "auto", "desc": description}
+			continue
+		}
+		if ratio_setting.ContainsGroupRatio(group) {
+			result[group] = map[string]any{"ratio": service.GetUserGroupRatio(userGroup, group), "desc": description}
+		}
+	}
+	common.ApiSuccess(c, result)
 }
 
 func GetTokenKey(c *gin.Context) {
@@ -304,6 +345,9 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
+	if request.Group != nil {
+		token.Group = *request.Group
+	}
 	if len(token.Name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
@@ -333,13 +377,8 @@ func AddToken(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
 	}
-	if token.Group == "auto" {
-		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
-			return
-		}
-	} else {
-		token.CrossGroupRetry = false
-		_ = token.SetAutoGroups(nil)
+	if !configureTokenGroupSelection(c, &token, request.AutoGroups) {
+		return
 	}
 	key, err := common.GenerateKey()
 	if err != nil {
@@ -435,6 +474,11 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	previous := *cleanToken
+	if request.Group != nil {
+		token.Group = *request.Group
+	} else {
+		token.Group = cleanToken.Group
+	}
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
@@ -445,9 +489,27 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
+	selectionToken := token
+	autoInput := request.AutoGroups
+	if statusOnly != "" {
+		selectionToken = *cleanToken
+		autoInput = tokenAutoGroupsInput{}
+	}
+	if selectionToken.Group == "auto" && !autoInput.Set && cleanToken.Group == "auto" {
+		autoInput.Groups, err = cleanToken.GetAutoGroups()
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	if !configureTokenGroupSelection(c, &selectionToken, autoInput) {
+		return
+	}
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
+		cleanToken.AutoGroups = selectionToken.AutoGroups
 	} else {
+		token = selectionToken
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
@@ -461,14 +523,7 @@ func UpdateToken(c *gin.Context) {
 		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
-		if token.Group != "auto" {
-			cleanToken.CrossGroupRetry = false
-			_ = cleanToken.SetAutoGroups(nil)
-		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
-				return
-			}
-		}
+		cleanToken.AutoGroups = token.AutoGroups
 	}
 	err = cleanToken.Update()
 	if err != nil {

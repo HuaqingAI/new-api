@@ -55,7 +55,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Collapsible,
   CollapsibleContent,
@@ -83,6 +82,11 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { safeJsonParse } from '../utils/json-parser'
+import { GroupSelectableScopeEditor } from './group-selectable-scope-editor'
+import {
+  groupSelectableScopeSchema,
+  type GroupSelectableScope,
+} from './group-selection-scope'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 
 export type GroupSettingsSection =
@@ -98,6 +102,7 @@ type GroupRatioVisualEditorProps = {
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
+  userUsableGroupScopes: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -111,6 +116,7 @@ type GroupPricingRow = {
   ratio: string
   topupRatio: string
   selectable: boolean
+  scope: GroupSelectableScope
   description: string
 }
 
@@ -159,11 +165,16 @@ function parseNestedRatioMap(
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  userUsableGroupScopes: string
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const topupMap = parseRatioMap(topupGroupRatio)
+  const scopeMap = safeJsonParse<Record<string, GroupSelectableScope>>(
+    userUsableGroupScopes,
+    { fallback: {}, silent: true }
+  )
   const names = new Set([
     ...Object.keys(ratioMap),
     ...Object.keys(usableMap),
@@ -176,6 +187,12 @@ function buildGroupPricingRows(
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
+    scope: groupSelectableScopeSchema.safeParse(scopeMap[name]).data ?? {
+      // Keep malformed explicit restrictions closed until the administrator fixes them.
+      mode: scopeMap[name] === undefined ? 'global' : 'targeted',
+      user_ids: [],
+      department_ids: [],
+    },
     description: String(usableMap[name] ?? ''),
   }))
 }
@@ -184,6 +201,7 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
   const topupGroupRatio: Record<string, number> = {}
+  const userUsableGroupScopes: Record<string, GroupSelectableScope> = {}
 
   for (const row of rows) {
     const name = row.name.trim()
@@ -191,6 +209,7 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
     groupRatio[name] = normalizeRatio(row.ratio)
     if (row.selectable) {
       userUsableGroups[name] = row.description
+      if (row.scope.mode === 'targeted') userUsableGroupScopes[name] = row.scope
     }
     const topup = row.topupRatio.trim()
     if (topup !== '' && Number.isFinite(Number(topup))) {
@@ -201,6 +220,7 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
+    UserUsableGroupScopes: JSON.stringify(userUsableGroupScopes, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
   }
 }
@@ -210,6 +230,7 @@ function groupPricingSignature(rows: GroupPricingRow[]): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
+    userUsableGroupScopes: JSON.parse(serialized.UserUsableGroupScopes),
     topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
   })
 }
@@ -217,11 +238,16 @@ function groupPricingSignature(rows: GroupPricingRow[]): string {
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  userUsableGroupScopes: string
 ): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(groupRatio),
     userUsableGroups: parseUsableMap(userUsableGroups),
+    userUsableGroupScopes: safeJsonParse(userUsableGroupScopes, {
+      fallback: {},
+      silent: true,
+    }),
     topupGroupRatio: parseRatioMap(topupGroupRatio),
   })
 }
@@ -273,6 +299,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
+  userUsableGroupScopes,
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -369,6 +396,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         <GroupPricingTable
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
+          userUsableGroupScopes={userUsableGroupScopes}
           topupGroupRatio={topupGroupRatio}
           onChange={onChange}
           onShowDetail={setDetailGroup}
@@ -463,6 +491,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         registry={registry}
         topupGroupRatio={topupGroupRatio}
         userUsableGroups={userUsableGroups}
+        userUsableGroupScopes={userUsableGroupScopes}
         groupGroupRatio={groupGroupRatio}
         autoGroups={autoGroupsList}
         groupSpecialUsableGroup={groupSpecialUsableGroup}
@@ -474,6 +503,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
+  userUsableGroupScopes: string
   topupGroupRatio: string
   onChange: (field: string, value: string) => void
   onShowDetail: (name: string) => void
@@ -482,6 +512,7 @@ type GroupPricingTableProps = {
 function GroupPricingTable({
   groupRatio,
   userUsableGroups,
+  userUsableGroupScopes,
   topupGroupRatio,
   onChange,
   onShowDetail,
@@ -489,14 +520,20 @@ function GroupPricingTable({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      topupGroupRatio,
+      userUsableGroupScopes
+    )
   )
 
   useEffect(() => {
     const incomingSignature = sourceGroupPricingSignature(
       groupRatio,
       userUsableGroups,
-      topupGroupRatio
+      topupGroupRatio,
+      userUsableGroupScopes
     )
     setRows((currentRows) => {
       if (groupPricingSignature(currentRows) === incomingSignature) {
@@ -505,10 +542,11 @@ function GroupPricingTable({
       return buildGroupPricingRows(
         groupRatio,
         userUsableGroups,
-        topupGroupRatio
+        topupGroupRatio,
+        userUsableGroupScopes
       )
     })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [groupRatio, userUsableGroups, topupGroupRatio, userUsableGroupScopes])
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -516,6 +554,7 @@ function GroupPricingTable({
       const serialized = serializeGroupPricingRows(nextRows)
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
+      onChange('UserUsableGroupScopes', serialized.UserUsableGroupScopes)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
     },
     [onChange]
@@ -550,6 +589,7 @@ function GroupPricingTable({
         ratio: '1',
         topupRatio: '',
         selectable: true,
+        scope: { mode: 'global', user_ids: [], department_ids: [] },
         description: '',
       },
       ...rows,
@@ -705,18 +745,23 @@ function GroupPricingTable({
               },
               {
                 id: 'selectable',
-                header: t('User selectable'),
-                className: 'w-28 text-center',
+                header: t('Selectable scope'),
+                className: 'w-[32rem] min-w-[32rem]',
                 cell: (row) => (
-                  <div className='flex justify-center'>
-                    <Checkbox
-                      checked={row.selectable}
-                      onCheckedChange={(checked) =>
-                        updateRow(row._id, 'selectable', checked === true)
-                      }
-                      aria-label={t('User selectable')}
-                    />
-                  </div>
+                  <GroupSelectableScopeEditor
+                    groupName={row.name}
+                    selectable={row.selectable}
+                    scope={row.scope}
+                    onChange={(selectable, scope) =>
+                      emitRows(
+                        rows.map((item) =>
+                          item._id === row._id
+                            ? { ...item, selectable, scope }
+                            : item
+                        )
+                      )
+                    }
+                  />
                 ),
               },
               {
@@ -1260,6 +1305,7 @@ type GroupDetailSheetProps = {
   registry: RegistryEntry[]
   topupGroupRatio: string
   userUsableGroups: string
+  userUsableGroupScopes: string
   groupGroupRatio: string
   autoGroups: string[]
   groupSpecialUsableGroup: string
@@ -1334,6 +1380,10 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
       ratio: entry?.ratio,
       topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : null,
       selectable: Object.hasOwn(usableMap, name),
+      scope: safeJsonParse<Record<string, GroupSelectableScope>>(
+        props.userUsableGroupScopes,
+        { fallback: {}, silent: true }
+      )[name],
       description: String(usableMap[name] ?? ''),
       incomingOverrides,
       outgoingOverrides,
@@ -1345,10 +1395,19 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     props.registry,
     props.topupGroupRatio,
     props.userUsableGroups,
+    props.userUsableGroupScopes,
     props.groupGroupRatio,
     props.autoGroups,
     props.groupSpecialUsableGroup,
   ])
+
+  let scopeLabel = t('Not selectable')
+  if (detail?.selectable) {
+    scopeLabel =
+      detail.scope?.mode === 'targeted'
+        ? t('Selected users and departments')
+        : t('All users')
+  }
 
   return (
     <Sheet open={name !== null} onOpenChange={props.onOpenChange}>
@@ -1383,11 +1442,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                 </div>
                 <div className='flex justify-between'>
                   <dt className='text-muted-foreground'>
-                    {t('User selectable')}
+                    {t('Selectable scope')}
                   </dt>
-                  <dd className='font-medium'>
-                    {detail.selectable ? t('Yes') : t('No')}
-                  </dd>
+                  <dd className='font-medium'>{scopeLabel}</dd>
                 </div>
                 {detail.selectable && detail.description && (
                   <div className='flex justify-between gap-4'>

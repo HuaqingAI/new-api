@@ -81,48 +81,36 @@ describe('API key Auto group form mapping', () => {
     ]
 
     for (const apiKey of inheritedApiKeys) {
-      const defaults = transformApiKeyToFormDefaults(
-        apiKey,
-        ['default', 'vip'],
-        2
-      )
+      const defaults = transformApiKeyToFormDefaults(apiKey)
 
       expect(defaults.auto_groups_mode).toBe('inherit')
       expect(defaults.auto_groups).toEqual([])
     }
   })
 
-  test('filters a stored snapshot before applying a lowered limit', () => {
-    const defaults = transformApiKeyToFormDefaults(
-      {
-        ...baseApiKey,
-        auto_groups: ['revoked', 'vip', 'default'],
-      },
-      ['default', 'vip'],
-      2
-    )
+  test('displays the stored snapshot and requires correction when its limit is lowered', () => {
+    const original = {
+      ...baseApiKey,
+      auto_groups: ['revoked', 'vip', 'default'],
+    }
+    const defaults = transformApiKeyToFormDefaults(original)
 
     expect(defaults.auto_groups_mode).toBe('custom')
-    expect(defaults.auto_groups).toEqual(['vip', 'default'])
+    expect(defaults.auto_groups).toEqual(['revoked', 'vip', 'default'])
+    expect(getApiKeyFormSchema(t, 1).safeParse(defaults).success).toBe(false)
   })
 
-  test('keeps a fully filtered snapshot custom and rejects it until resolved', () => {
-    const defaults = transformApiKeyToFormDefaults(
-      { ...baseApiKey, auto_groups: ['revoked'] },
-      ['default'],
-      2
-    )
+  test('keeps an existing snapshot custom even when none of its groups are selectable', () => {
+    const defaults = transformApiKeyToFormDefaults({
+      ...baseApiKey,
+      auto_groups: ['revoked'],
+    })
 
     expect(defaults.auto_groups_mode).toBe('custom')
-    expect(defaults.auto_groups).toEqual([])
+    expect(defaults.auto_groups).toEqual(['revoked'])
 
     const result = getApiKeyFormSchema(t, 2).safeParse(defaults)
-    expect(result.success).toBe(false)
-    if (result.success) return
-    expect(result.error.issues[0]?.path).toEqual(['auto_groups'])
-    expect(result.error.issues[0]?.message).toBe(
-      'Select at least one Auto group or restore global Auto.'
-    )
+    expect(result.success).toBe(true)
   })
 
   test('submits a valid custom snapshot in its configured order', () => {

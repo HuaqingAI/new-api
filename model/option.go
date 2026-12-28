@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	entmodel "github.com/QuantumNous/new-api/model/enterprise"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -162,6 +163,7 @@ func InitOptionMap() {
 	common.OptionMap["GroupRatio"] = ratio_setting.GroupRatio2JSONString()
 	common.OptionMap["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
+	common.OptionMap[setting.UserUsableGroupScopesKey] = setting.UserUsableGroupScopesJSONString()
 	common.OptionMap["CompletionRatio"] = ratio_setting.CompletionRatio2JSONString()
 	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
@@ -239,6 +241,48 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == setting.UserUsableGroupScopesKey {
+		scopes, _, err := setting.NormalizeUserUsableGroupScopes(value)
+		if err != nil {
+			return err
+		}
+		users, departments := make(map[string]struct{}), make(map[string]struct{})
+		for _, scope := range scopes {
+			for _, id := range scope.UserIDs {
+				users[id] = struct{}{}
+			}
+			for _, id := range scope.DepartmentIDs {
+				departments[id] = struct{}{}
+			}
+		}
+		if len(users) > 0 {
+			ids := make([]string, 0, len(users))
+			for id := range users {
+				ids = append(ids, id)
+			}
+			var count int64
+			if err := DB.Model(&User{}).Where("id IN ? AND status = ?", ids, common.UserStatusEnabled).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != int64(len(users)) {
+				return common.NewMessage("Invalid group selection scope")
+			}
+		}
+		if len(departments) > 0 {
+			ids := make([]string, 0, len(departments))
+			for id := range departments {
+				ids = append(ids, id)
+			}
+			var count int64
+			if err := DB.Model(&entmodel.Department{}).Where("id IN ? AND status = ? AND deleted_at = 0", ids, constant.DepartmentStatusEnabled).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != int64(len(departments)) {
+				return common.NewMessage("Invalid group selection scope")
+			}
+		}
+		return nil
+	}
 	if key == setting.ModelReasoningPolicyKey {
 		_, _, err := setting.NormalizeModelReasoningPolicy(value)
 		return err
@@ -299,7 +343,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == setting.ClientModelFilterExcludedModelsKey || key == setting.ModelReasoningPolicyKey {
+	if key == setting.ClientModelFilterExcludedModelsKey || key == setting.ModelReasoningPolicyKey || key == setting.UserUsableGroupScopesKey {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -339,6 +383,14 @@ func UpdateOption(key string, value string) error {
 func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
+	}
+	if value, ok := values[setting.UserUsableGroupScopesKey]; ok {
+		_, canonical, err := setting.NormalizeUserUsableGroupScopes(value)
+		if err != nil {
+			return err
+		}
+		values = maps.Clone(values)
+		values[setting.UserUsableGroupScopesKey] = canonical
 	}
 	if value, ok := values[setting.ModelReasoningPolicyKey]; ok {
 		_, canonical, err := setting.NormalizeModelReasoningPolicy(value)
@@ -718,6 +770,8 @@ func updateOptionMap(key string, value string) (err error) {
 		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
+	case setting.UserUsableGroupScopesKey:
+		err = setting.UpdateUserUsableGroupScopes(value)
 	case "CompletionRatio":
 		err = ratio_setting.UpdateCompletionRatioByJSONString(value)
 	case "ModelPrice":

@@ -28,7 +28,11 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
-export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
+export function getApiKeyFormSchema(
+  t: TFunction,
+  maxAutoGroups = 5,
+  selectableGroups?: string[]
+) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
 
@@ -48,6 +52,19 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       tokenCount: z.number().min(1).optional(),
     })
     .superRefine((data, ctx) => {
+      if (
+        data.group &&
+        selectableGroups &&
+        !selectableGroups.includes(data.group)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['group'],
+          message: t('Group {{group}} is unavailable or unauthorized', {
+            group: data.group,
+          }),
+        })
+      }
       if (data.group === 'auto') {
         if (
           data.auto_groups_mode === 'custom' &&
@@ -167,15 +184,9 @@ export function transformFormDataToPayload(
  * Transform API key data to form defaults
  */
 export function transformApiKeyToFormDefaults(
-  apiKey: ApiKey,
-  availableAutoGroups: string[] = [],
-  maxAutoGroups = 5
+  apiKey: ApiKey
 ): ApiKeyFormValues {
-  const availableSet = new Set(availableAutoGroups)
   const storedAutoGroups = apiKey.auto_groups ?? []
-  const autoGroups = storedAutoGroups
-    .filter((group) => availableSet.has(group))
-    .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
 
   return {
@@ -191,9 +202,9 @@ export function transformApiKeyToFormDefaults(
       : [],
     allow_ips: apiKey.allow_ips || '',
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
-    group: apiKey.group || DEFAULT_GROUP,
+    group: apiKey.group ?? '',
     auto_groups_mode: autoGroupsMode,
-    auto_groups: autoGroups,
+    auto_groups: [...storedAutoGroups],
     cross_group_retry: !!apiKey.cross_group_retry,
     tokenCount: 1,
   }

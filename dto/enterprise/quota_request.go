@@ -67,6 +67,7 @@ type QuotaRequestItem struct {
 	Status               string                   `json:"status"`
 	ApproverUserId       int                      `json:"approver_user_id"`
 	ApproverUsername     string                   `json:"approver_username"`
+	ApproverDisplayName  string                   `json:"approver_display_name"`
 	ApprovalReason       string                   `json:"approval_reason"`
 	RequestReason        string                   `json:"request_reason"`
 	AllocationId         int                      `json:"allocation_id"`

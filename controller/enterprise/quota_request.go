@@ -304,6 +304,7 @@ func mapQuotaRequestItemDTO(item entservice.QuotaRequestItem) *dtoenterprise.Quo
 		Status:               item.Status,
 		ApproverUserId:       item.ApproverUserId,
 		ApproverUsername:     item.ApproverUsername,
+		ApproverDisplayName:  item.ApproverDisplayName,
 		ApprovalReason:       item.ApprovalReason,
 		RequestReason:        item.RequestReason,
 		AllocationId:         item.AllocationId,

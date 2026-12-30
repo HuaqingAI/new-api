@@ -91,6 +91,7 @@ function quotaRequest(
     status: 'submitted',
     approver_user_id: 0,
     approver_username: '',
+    approver_display_name: '',
     approval_reason: '',
     request_reason: 'Project review',
     allocation_id: 0,
@@ -193,6 +194,14 @@ it('keeps fulfilled approvals in history and applies real server status and requ
               'history'
                 ? 'fulfilled'
                 : 'submitted',
+            ...((config?.params as { view?: string } | undefined)?.view ===
+            'history'
+              ? {
+                  approver_user_id: 253,
+                  approver_username: 'zhuchaoli',
+                  approver_display_name: '朱超力',
+                }
+              : {}),
           }),
         ],
         total: 1,
@@ -203,6 +212,8 @@ it('keeps fulfilled approvals in history and applies real server status and requ
   await screen.findByText('Employee', { exact: true })
   await user.click(screen.getByRole('tab', { name: 'Request history' }))
   expect(await screen.findByText('Fulfilled', { exact: true })).toBeVisible()
+  expect(screen.getByText('朱超力', { exact: true })).toBeVisible()
+  expect(screen.getByText('zhuchaoli · #253', { exact: true })).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Approve' })
   ).not.toBeInTheDocument()

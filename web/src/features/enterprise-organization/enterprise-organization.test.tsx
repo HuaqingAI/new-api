@@ -3047,6 +3047,7 @@ function quotaRequest(
     status: overrides.status ?? 'submitted',
     approver_user_id: overrides.approver_user_id ?? 0,
     approver_username: overrides.approver_username ?? '',
+    approver_display_name: overrides.approver_display_name ?? '',
     approval_reason: overrides.approval_reason ?? '',
     request_reason: overrides.request_reason ?? '',
     allocation_id: overrides.allocation_id ?? 0,

@@ -237,6 +237,8 @@ func TestQuotaRequestAPIWorkflow(t *testing.T) {
 	require.Contains(t, string(decisionResponse.Data), `"status":"fulfilled"`)
 	require.Contains(t, string(decisionResponse.Data), `"allocation"`)
 	require.Contains(t, string(decisionResponse.Data), `"approved_quota":180`)
+	require.Contains(t, string(decisionResponse.Data), `"approver_display_name":"Actor Admin"`)
+	require.Contains(t, string(decisionResponse.Data), `"approver_username":"actor-admin"`)
 }
 
 func TestQuotaRequestAPIRejectWorkflow(t *testing.T) {

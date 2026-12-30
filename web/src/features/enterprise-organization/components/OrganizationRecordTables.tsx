@@ -409,6 +409,7 @@ export function QuotaRequestTable({
                   </TableCell>
                   <TableCell>
                     <EnterpriseUserDisplay
+                      displayName={item.approver_display_name}
                       username={item.approver_username}
                       userId={item.approver_user_id || null}
                     />

@@ -79,6 +79,7 @@ type QuotaRequestItem struct {
 	Status               string                   `json:"status"`
 	ApproverUserId       int                      `json:"approver_user_id"`
 	ApproverUsername     string                   `json:"approver_username"`
+	ApproverDisplayName  string                   `json:"approver_display_name"`
 	ApprovalReason       string                   `json:"approval_reason"`
 	RequestReason        string                   `json:"request_reason"`
 	AllocationId         int                      `json:"allocation_id"`
@@ -653,6 +654,7 @@ type quotaRequestListRow struct {
 	RequesterUsername    string
 	RequesterDisplayName string
 	ApproverUsername     string
+	ApproverDisplayName  string
 	BudgetScopeType      string
 	BudgetName           string
 	BudgetType           string
@@ -683,6 +685,7 @@ func (s *QuotaRequestService) listRows(db *gorm.DB) ([]quotaRequestListRow, erro
 		"requester.username AS requester_username",
 		"requester.display_name AS requester_display_name",
 		"approver.username AS approver_username",
+		"approver.display_name AS approver_display_name",
 		"budget.scope_type AS budget_scope_type",
 		"budget.name AS budget_name",
 		"budget.type AS budget_type",
@@ -734,6 +737,7 @@ func mapQuotaRequestItem(row quotaRequestListRow) QuotaRequestItem {
 		Status:               row.Status,
 		ApproverUserId:       row.ApproverUserId,
 		ApproverUsername:     row.ApproverUsername,
+		ApproverDisplayName:  row.ApproverDisplayName,
 		ApprovalReason:       row.ApprovalReason,
 		RequestReason:        row.RequestReason,
 		AllocationId:         row.AllocationId,

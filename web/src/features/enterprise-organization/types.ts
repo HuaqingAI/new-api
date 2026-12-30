@@ -280,6 +280,7 @@ export type QuotaRequestItem = {
   status: string
   approver_user_id: number
   approver_username: string
+  approver_display_name: string
   approval_reason: string
   request_reason: string
   allocation_id: number

@@ -534,6 +534,7 @@ function quotaRequestResponse() {
     status: 'submitted',
     approver_user_id: 0,
     approver_username: '',
+    approver_display_name: '',
     approval_reason: '',
     request_reason: 'temporary launch quota',
     allocation_id: 0,

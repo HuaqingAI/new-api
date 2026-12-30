@@ -778,6 +778,7 @@ it('shows a newly submitted request in the open department history without a man
     status: 'submitted',
     approver_user_id: 0,
     approver_username: '',
+    approver_display_name: '',
     approval_reason: '',
     request_reason: 'Just submitted request',
     allocation_id: 0,

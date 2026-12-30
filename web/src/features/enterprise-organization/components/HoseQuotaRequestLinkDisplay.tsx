@@ -19,12 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { Badge } from '@/components/ui/badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDCost } from '@/lib/currency'
-import { formatTimestamp } from '@/lib/format'
 
-import { getHoseFlowStatusLabel } from '../lib/hose-quota-request'
 import type { HoseQuotaRequestLink } from '../types'
 
 export function HoseQuotaRequestLinkDisplay(props: {
@@ -55,14 +52,6 @@ export function HoseQuotaRequestLinkDisplay(props: {
           props.link.mode === 'create' ? 'Created in Hose' : 'Linked from Hose'
         )}
       </div>
-      <Badge variant='secondary'>
-        {getHoseFlowStatusLabel(props.link.state, t)}
-      </Badge>
-      {props.link.verified_at ? (
-        <div className='text-muted-foreground text-xs'>
-          {formatTimestamp(props.link.verified_at)}
-        </div>
-      ) : null}
     </div>
   )
 }

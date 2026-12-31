@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
@@ -16,29 +15,44 @@ import (
 func GetCheckinStatus(c *gin.Context) {
 	setting := operation_setting.GetCheckinSetting()
 	if !setting.Enabled {
-		common.ApiErrorMsg(c, "签到功能未启用")
+		common.ApiErrorT(c, "Check-in feature is not enabled")
 		return
 	}
 	userId := c.GetInt("id")
+	now := time.Now()
 	// 获取月份参数，默认为当前月份
-	month := c.DefaultQuery("month", time.Now().Format("2006-01"))
+	month := c.DefaultQuery("month", now.Format("2006-01"))
 
 	stats, err := model.GetUserCheckinStats(userId, month)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
+	}
+
+	today := now.Format("2006-01-02")
+	quotaAwarded := 0
+	quotaAwardedDisplay := ""
+	if records, ok := stats["records"].([]model.CheckinRecord); ok {
+		for _, record := range records {
+			if record.CheckinDate == today {
+				quotaAwarded = record.QuotaAwarded
+				quotaAwardedDisplay = logger.FormatQuota(quotaAwarded)
+				break
+			}
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"enabled":   setting.Enabled,
-			"min_quota": setting.MinQuota,
-			"max_quota": setting.MaxQuota,
-			"stats":     stats,
+			"enabled":               setting.Enabled,
+			"min_quota":             setting.MinQuota,
+			"max_quota":             setting.MaxQuota,
+			"stats":                 stats,
+			"checkin_date":          today,
+			"next_checkin_at":       time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).Unix(),
+			"quota_awarded":         quotaAwarded,
+			"quota_awarded_display": quotaAwardedDisplay,
 		},
 	})
 }
@@ -47,7 +61,7 @@ func GetCheckinStatus(c *gin.Context) {
 func DoCheckin(c *gin.Context) {
 	setting := operation_setting.GetCheckinSetting()
 	if !setting.Enabled {
-		common.ApiErrorMsg(c, "签到功能未启用")
+		common.ApiErrorT(c, "Check-in feature is not enabled")
 		return
 	}
 
@@ -55,18 +69,13 @@ func DoCheckin(c *gin.Context) {
 
 	checkin, err := model.UserCheckin(userId)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
-	model.RecordLog(userId, model.LogTypeSystem, fmt.Sprintf("用户签到，获得额度 %s", logger.LogQuota(checkin.QuotaAwarded)))
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "签到成功",
-		"data": gin.H{
-			"quota_awarded": checkin.QuotaAwarded,
-			"checkin_date":  checkin.CheckinDate},
+	model.RecordLog(userId, model.LogTypeSystem, common.NewMessage("Daily check-in, received {{quota}}", map[string]any{"quota": logger.FormatQuota(checkin.QuotaAwarded)}))
+	common.ApiSuccessT(c, "Check-in successful", gin.H{
+		"quota_awarded":         checkin.QuotaAwarded,
+		"checkin_date":          checkin.CheckinDate,
+		"quota_awarded_display": logger.FormatQuota(checkin.QuotaAwarded),
 	})
 }

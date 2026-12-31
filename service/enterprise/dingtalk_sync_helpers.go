@@ -236,6 +236,38 @@ func (s *DingTalkSyncService) logSyncFailure(ctx context.Context, taskId int, te
 	s.writeLog(ctx, entmodel.DingTalkSyncLog{TaskId: taskId, TenantId: tenantId, ObjectType: objectType, ObjectExternalId: externalId, Action: constant.DingTalkSyncLogActionFailed, Status: constant.DingTalkSyncLogStatusFailed, Message: message})
 }
 
+func logDingTalkSyncAPIError(taskId int, tenantId int, departmentId int64, stage string, err error) {
+	reason := "unknown"
+	httpStatus, errCode := 0, 0
+	network, timeout := false, false
+	attempts := 0
+	var apiErr *DingTalkAPIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		httpStatus, errCode, network = apiErr.HTTPStatus, apiErr.ErrCode, apiErr.Network
+		timeout, attempts = apiErr.Timeout, apiErr.Attempts
+		switch {
+		case timeout:
+			reason = "timeout"
+		case network:
+			reason = "network"
+		case httpStatus >= http.StatusBadRequest:
+			reason = "http"
+		case errCode != 0:
+			reason = "provider"
+		default:
+			reason = "invalid_response"
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		reason = "canceled"
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		reason = "deadline_exceeded"
+	}
+	// The stage is a fixed call-site label. Do not log the raw error, provider
+	// message or request URL: they can contain application secrets or tokens.
+	common.SysError(common.LogText("[DingTalk Sync] request failed: task_id=%d tenant_id=%d department_id=%d stage=%s reason=%s http_status=%d err_code=%d network=%t timeout=%t attempts=%d", taskId, tenantId, departmentId, stage, reason, httpStatus, errCode, network, timeout, attempts))
+}
+
 func (s *DingTalkSyncService) incrementTaskCounter(ctx context.Context, taskId int, column string, delta int) {
 	_ = s.db.WithContext(ctx).Model(&entmodel.DingTalkSyncTask{}).Where("id = ?", taskId).Updates(map[string]any{column: gorm.Expr(column+" + ?", delta), "progress": 80}).Error
 }

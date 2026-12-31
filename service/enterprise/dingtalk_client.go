@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +40,8 @@ type DingTalkAPIError struct {
 	HTTPStatus int
 	Summary    string
 	Network    bool
+	Timeout    bool
+	Attempts   int
 }
 
 type dingTalkAPIEnvelope struct {
@@ -247,20 +252,10 @@ type dingTalkContactUserResponse struct {
 	Result  DingTalkContactUserInfo `json:"result"`
 }
 
-type dingTalkDepartmentListResponse struct {
-	ErrCode int                      `json:"errcode"`
-	ErrMsg  string                   `json:"errmsg"`
-	Result  []DingTalkDepartmentInfo `json:"result"`
-}
-
-type dingTalkDepartmentUserListResponse struct {
-	ErrCode int    `json:"errcode"`
-	ErrMsg  string `json:"errmsg"`
-	Result  struct {
-		List       []DingTalkDepartmentUserInfo `json:"list"`
-		HasMore    bool                         `json:"has_more"`
-		NextCursor int64                        `json:"next_cursor"`
-	} `json:"result"`
+type dingTalkDepartmentUserPage struct {
+	List       []DingTalkDepartmentUserInfo `json:"list"`
+	HasMore    bool                         `json:"has_more"`
+	NextCursor int64                        `json:"next_cursor"`
 }
 
 type dingTalkUserGetResponse struct {
@@ -495,41 +490,7 @@ func (c *DingTalkClient) GetContactUserByUnionId(ctx context.Context, appAccessT
 }
 
 func (c *DingTalkClient) ListSubDepartments(ctx context.Context, accessToken string, departmentId int64) ([]DingTalkDepartmentInfo, error) {
-	listURL, err := url.Parse(c.openAPIBaseURL + "/topapi/v2/department/listsub")
-	if err != nil {
-		return nil, err
-	}
-	q := listURL.Query()
-	q.Set("access_token", strings.TrimSpace(accessToken))
-	listURL.RawQuery = q.Encode()
-
-	body, err := common.Marshal(map[string]any{"dept_id": departmentId})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, listURL.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, &DingTalkAPIError{Stage: "department_list", Summary: "department_list_request_failed", Network: true}
-	}
-	defer resp.Body.Close()
-
-	var payload dingTalkDepartmentListResponse
-	if err := common.DecodeJson(resp.Body, &payload); err != nil {
-		return nil, &DingTalkAPIError{Stage: "department_list", HTTPStatus: resp.StatusCode, Summary: "department_list_response_invalid"}
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, &DingTalkAPIError{Stage: "department_list", ErrCode: payload.ErrCode, HTTPStatus: resp.StatusCode, Summary: "department_list_http_error"}
-	}
-	if payload.ErrCode != 0 {
-		return nil, &DingTalkAPIError{Stage: "department_list", ErrCode: payload.ErrCode, HTTPStatus: resp.StatusCode, Summary: "department_list_failed"}
-	}
-	return payload.Result, nil
+	return readDingTalkDirectory[[]DingTalkDepartmentInfo](ctx, c, "department_list", "/topapi/v2/department/listsub", accessToken, map[string]any{"dept_id": departmentId})
 }
 
 func (c *DingTalkClient) ListDepartmentUsers(ctx context.Context, accessToken string, departmentId int64) ([]DingTalkDepartmentUserInfo, error) {
@@ -549,15 +510,7 @@ func (c *DingTalkClient) ListDepartmentUsers(ctx context.Context, accessToken st
 }
 
 func (c *DingTalkClient) listDepartmentUserPage(ctx context.Context, accessToken string, departmentId int64, cursor int64) ([]DingTalkDepartmentUserInfo, bool, int64, error) {
-	listURL, err := url.Parse(c.openAPIBaseURL + "/topapi/v2/user/list")
-	if err != nil {
-		return nil, false, 0, err
-	}
-	q := listURL.Query()
-	q.Set("access_token", strings.TrimSpace(accessToken))
-	listURL.RawQuery = q.Encode()
-
-	body, err := common.Marshal(map[string]any{
+	page, err := readDingTalkDirectory[dingTalkDepartmentUserPage](ctx, c, "department_users", "/topapi/v2/user/list", accessToken, map[string]any{
 		"dept_id": departmentId,
 		"cursor":  cursor,
 		"size":    100,
@@ -565,29 +518,118 @@ func (c *DingTalkClient) listDepartmentUserPage(ctx context.Context, accessToken
 	if err != nil {
 		return nil, false, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, listURL.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, false, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	return normalizeDingTalkDepartmentUsers(page.List), page.HasMore, page.NextCursor, nil
+}
 
-	resp, err := c.httpClient.Do(req)
+// Only directory reads are replayed. OAuth code exchanges and message delivery
+// must not inherit retries from this policy.
+func readDingTalkDirectory[T any](ctx context.Context, client *DingTalkClient, stage string, path string, accessToken string, request any) (T, error) {
+	var zero T
+	requestURL, err := url.Parse(client.openAPIBaseURL + path)
 	if err != nil {
-		return nil, false, 0, &DingTalkAPIError{Stage: "department_users", Summary: "department_users_request_failed", Network: true}
+		return zero, err
 	}
-	defer resp.Body.Close()
+	query := requestURL.Query()
+	query.Set("access_token", strings.TrimSpace(accessToken))
+	requestURL.RawQuery = query.Encode()
+	body, err := common.Marshal(request)
+	if err != nil {
+		return zero, err
+	}
 
-	var payload dingTalkDepartmentUserListResponse
-	if err := common.DecodeJson(resp.Body, &payload); err != nil {
-		return nil, false, 0, &DingTalkAPIError{Stage: "department_users", HTTPStatus: resp.StatusCode, Summary: "department_users_response_invalid"}
+	var apiErr *DingTalkAPIError
+	var retryDelay time.Duration
+	for attempt := range 3 {
+		if retryDelay > 0 {
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return zero, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
+		if err != nil {
+			return zero, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		apiErr = &DingTalkAPIError{Stage: stage, Attempts: attempt + 1}
+		retryable := false
+		retryAfter := ""
+		resp, err := client.httpClient.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return zero, ctx.Err()
+			}
+			var networkErr net.Error
+			apiErr.Summary = stage + "_request_failed"
+			apiErr.Network = true
+			apiErr.Timeout = errors.As(err, &networkErr) && networkErr.Timeout()
+			retryable = true
+		} else {
+			var payload struct {
+				ErrCode int `json:"errcode"`
+				Result  T   `json:"result"`
+			}
+			decodeErr := common.DecodeJson(resp.Body, &payload)
+			resp.Body.Close()
+			if ctx.Err() != nil {
+				return zero, ctx.Err()
+			}
+			apiErr.HTTPStatus = resp.StatusCode
+			apiErr.ErrCode = payload.ErrCode
+			retryAfter = resp.Header.Get("Retry-After")
+			switch {
+			case resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices:
+				apiErr.Summary = stage + "_http_error"
+				switch resp.StatusCode {
+				case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+					retryable = true
+				}
+			case decodeErr != nil:
+				var networkErr net.Error
+				apiErr.Summary = stage + "_response_invalid"
+				apiErr.Timeout = errors.As(decodeErr, &networkErr) && networkErr.Timeout()
+				apiErr.Network = networkErr != nil || errors.Is(decodeErr, io.EOF) || errors.Is(decodeErr, io.ErrUnexpectedEOF)
+				retryable = apiErr.Network
+			case payload.ErrCode != 0:
+				apiErr.Summary = stage + "_failed"
+				// DingTalk's system-busy and short-term QPS limits. Do not
+				// retry invalid tokens, permissions, or ambiguous error 88.
+				switch payload.ErrCode {
+				case -1, 90002, 90018, 90019:
+					retryable = true
+				}
+			default:
+				return payload.Result, nil
+			}
+		}
+		if !retryable || attempt == 2 {
+			return zero, apiErr
+		}
+		retryDelay = time.Second << attempt
+		// Honor a server cooldown without allowing one directory request to
+		// consume the whole sync deadline. Longer cooldowns remain failures.
+		seconds, secondsErr := strconv.ParseUint(retryAfter, 10, 64)
+		if seconds > 30 {
+			return zero, apiErr
+		}
+		if secondsErr == nil {
+			retryDelay = max(retryDelay, time.Duration(seconds)*time.Second)
+		} else if retryAt, err := http.ParseTime(retryAfter); err == nil {
+			delay := time.Until(retryAt)
+			if delay > 30*time.Second {
+				return zero, apiErr
+			}
+			retryDelay = max(retryDelay, delay)
+		}
+		common.SysLog(common.LogText("DingTalk directory request retry: stage=%s attempt=%d http_status=%d err_code=%d network=%t timeout=%t delay=%s", stage, apiErr.Attempts, apiErr.HTTPStatus, apiErr.ErrCode, apiErr.Network, apiErr.Timeout, retryDelay))
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, false, 0, &DingTalkAPIError{Stage: "department_users", ErrCode: payload.ErrCode, HTTPStatus: resp.StatusCode, Summary: "department_users_http_error"}
-	}
-	if payload.ErrCode != 0 {
-		return nil, false, 0, &DingTalkAPIError{Stage: "department_users", ErrCode: payload.ErrCode, HTTPStatus: resp.StatusCode, Summary: "department_users_failed"}
-	}
-	return normalizeDingTalkDepartmentUsers(payload.Result.List), payload.Result.HasMore, payload.Result.NextCursor, nil
+	return zero, apiErr
 }
 
 func (c *DingTalkClient) GetUserById(ctx context.Context, accessToken string, userId string) (DingTalkDepartmentUserInfo, error) {

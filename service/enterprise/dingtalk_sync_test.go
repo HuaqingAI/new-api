@@ -1,6 +1,7 @@
 package enterprise_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,11 +32,12 @@ import (
 )
 
 type fakeDingTalkSyncClient struct {
-	departmentsByParent map[int64][]entservice.DingTalkDepartmentInfo
-	usersByDepartment   map[int64][]entservice.DingTalkDepartmentUserInfo
-	userListErrors      map[int64]error
-	usersById           map[string]entservice.DingTalkDepartmentUserInfo
-	userGetErrors       map[string]error
+	departmentsByParent  map[int64][]entservice.DingTalkDepartmentInfo
+	departmentListErrors map[int64]error
+	usersByDepartment    map[int64][]entservice.DingTalkDepartmentUserInfo
+	userListErrors       map[int64]error
+	usersById            map[string]entservice.DingTalkDepartmentUserInfo
+	userGetErrors        map[string]error
 }
 
 func (f fakeDingTalkSyncClient) GetAccessToken(context.Context, string, string) (string, error) {
@@ -43,6 +45,9 @@ func (f fakeDingTalkSyncClient) GetAccessToken(context.Context, string, string) 
 }
 
 func (f fakeDingTalkSyncClient) ListSubDepartments(_ context.Context, _ string, departmentId int64) ([]entservice.DingTalkDepartmentInfo, error) {
+	if err := f.departmentListErrors[departmentId]; err != nil {
+		return nil, err
+	}
 	return f.departmentsByParent[departmentId], nil
 }
 
@@ -955,15 +960,29 @@ func TestDingTalkSyncDisablesDepartedOrdinaryUsers(t *testing.T) {
 }
 
 func TestDingTalkSyncLogsFailuresWithoutRollback(t *testing.T) {
+	var serverLogs bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousErrorWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &serverLogs
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousErrorWriter
+		common.LogWriterMu.Unlock()
+	})
+
 	svc, db := newDingTalkSyncTestService(t, fakeDingTalkSyncClient{
 		departmentsByParent: map[int64][]entservice.DingTalkDepartmentInfo{
-			1: {{DeptId: 10, Name: "Engineering"}, {DeptId: 20, Name: "Broken"}},
+			1: {{DeptId: 10, Name: "Engineering"}, {DeptId: 20, Name: "Broken"}, {DeptId: 30, Name: "Unavailable"}},
 		},
+		departmentListErrors: map[int64]error{30: errors.New("Get https://example.test?access_token=app-token: plain-secret")},
 		usersByDepartment: map[int64][]entservice.DingTalkDepartmentUserInfo{
 			10: {{UserId: "staff-1", UnionId: "union-1", Name: "Alice"}},
 		},
-		userListErrors: map[int64]error{20: errors.New("permission denied")},
-		userGetErrors:  map[string]error{"departed": &entservice.DingTalkAPIError{Stage: "user_get", HTTPStatus: http.StatusOK, ErrCode: 60121}},
+		userListErrors: map[int64]error{20: &entservice.DingTalkAPIError{
+			Stage: "app-token", HTTPStatus: http.StatusOK, ErrCode: 50002, Summary: "permission denied: plain-secret", Attempts: 1,
+		}},
+		userGetErrors: map[string]error{"departed": &entservice.DingTalkAPIError{Stage: "user_get", HTTPStatus: http.StatusOK, ErrCode: 60121}},
 	})
 	user := model.User{Username: "departed", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "old", AuthVersion: 1}
 	require.NoError(t, db.Create(&user).Error)
@@ -973,14 +992,24 @@ func TestDingTalkSyncLogsFailuresWithoutRollback(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, constant.DingTalkSyncTaskStatusFailed, task.Status)
-	require.Equal(t, 1, task.FailedCount)
-	require.Equal(t, 2, task.DepartmentsCreated)
+	require.Equal(t, 2, task.FailedCount)
+	require.Equal(t, 3, task.DepartmentsCreated)
 	require.Equal(t, 1, task.UsersCreated)
+	assert.Equal(t, "department_users_failed", task.ErrorSummary)
+	assert.Contains(t, serverLogs.String(), fmt.Sprintf("task_id=%d tenant_id=0 department_id=20 stage=department_users reason=provider http_status=200 err_code=50002 network=false timeout=false attempts=1", task.Id))
+	assert.Contains(t, serverLogs.String(), fmt.Sprintf("task_id=%d tenant_id=0 department_id=30 stage=department_list reason=unknown http_status=0 err_code=0 network=false timeout=false attempts=0", task.Id))
+	assert.NotContains(t, serverLogs.String(), "app-token")
+	assert.NotContains(t, serverLogs.String(), "plain-secret")
+	assert.NotContains(t, serverLogs.String(), "https://")
 
 	logs, err := svc.ListLogs(context.Background(), entservice.DingTalkSyncLogQuery{Status: constant.DingTalkSyncLogStatusFailed})
 	require.NoError(t, err)
-	require.Equal(t, 1, logs.Total)
-	require.Equal(t, "department_users_failed", logs.Items[0].Message)
+	require.Equal(t, 2, logs.Total)
+	messages := make([]string, 0, len(logs.Items))
+	for _, log := range logs.Items {
+		messages = append(messages, log.Message)
+	}
+	assert.ElementsMatch(t, []string{"department_users_failed", "department_list_failed"}, messages)
 
 	var userCount int64
 	require.NoError(t, db.Model(&model.User{}).Count(&userCount).Error)

@@ -24,6 +24,7 @@ func (s *DingTalkSyncService) syncDepartmentTree(ctx context.Context, taskId int
 	departments, err := s.client.ListSubDepartments(ctx, accessToken, dingTalkDepartmentId)
 	if err != nil {
 		snapshot.complete = false
+		logDingTalkSyncAPIError(taskId, tenantId, dingTalkDepartmentId, "department_list", err)
 		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectDepartment, strconv.FormatInt(dingTalkDepartmentId, 10), "department_list_failed")
 		return
 	}
@@ -120,6 +121,7 @@ func (s *DingTalkSyncService) syncDepartmentUsers(ctx context.Context, taskId in
 	users, err := s.client.ListDepartmentUsers(ctx, accessToken, dingTalkDepartmentId)
 	if err != nil {
 		snapshot.complete = false
+		logDingTalkSyncAPIError(taskId, tenantId, dingTalkDepartmentId, "department_users", err)
 		s.logSyncFailure(ctx, taskId, tenantId, constant.DingTalkSyncObjectUser, strconv.FormatInt(dingTalkDepartmentId, 10), "department_users_failed")
 		return
 	}

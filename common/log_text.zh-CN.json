@@ -1,4 +1,6 @@
 {
+  "DingTalk directory request retry: stage=%s attempt=%d http_status=%d err_code=%d network=%t timeout=%t delay=%s": "钉钉通讯录请求重试：阶段=%s 已尝试=%d HTTP状态=%d 错误码=%d 网络错误=%t 超时=%t 等待=%s",
+  "[DingTalk Sync] request failed: task_id=%d tenant_id=%d department_id=%d stage=%s reason=%s http_status=%d err_code=%d network=%t timeout=%t attempts=%d": "[钉钉同步] 请求失败：任务ID=%d 租户ID=%d 部门ID=%d 阶段=%s 原因=%s HTTP状态=%d 错误码=%d 网络错误=%t 超时=%t 尝试次数=%d",
   "Hose quota authorization rejected: user_id=%d code=%s": "合思额度申请授权被拒绝：用户ID=%d 错误码=%s",
   "client notification query failed: %v": "查询客户端消息失败: %v",
   "notification operation failed: %v": "消息通知操作失败: %v",
